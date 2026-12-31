@@ -231,30 +231,115 @@ QueryResult runBoundedQuery(const ConnectionProfile &profile, const QString &sql
     }
 }
 
-int defaultPortForKind(DatabaseKind kind) {
-    switch (legacyCnDbaEngineFamily(kind)) {
-    case LegacyCnDbaEngineFamily::Oscar: return 2003;
-    case LegacyCnDbaEngineFamily::SunDb: return 22581;
-    case LegacyCnDbaEngineFamily::XuguDb: return 5138;
-    case LegacyCnDbaEngineFamily::Informix: return 9088;
-    case LegacyCnDbaEngineFamily::Inceptor:
-    case LegacyCnDbaEngineFamily::ArgoDb: return 10000;
-    case LegacyCnDbaEngineFamily::Unknown: break;
+struct LegacyCnEngineSpec {
+    DatabaseKind kind;
+    LegacyCnDbaEngineFamily family;
+    int defaultPort;
+    const char *defaultDbName;
+    const char *label;
+    bool isTranswarp;
+    const char *instanceInfoSql;
+    const char *databaseListSql;
+    const char *topologySql;
+    const char *lockWaitsSql;
+    const char *checkpointSql;
+    const char *showLogsSql;
+    const char *archiveSql;
+    const char *updateStatsSql;
+    const char *updateStatsHighSql;
+};
+
+constexpr LegacyCnEngineSpec kLegacyCnSpecs[] = {
+    {
+        DatabaseKind::Oscar, LegacyCnDbaEngineFamily::Oscar, 2003, "OSRDB", "Oscar (ShenTong)", false,
+        "SELECT INSTANCE_NAME, HOST_NAME, VERSION, STATUS, DATABASE_STATUS FROM V$INSTANCE;",
+        "SELECT NAME, OPEN_MODE, LOG_MODE, CREATED FROM V$DATABASE;",
+        "SELECT TABLESPACE_NAME, STATUS, CONTENTS, BLOCK_SIZE, EXTENT_MANAGEMENT FROM DBA_TABLESPACES;",
+        "SELECT SID, TYPE, ID1, ID2, LMODE, REQUEST, BLOCK FROM V$LOCK WHERE (LMODE > 0 OR REQUEST > 0) AND ROWNUM <= %1;",
+        "CHECKPOINT;",
+        "SELECT NAME, OPEN_MODE, LOG_MODE FROM V$DATABASE;",
+        "ALTER SYSTEM SWITCH LOGFILE;",
+        "ANALYZE TABLE %1 COMPUTE STATISTICS;",
+        "ANALYZE TABLE %1 COMPUTE STATISTICS;",
+    },
+    {
+        DatabaseKind::SunDb, LegacyCnDbaEngineFamily::SunDb, 22581, "SUNDB", "SunDB", false,
+        "SELECT INSTANCE_NAME, HOST_NAME, VERSION, STATUS, DATABASE_STATUS FROM V$INSTANCE;",
+        "SELECT OWNER, TABLE_NAME, TABLESPACE_NAME, NUM_ROWS FROM ALL_TABLES WHERE ROWNUM <= 200;",
+        "SELECT OWNER, TABLE_NAME, TABLESPACE_NAME, NUM_ROWS FROM ALL_TABLES WHERE ROWNUM <= 200;",
+        "SELECT SID, TYPE, ID1, ID2, LMODE, REQUEST, BLOCK FROM V$LOCK WHERE (LMODE > 0 OR REQUEST > 0) AND ROWNUM <= %1;",
+        "CHECKPOINT;",
+        "SELECT NAME, OPEN_MODE, LOG_MODE FROM V$DATABASE;",
+        "ALTER SYSTEM SWITCH LOGFILE;",
+        "ANALYZE TABLE %1 COMPUTE STATISTICS;",
+        "ANALYZE TABLE %1 COMPUTE STATISTICS;",
+    },
+    {
+        DatabaseKind::XuguDb, LegacyCnDbaEngineFamily::XuguDb, 5138, "SYSTEM", "XuguDB", false,
+        "SELECT * FROM SYS_NODES;",
+        "SELECT * FROM SYS_DATABASES;",
+        "SHOW NODE;",
+        "SELECT * FROM SYS_LOCKS;",
+        "CHECKPOINT;",
+        "SELECT * FROM SYS_DATABASES;",
+        "ARCHIVE LOG;",
+        "ANALYZE TABLE %1;",
+        "ANALYZE TABLE %1;",
+    },
+    {
+        DatabaseKind::Informix, LegacyCnDbaEngineFamily::Informix, 9088, "sysmaster", "IBM Informix", false,
+        "SELECT FIRST 50 dbsnum, name, owner, is_mirrored, is_blobspace, is_temp, pagesize FROM sysmaster:sysdbspaces;",
+        "SELECT FIRST 50 uniqid, number, flags, size, used FROM sysmaster:syslogs ORDER BY number;",
+        "SELECT FIRST 50 uniqid, number, flags, size, used FROM sysmaster:syslogs ORDER BY number;",
+        "SELECT FIRST %1 dbsname, tabname, rowidlk, keynum, type, owner, waiter FROM sysmaster:syslocks WHERE waiter IS NOT NULL OR type IN ('X', 'IX', 'SIX');",
+        "# onmode -c   (Informix checkpoint CLI)",
+        "SELECT FIRST 50 uniqid, number, flags, size, used FROM sysmaster:syslogs ORDER BY number;",
+        "# ontape -a   (Informix logical log backup CLI)",
+        "UPDATE STATISTICS MEDIUM FOR TABLE %1;",
+        "UPDATE STATISTICS HIGH FOR TABLE %1;",
+    },
+    {
+        DatabaseKind::Inceptor, LegacyCnDbaEngineFamily::Inceptor, 10000, "default", "Transwarp Inceptor", true,
+        "SHOW DATABASES;",
+        "SHOW DATABASES;",
+        "SHOW TABLES;",
+        "SHOW LOCKS;",
+        "SHOW COMPACTIONS;",
+        "SHOW TRANSACTIONS;",
+        nullptr,
+        "ANALYZE TABLE %1 COMPUTE STATISTICS;",
+        "ANALYZE TABLE %1 COMPUTE STATISTICS FOR COLUMNS;",
+    },
+    {
+        DatabaseKind::ArgoDb, LegacyCnDbaEngineFamily::ArgoDb, 10000, "default", "Transwarp ArgoDB", true,
+        "SHOW DATABASES;",
+        "SHOW DATABASES;",
+        "SHOW TABLES;",
+        "SHOW LOCKS;",
+        "SHOW COMPACTIONS;",
+        "SHOW TRANSACTIONS;",
+        nullptr,
+        "ANALYZE TABLE %1 COMPUTE STATISTICS;",
+        "ANALYZE TABLE %1 COMPUTE STATISTICS FOR COLUMNS;",
+    },
+};
+
+const LegacyCnEngineSpec *findLegacyCnSpec(DatabaseKind kind) {
+    for (int i = 0; i < int(sizeof(kLegacyCnSpecs) / sizeof(kLegacyCnSpecs[0])); ++i) {
+        if (kLegacyCnSpecs[i].kind == kind)
+            return &kLegacyCnSpecs[i];
     }
-    return 0;
+    return nullptr;
+}
+
+int defaultPortForKind(DatabaseKind kind) {
+    const auto *spec = findLegacyCnSpec(kind);
+    return spec ? spec->defaultPort : 0;
 }
 
 QString defaultDbNameForKind(DatabaseKind kind) {
-    switch (legacyCnDbaEngineFamily(kind)) {
-    case LegacyCnDbaEngineFamily::Oscar: return QStringLiteral("OSRDB");
-    case LegacyCnDbaEngineFamily::SunDb: return QStringLiteral("SUNDB");
-    case LegacyCnDbaEngineFamily::XuguDb: return QStringLiteral("SYSTEM");
-    case LegacyCnDbaEngineFamily::Informix: return QStringLiteral("sysmaster");
-    case LegacyCnDbaEngineFamily::Inceptor:
-    case LegacyCnDbaEngineFamily::ArgoDb: return QStringLiteral("default");
-    case LegacyCnDbaEngineFamily::Unknown: break;
-    }
-    return QStringLiteral("default");
+    const auto *spec = findLegacyCnSpec(kind);
+    return spec ? QString::fromLatin1(spec->defaultDbName) : QStringLiteral("default");
 }
 
 } // namespace
@@ -264,37 +349,22 @@ QString defaultDbNameForKind(DatabaseKind kind) {
 // ---------------------------------------------------------------------------
 
 LegacyCnDbaEngineFamily legacyCnDbaEngineFamily(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::Oscar: return LegacyCnDbaEngineFamily::Oscar;
-    case DatabaseKind::SunDb: return LegacyCnDbaEngineFamily::SunDb;
-    case DatabaseKind::XuguDb: return LegacyCnDbaEngineFamily::XuguDb;
-    case DatabaseKind::Informix: return LegacyCnDbaEngineFamily::Informix;
-    case DatabaseKind::Inceptor: return LegacyCnDbaEngineFamily::Inceptor;
-    case DatabaseKind::ArgoDb: return LegacyCnDbaEngineFamily::ArgoDb;
-    default: return LegacyCnDbaEngineFamily::Unknown;
-    }
+    const auto *spec = findLegacyCnSpec(kind);
+    return spec ? spec->family : LegacyCnDbaEngineFamily::Unknown;
 }
 
 bool isLegacyCnDbaKind(DatabaseKind kind) {
-    return legacyCnDbaEngineFamily(kind) != LegacyCnDbaEngineFamily::Unknown;
+    return findLegacyCnSpec(kind) != nullptr;
 }
 
 bool isLegacyCnDbaTranswarp(DatabaseKind kind) {
-    const LegacyCnDbaEngineFamily fam = legacyCnDbaEngineFamily(kind);
-    return fam == LegacyCnDbaEngineFamily::Inceptor || fam == LegacyCnDbaEngineFamily::ArgoDb;
+    const auto *spec = findLegacyCnSpec(kind);
+    return spec && spec->isTranswarp;
 }
 
 QString legacyCnDbaEngineLabel(DatabaseKind kind) {
-    switch (legacyCnDbaEngineFamily(kind)) {
-    case LegacyCnDbaEngineFamily::Oscar: return QStringLiteral("Oscar (ShenTong)");
-    case LegacyCnDbaEngineFamily::SunDb: return QStringLiteral("SunDB");
-    case LegacyCnDbaEngineFamily::XuguDb: return QStringLiteral("XuguDB");
-    case LegacyCnDbaEngineFamily::Informix: return QStringLiteral("IBM Informix");
-    case LegacyCnDbaEngineFamily::Inceptor: return QStringLiteral("Transwarp Inceptor");
-    case LegacyCnDbaEngineFamily::ArgoDb: return QStringLiteral("Transwarp ArgoDB");
-    case LegacyCnDbaEngineFamily::Unknown: break;
-    }
-    return databaseKindName(kind);
+    const auto *spec = findLegacyCnSpec(kind);
+    return spec ? QString::fromLatin1(spec->label) : databaseKindName(kind);
 }
 
 QString quoteLegacyCnDbaIdentifier(const QString &identifier, DatabaseKind kind, const QString &label) {
@@ -381,61 +451,27 @@ QString redactLegacyCnDbaSecrets(const QString &text) {
 
 QString buildLegacyCnDbaInstanceInfoSql(DatabaseKind kind) {
     ensureSupportedKind(kind);
-    switch (legacyCnDbaEngineFamily(kind)) {
-    case LegacyCnDbaEngineFamily::Oscar:
-    case LegacyCnDbaEngineFamily::SunDb:
-        return QStringLiteral("SELECT INSTANCE_NAME, HOST_NAME, VERSION, STATUS, DATABASE_STATUS FROM V$INSTANCE;");
-    case LegacyCnDbaEngineFamily::XuguDb:
-        return QStringLiteral("SELECT * FROM SYS_NODES;");
-    case LegacyCnDbaEngineFamily::Informix:
-        return QStringLiteral("SELECT FIRST 50 dbsnum, name, owner, is_mirrored, is_blobspace, is_temp, pagesize FROM sysmaster:sysdbspaces;");
-    case LegacyCnDbaEngineFamily::Inceptor:
-    case LegacyCnDbaEngineFamily::ArgoDb:
-        return QStringLiteral("SHOW DATABASES;");
-    case LegacyCnDbaEngineFamily::Unknown: break;
-    }
-    return {};
+    const auto *spec = findLegacyCnSpec(kind);
+    return spec ? QString::fromLatin1(spec->instanceInfoSql) : QString{};
 }
 
 QString buildLegacyCnDbaDatabaseListSql(DatabaseKind kind) {
     ensureSupportedKind(kind);
-    switch (legacyCnDbaEngineFamily(kind)) {
-    case LegacyCnDbaEngineFamily::Oscar:
-        return QStringLiteral("SELECT NAME, OPEN_MODE, LOG_MODE, CREATED FROM V$DATABASE;");
-    case LegacyCnDbaEngineFamily::SunDb:
-        return QStringLiteral("SELECT OWNER, TABLE_NAME, TABLESPACE_NAME, NUM_ROWS FROM ALL_TABLES WHERE ROWNUM <= 200;");
-    case LegacyCnDbaEngineFamily::XuguDb:
-        return QStringLiteral("SELECT * FROM SYS_DATABASES;");
-    case LegacyCnDbaEngineFamily::Informix:
-        return QStringLiteral("SELECT FIRST 50 uniqid, number, flags, size, used FROM sysmaster:syslogs ORDER BY number;");
-    case LegacyCnDbaEngineFamily::Inceptor:
-    case LegacyCnDbaEngineFamily::ArgoDb:
-        return QStringLiteral("SHOW DATABASES;");
-    case LegacyCnDbaEngineFamily::Unknown: break;
-    }
-    return {};
+    const auto *spec = findLegacyCnSpec(kind);
+    return spec ? QString::fromLatin1(spec->databaseListSql) : QString{};
 }
 
 QString buildLegacyCnDbaClusterTopologySql(DatabaseKind kind, const QString &schema) {
     ensureSupportedKind(kind);
-    switch (legacyCnDbaEngineFamily(kind)) {
-    case LegacyCnDbaEngineFamily::Oscar:
-        return QStringLiteral("SELECT TABLESPACE_NAME, STATUS, CONTENTS, BLOCK_SIZE, EXTENT_MANAGEMENT FROM DBA_TABLESPACES;");
-    case LegacyCnDbaEngineFamily::SunDb:
-        return QStringLiteral("SELECT OWNER, TABLE_NAME, TABLESPACE_NAME, NUM_ROWS FROM ALL_TABLES WHERE ROWNUM <= 200;");
-    case LegacyCnDbaEngineFamily::XuguDb:
-        return QStringLiteral("SHOW NODE;");
-    case LegacyCnDbaEngineFamily::Informix:
-        return QStringLiteral("SELECT FIRST 50 uniqid, number, flags, size, used FROM sysmaster:syslogs ORDER BY number;");
-    case LegacyCnDbaEngineFamily::Inceptor:
-    case LegacyCnDbaEngineFamily::ArgoDb: {
+    const auto *spec = findLegacyCnSpec(kind);
+    if (!spec)
+        return {};
+    if (spec->isTranswarp) {
         const QString s = schema.trimmed();
-        if (s.isEmpty()) return QStringLiteral("SHOW TABLES;");
+        if (s.isEmpty()) return QString::fromLatin1(spec->topologySql);
         return QStringLiteral("SHOW TABLES IN %1;").arg(quoteLegacyCnDbaIdentifier(s, kind, trText(QStringLiteral("数据库"))));
     }
-    case LegacyCnDbaEngineFamily::Unknown: break;
-    }
-    return {};
+    return QString::fromLatin1(spec->topologySql);
 }
 
 QString buildLegacyCnDbaStorageEngineCheckSql(DatabaseKind kind, const QString &tablePath) {
@@ -451,23 +487,21 @@ QString buildLegacyCnDbaStorageEngineCheckSql(DatabaseKind kind, const QString &
 QString buildLegacyCnDbaRuntimeParamSql(DatabaseKind kind, const QString &filterKey) {
     ensureSupportedKind(kind);
     const QString key = validateSafePattern(filterKey, trText(QStringLiteral("参数名")));
-    switch (legacyCnDbaEngineFamily(kind)) {
-    case LegacyCnDbaEngineFamily::Oscar:
-    case LegacyCnDbaEngineFamily::SunDb:
+    const LegacyCnDbaEngineFamily fam = legacyCnDbaEngineFamily(kind);
+    if (fam == LegacyCnDbaEngineFamily::Oscar || fam == LegacyCnDbaEngineFamily::SunDb) {
         if (key.isEmpty()) return QStringLiteral("SELECT NAME, VALUE, DESCRIPTION FROM V$PARAMETER;");
         return QStringLiteral("SELECT NAME, VALUE, DESCRIPTION FROM V$PARAMETER WHERE UPPER(NAME) LIKE UPPER(%1);")
             .arg(quoteLegacyCnDbaStringLiteral(QLatin1Char('%') + key + QLatin1Char('%')));
-    case LegacyCnDbaEngineFamily::XuguDb:
+    }
+    if (fam == LegacyCnDbaEngineFamily::XuguDb)
         return QStringLiteral("SHOW ALL;");
-    case LegacyCnDbaEngineFamily::Informix:
+    if (fam == LegacyCnDbaEngineFamily::Informix) {
         if (key.isEmpty()) return QStringLiteral("SELECT FIRST 100 cf_name, cf_effective, cf_default FROM sysmaster:sysconfig;");
         return QStringLiteral("SELECT FIRST 100 cf_name, cf_effective, cf_default FROM sysmaster:sysconfig WHERE LOWER(cf_name) LIKE LOWER(%1);")
             .arg(quoteLegacyCnDbaStringLiteral(QLatin1Char('%') + key + QLatin1Char('%')));
-    case LegacyCnDbaEngineFamily::Inceptor:
-    case LegacyCnDbaEngineFamily::ArgoDb:
-        return key.isEmpty() ? QStringLiteral("SET;") : QStringLiteral("SET %1;").arg(key);
-    case LegacyCnDbaEngineFamily::Unknown: break;
     }
+    if (isLegacyCnDbaTranswarp(kind))
+        return key.isEmpty() ? QStringLiteral("SET;") : QStringLiteral("SET %1;").arg(key);
     return {};
 }
 
@@ -478,25 +512,18 @@ QString buildLegacyCnDbaTopologyCliPreview(DatabaseKind kind, const QString &hos
     const int p = port > 0 ? port : defaultPortForKind(kind);
     const QString u = sanitizeCliToken(user, trText(QStringLiteral("用户名")), QStringLiteral("dba"));
     const QString db = sanitizeCliToken(database, trText(QStringLiteral("数据库")), defaultDbNameForKind(kind));
+    const LegacyCnDbaEngineFamily fam = legacyCnDbaEngineFamily(kind);
     QString out;
-    switch (legacyCnDbaEngineFamily(kind)) {
-    case LegacyCnDbaEngineFamily::Oscar:
+    if (fam == LegacyCnDbaEngineFamily::Oscar) {
         out = trText(QStringLiteral("-- 神通 Oscar 实例与集群拓扑巡检命令\nosql -h %1 -p %2 -U %3 -d %4 -W\n-- 连接后可执行：\nSELECT INSTANCE_NAME, HOST_NAME, VERSION, STATUS FROM V$INSTANCE;\nSELECT NAME, OPEN_MODE, LOG_MODE FROM V$DATABASE;\nSELECT TABLESPACE_NAME, STATUS, CONTENTS FROM DBA_TABLESPACES;")).arg(h).arg(p).arg(u, db);
-        break;
-    case LegacyCnDbaEngineFamily::SunDb:
+    } else if (fam == LegacyCnDbaEngineFamily::SunDb) {
         out = trText(QStringLiteral("-- 科蓝 SunDB 实例与会话巡检命令\ngsql %3@%1:%2/%4 --prompt\n-- 连接后可执行：\nSELECT INSTANCE_NAME, HOST_NAME, VERSION, STATUS FROM V$INSTANCE;\nSELECT OWNER, TABLE_NAME, TABLESPACE_NAME FROM ALL_TABLES WHERE ROWNUM <= 200;")).arg(h).arg(p).arg(u, db);
-        break;
-    case LegacyCnDbaEngineFamily::XuguDb:
+    } else if (fam == LegacyCnDbaEngineFamily::XuguDb) {
         out = trText(QStringLiteral("-- 虚谷 XuguDB 集群节点与拓扑巡检命令\nSHOW NODE;\nSELECT * FROM SYS_NODES;\nSELECT * FROM SYS_DATABASES;\n-- 目标端点：%1:%2 / %4 (user=%3)")).arg(h).arg(p).arg(u, db);
-        break;
-    case LegacyCnDbaEngineFamily::Informix:
+    } else if (fam == LegacyCnDbaEngineFamily::Informix) {
         out = trText(QStringLiteral("# IBM Informix 高可用与实例运行态诊断（在实例宿主机执行）\nonstat -g dis      # 查看服务状态与连接端口\nonstat -g ses      # 查看活动会话\nonstat -g sql      # 查看当前 SQL\nonstat -d          # 查看 dbspace 与 chunk\nonstat -l          # 查看物理与逻辑日志\n# 目标端点：%1:%2 / %4 (user=%3)")).arg(h).arg(p).arg(u, db);
-        break;
-    case LegacyCnDbaEngineFamily::Inceptor:
-    case LegacyCnDbaEngineFamily::ArgoDb:
+    } else if (isLegacyCnDbaTranswarp(kind)) {
         out = trText(QStringLiteral("# Transwarp 星环 %1 连接与存储引擎检查\nbeeline -u \"jdbc:hive2://%2:%3/%5\" -n %4 -p <PASSWORD> -e \"SHOW DATABASES;\"\n-- 存储引擎检查（Holodesk / Hyperbase / ArgoDB）：\nDESCRIBE FORMATTED <db>.<table>;\nSHOW COMPACTIONS;")).arg(legacyCnDbaEngineLabel(kind), h).arg(p).arg(u, db);
-        break;
-    case LegacyCnDbaEngineFamily::Unknown: break;
     }
     return redactLegacyCnDbaSecrets(out);
 }
@@ -555,51 +582,50 @@ QString buildLegacyCnDbaStorageUsageSql(DatabaseKind kind, const QString &filter
     ensureSupportedKind(kind);
     const int lim = clampLimit(limit, 1, 500);
     const QString pat = validateSafePattern(filter, trText(QStringLiteral("表空间过滤条件")));
-    switch (legacyCnDbaEngineFamily(kind)) {
-    case LegacyCnDbaEngineFamily::Oscar:
+    const LegacyCnDbaEngineFamily fam = legacyCnDbaEngineFamily(kind);
+    if (fam == LegacyCnDbaEngineFamily::Oscar) {
         if (pat.isEmpty()) return QStringLiteral("SELECT TABLESPACE_NAME, STATUS, CONTENTS, BLOCK_SIZE, EXTENT_MANAGEMENT FROM DBA_TABLESPACES;");
         return QStringLiteral("SELECT TABLESPACE_NAME, STATUS, CONTENTS, BLOCK_SIZE, EXTENT_MANAGEMENT FROM DBA_TABLESPACES WHERE UPPER(TABLESPACE_NAME) LIKE UPPER(%1);")
             .arg(quoteLegacyCnDbaStringLiteral(QLatin1Char('%') + pat + QLatin1Char('%')));
-    case LegacyCnDbaEngineFamily::SunDb:
+    }
+    if (fam == LegacyCnDbaEngineFamily::SunDb) {
         if (pat.isEmpty()) return QStringLiteral("SELECT TABLESPACE_NAME, FILE_NAME, BYTES / 1048576 AS TOTAL_MB, MAXBYTES / 1048576 AS MAX_MB, AUTOEXTENSIBLE FROM DBA_DATA_FILES;");
         return QStringLiteral("SELECT TABLESPACE_NAME, FILE_NAME, BYTES / 1048576 AS TOTAL_MB, MAXBYTES / 1048576 AS MAX_MB, AUTOEXTENSIBLE FROM DBA_DATA_FILES WHERE UPPER(TABLESPACE_NAME) LIKE UPPER(%1);")
             .arg(quoteLegacyCnDbaStringLiteral(QLatin1Char('%') + pat + QLatin1Char('%')));
-    case LegacyCnDbaEngineFamily::XuguDb:
+    }
+    if (fam == LegacyCnDbaEngineFamily::XuguDb)
         return QStringLiteral("SELECT * FROM SYS_TABLESPACES;");
-    case LegacyCnDbaEngineFamily::Informix:
+    if (fam == LegacyCnDbaEngineFamily::Informix) {
         if (pat.isEmpty()) {
             return QStringLiteral("SELECT FIRST %1 d.dbsnum, d.name, SUM(c.chksize) AS total_pages, SUM(c.nfree) AS free_pages, d.pagesize, d.is_mirrored, d.is_temp FROM sysmaster:sysdbspaces d JOIN sysmaster:syschunks c ON d.dbsnum = c.dbsnum GROUP BY d.dbsnum, d.name, d.pagesize, d.is_mirrored, d.is_temp ORDER BY d.dbsnum;").arg(lim);
         }
         return QStringLiteral("SELECT FIRST %1 d.dbsnum, d.name, SUM(c.chksize) AS total_pages, SUM(c.nfree) AS free_pages, d.pagesize, d.is_mirrored, d.is_temp FROM sysmaster:sysdbspaces d JOIN sysmaster:syschunks c ON d.dbsnum = c.dbsnum WHERE LOWER(d.name) LIKE LOWER(%2) GROUP BY d.dbsnum, d.name, d.pagesize, d.is_mirrored, d.is_temp ORDER BY d.dbsnum;")
             .arg(lim).arg(quoteLegacyCnDbaStringLiteral(QLatin1Char('%') + pat + QLatin1Char('%')));
-    case LegacyCnDbaEngineFamily::Inceptor:
-    case LegacyCnDbaEngineFamily::ArgoDb:
-        return QStringLiteral("SHOW COMPACTIONS;");
-    case LegacyCnDbaEngineFamily::Unknown: break;
     }
+    if (isLegacyCnDbaTranswarp(kind))
+        return QStringLiteral("SHOW COMPACTIONS;");
     return {};
 }
 
 QString buildLegacyCnDbaPartitionsSql(DatabaseKind kind, const QString &tablePath) {
     ensureSupportedKind(kind);
     const QString tbl = tablePath.trimmed();
-    switch (legacyCnDbaEngineFamily(kind)) {
-    case LegacyCnDbaEngineFamily::Inceptor:
-    case LegacyCnDbaEngineFamily::ArgoDb:
+    const LegacyCnDbaEngineFamily fam = legacyCnDbaEngineFamily(kind);
+    if (isLegacyCnDbaTranswarp(kind)) {
         if (tbl.isEmpty()) throw std::runtime_error(trText(QStringLiteral("Inceptor/ArgoDB 查看分区必须指定表名")).toStdString());
         return QStringLiteral("SHOW PARTITIONS %1;").arg(quoteLegacyCnDbaQualifiedTable(tbl, kind));
-    case LegacyCnDbaEngineFamily::Oscar:
-    case LegacyCnDbaEngineFamily::SunDb:
+    }
+    if (fam == LegacyCnDbaEngineFamily::Oscar || fam == LegacyCnDbaEngineFamily::SunDb) {
         if (tbl.isEmpty()) return QStringLiteral("SELECT TABLE_OWNER, TABLE_NAME, PARTITION_NAME, TABLESPACE_NAME, NUM_ROWS FROM ALL_TAB_PARTITIONS WHERE ROWNUM <= 200;");
         return QStringLiteral("SELECT TABLE_OWNER, TABLE_NAME, PARTITION_NAME, TABLESPACE_NAME, NUM_ROWS FROM ALL_TAB_PARTITIONS WHERE UPPER(TABLE_NAME) = UPPER(%1) AND ROWNUM <= 200;")
             .arg(quoteLegacyCnDbaStringLiteral(tbl));
-    case LegacyCnDbaEngineFamily::XuguDb:
+    }
+    if (fam == LegacyCnDbaEngineFamily::XuguDb)
         return QStringLiteral("SELECT * FROM SYS_PARTIS;");
-    case LegacyCnDbaEngineFamily::Informix:
+    if (fam == LegacyCnDbaEngineFamily::Informix) {
         if (tbl.isEmpty()) return QStringLiteral("SELECT FIRST 200 tabname, partnum, npdata, nrows FROM systables WHERE tabid >= 100;");
         return QStringLiteral("SELECT FIRST 200 tabname, partnum, npdata, nrows FROM systables WHERE LOWER(tabname) = LOWER(%1);")
             .arg(quoteLegacyCnDbaStringLiteral(tbl));
-    case LegacyCnDbaEngineFamily::Unknown: break;
     }
     return {};
 }
@@ -609,9 +635,8 @@ QString buildLegacyCnDbaTablespaceDdlPreview(DatabaseKind kind, const LegacyCnDb
     const qint64 sizeMb = std::max<qint64>(1, std::min<qint64>(options.sizeMb, 1024 * 1024));
     const qint64 nextMb = std::max<qint64>(1, std::min<qint64>(options.nextMb, 65536));
     const QString path = sanitizeFilePath(options.datafilePath, trText(QStringLiteral("数据文件路径")), QStringLiteral("/data/db/data_01.dbf"));
-    switch (legacyCnDbaEngineFamily(kind)) {
-    case LegacyCnDbaEngineFamily::Oscar:
-    case LegacyCnDbaEngineFamily::SunDb: {
+    const LegacyCnDbaEngineFamily fam = legacyCnDbaEngineFamily(kind);
+    if (fam == LegacyCnDbaEngineFamily::Oscar || fam == LegacyCnDbaEngineFamily::SunDb) {
         if (options.resizeExisting)
             return QStringLiteral("ALTER DATABASE DATAFILE %1 RESIZE %2M;").arg(quoteLegacyCnDbaStringLiteral(path)).arg(sizeMb);
         const QString ts = quoteLegacyCnDbaIdentifier(options.tablespace, kind, trText(QStringLiteral("表空间")));
@@ -622,46 +647,32 @@ QString buildLegacyCnDbaTablespaceDdlPreview(DatabaseKind kind, const LegacyCnDb
         }
         return sql + QLatin1Char(';');
     }
-    case LegacyCnDbaEngineFamily::XuguDb:
+    if (fam == LegacyCnDbaEngineFamily::XuguDb) {
         return QStringLiteral("ALTER TABLESPACE %1 ADD DATAFILE %2 SIZE %3M;")
             .arg(quoteLegacyCnDbaIdentifier(options.tablespace, kind, trText(QStringLiteral("表空间"))),
                  quoteLegacyCnDbaStringLiteral(path)).arg(sizeMb);
-    case LegacyCnDbaEngineFamily::Informix: {
+    }
+    if (fam == LegacyCnDbaEngineFamily::Informix) {
         const QString dbspace = sanitizeCliToken(options.tablespace, trText(QStringLiteral("dbspace 名称")), QStringLiteral("datadbs1"));
         return trText(QStringLiteral("# IBM Informix 为 dbspace 新增 chunk（在实例宿主机执行）\nonspaces -a %1 -p %2 -o 0 -s %3"))
             .arg(dbspace, path).arg(sizeMb * 1024);
     }
-    case LegacyCnDbaEngineFamily::Inceptor:
-    case LegacyCnDbaEngineFamily::ArgoDb: {
+    if (isLegacyCnDbaTranswarp(kind)) {
         const QString tbl = options.tablespace.trimmed().isEmpty()
                                 ? QStringLiteral("`default`.`target_table`")
                                 : quoteLegacyCnDbaQualifiedTable(options.tablespace, kind);
         return trText(QStringLiteral("-- Transwarp 星环存储由 HDFS/Argodb 分布管理，无传统表空间数据文件\n-- 可通过以下 DDL 添加分区或查看存储属性：\nALTER TABLE %1 ADD IF NOT EXISTS PARTITION (dt='2026-01-01');\nDESCRIBE FORMATTED %1;")).arg(tbl);
-    }
-    case LegacyCnDbaEngineFamily::Unknown: break;
     }
     return {};
 }
 
 QString buildLegacyCnDbaUpdateStatsPreview(DatabaseKind kind, const QString &tablePath, bool highPrecision) {
     ensureSupportedKind(kind);
+    const auto *spec = findLegacyCnSpec(kind);
+    if (!spec)
+        return {};
     const QString tbl = quoteLegacyCnDbaQualifiedTable(tablePath, kind);
-    switch (legacyCnDbaEngineFamily(kind)) {
-    case LegacyCnDbaEngineFamily::Informix:
-        return highPrecision ? QStringLiteral("UPDATE STATISTICS HIGH FOR TABLE %1;").arg(tbl)
-                             : QStringLiteral("UPDATE STATISTICS MEDIUM FOR TABLE %1;").arg(tbl);
-    case LegacyCnDbaEngineFamily::Inceptor:
-    case LegacyCnDbaEngineFamily::ArgoDb:
-        return highPrecision ? QStringLiteral("ANALYZE TABLE %1 COMPUTE STATISTICS FOR COLUMNS;").arg(tbl)
-                             : QStringLiteral("ANALYZE TABLE %1 COMPUTE STATISTICS;").arg(tbl);
-    case LegacyCnDbaEngineFamily::Oscar:
-    case LegacyCnDbaEngineFamily::SunDb:
-        return QStringLiteral("ANALYZE TABLE %1 COMPUTE STATISTICS;").arg(tbl);
-    case LegacyCnDbaEngineFamily::XuguDb:
-        return QStringLiteral("ANALYZE TABLE %1;").arg(tbl);
-    case LegacyCnDbaEngineFamily::Unknown: break;
-    }
-    return {};
+    return QString::fromLatin1(highPrecision ? spec->updateStatsHighSql : spec->updateStatsSql).arg(tbl);
 }
 
 QString buildLegacyCnDbaCompactionPreview(DatabaseKind kind, const QString &tablePath,
@@ -777,46 +788,37 @@ QString buildLegacyCnDbaSessionsSql(DatabaseKind kind, const QString &userFilter
     ensureSupportedKind(kind);
     const int lim = clampLimit(limit, 1, 500);
     const QString user = validateSafePattern(userFilter, trText(QStringLiteral("用户名过滤条件")));
-    switch (legacyCnDbaEngineFamily(kind)) {
-    case LegacyCnDbaEngineFamily::Oscar:
+    const LegacyCnDbaEngineFamily fam = legacyCnDbaEngineFamily(kind);
+    if (fam == LegacyCnDbaEngineFamily::Oscar) {
         if (user.isEmpty()) return QStringLiteral("SELECT SID, SERIAL#, USERNAME, STATUS, MACHINE, PROGRAM, SQL_TEXT FROM V$SESSION WHERE ROWNUM <= %1;").arg(lim);
         return QStringLiteral("SELECT SID, SERIAL#, USERNAME, STATUS, MACHINE, PROGRAM, SQL_TEXT FROM V$SESSION WHERE UPPER(USERNAME) LIKE UPPER(%1) AND ROWNUM <= %2;")
             .arg(quoteLegacyCnDbaStringLiteral(QLatin1Char('%') + user + QLatin1Char('%'))).arg(lim);
-    case LegacyCnDbaEngineFamily::SunDb:
+    }
+    if (fam == LegacyCnDbaEngineFamily::SunDb) {
         if (user.isEmpty()) return QStringLiteral("SELECT * FROM V$SESSION WHERE ROWNUM <= %1;").arg(lim);
         return QStringLiteral("SELECT * FROM V$SESSION WHERE UPPER(USERNAME) LIKE UPPER(%1) AND ROWNUM <= %2;")
             .arg(quoteLegacyCnDbaStringLiteral(QLatin1Char('%') + user + QLatin1Char('%'))).arg(lim);
-    case LegacyCnDbaEngineFamily::XuguDb:
+    }
+    if (fam == LegacyCnDbaEngineFamily::XuguDb)
         return QStringLiteral("SELECT * FROM SYS_SESSIONS;");
-    case LegacyCnDbaEngineFamily::Informix:
+    if (fam == LegacyCnDbaEngineFamily::Informix) {
         if (user.isEmpty()) return QStringLiteral("SELECT FIRST %1 sid, username, pid, hostname, tty, connected, state FROM sysmaster:syssessions ORDER BY connected;").arg(lim);
         return QStringLiteral("SELECT FIRST %1 sid, username, pid, hostname, tty, connected, state FROM sysmaster:syssessions WHERE LOWER(username) LIKE LOWER(%2) ORDER BY connected;")
             .arg(lim).arg(quoteLegacyCnDbaStringLiteral(QLatin1Char('%') + user + QLatin1Char('%')));
-    case LegacyCnDbaEngineFamily::Inceptor:
-    case LegacyCnDbaEngineFamily::ArgoDb:
-        return QStringLiteral("SHOW PROCESSLIST;");
-    case LegacyCnDbaEngineFamily::Unknown: break;
     }
+    if (isLegacyCnDbaTranswarp(kind))
+        return QStringLiteral("SHOW PROCESSLIST;");
     return {};
 }
 
 QString buildLegacyCnDbaLockWaitsSql(DatabaseKind kind, int limit) {
     ensureSupportedKind(kind);
+    const auto *spec = findLegacyCnSpec(kind);
+    if (!spec)
+        return {};
     const int lim = clampLimit(limit, 1, 500);
-    switch (legacyCnDbaEngineFamily(kind)) {
-    case LegacyCnDbaEngineFamily::Oscar:
-    case LegacyCnDbaEngineFamily::SunDb:
-        return QStringLiteral("SELECT SID, TYPE, ID1, ID2, LMODE, REQUEST, BLOCK FROM V$LOCK WHERE (LMODE > 0 OR REQUEST > 0) AND ROWNUM <= %1;").arg(lim);
-    case LegacyCnDbaEngineFamily::XuguDb:
-        return QStringLiteral("SELECT * FROM SYS_LOCKS;");
-    case LegacyCnDbaEngineFamily::Informix:
-        return QStringLiteral("SELECT FIRST %1 dbsname, tabname, rowidlk, keynum, type, owner, waiter FROM sysmaster:syslocks WHERE waiter IS NOT NULL OR type IN ('X', 'IX', 'SIX');").arg(lim);
-    case LegacyCnDbaEngineFamily::Inceptor:
-    case LegacyCnDbaEngineFamily::ArgoDb:
-        return QStringLiteral("SHOW LOCKS;");
-    case LegacyCnDbaEngineFamily::Unknown: break;
-    }
-    return {};
+    const QString sql = QString::fromLatin1(spec->lockWaitsSql);
+    return sql.contains(QStringLiteral("%1")) ? sql.arg(lim) : sql;
 }
 
 QString buildLegacyCnDbaKillSessionPreview(DatabaseKind kind, const QString &sessionId, const QString &serialOrPid) {
@@ -828,21 +830,16 @@ QString buildLegacyCnDbaKillSessionPreview(DatabaseKind kind, const QString &ses
         return trText(QStringLiteral("-- Transwarp 星环终止查询预览（确认目标后再执行）：\nKILL QUERY '%1';\n# 如为 YARN/Guardian 批处理任务：\n# yarn application -kill <application_id>")).arg(qid);
     }
     const QString sid = sanitizeDigitsOnly(trimmedSid, trText(QStringLiteral("会话 ID")), true);
-    switch (legacyCnDbaEngineFamily(kind)) {
-    case LegacyCnDbaEngineFamily::Oscar:
-    case LegacyCnDbaEngineFamily::SunDb: {
+    const LegacyCnDbaEngineFamily fam = legacyCnDbaEngineFamily(kind);
+    if (fam == LegacyCnDbaEngineFamily::Oscar || fam == LegacyCnDbaEngineFamily::SunDb) {
         const QString serial = sanitizeDigitsOnly(serialOrPid, trText(QStringLiteral("Serial#")), false);
         return serial.isEmpty() ? QStringLiteral("ALTER SYSTEM KILL SESSION '%1';").arg(sid)
                                 : QStringLiteral("ALTER SYSTEM KILL SESSION '%1,%2';").arg(sid, serial);
     }
-    case LegacyCnDbaEngineFamily::XuguDb:
+    if (fam == LegacyCnDbaEngineFamily::XuguDb)
         return QStringLiteral("KILL SESSION %1;").arg(sid);
-    case LegacyCnDbaEngineFamily::Informix:
+    if (fam == LegacyCnDbaEngineFamily::Informix)
         return trText(QStringLiteral("# IBM Informix 终止会话（在实例宿主机以 informix 用户执行）\nonmode -z %1")).arg(sid);
-    case LegacyCnDbaEngineFamily::Inceptor:
-    case LegacyCnDbaEngineFamily::ArgoDb:
-    case LegacyCnDbaEngineFamily::Unknown: break;
-    }
     return {};
 }
 
@@ -912,45 +909,33 @@ QString buildLegacyCnDbaBackupCliPreview(DatabaseKind kind, const LegacyCnDbaBac
     const QString db = sanitizeCliToken(options.database, trText(QStringLiteral("数据库")), defaultDbNameForKind(kind));
     const QString target = sanitizeFilePath(options.targetPath, trText(QStringLiteral("备份路径")), QStringLiteral("/backup/db_backup"));
     const QString extra = redactLegacyCnDbaSecrets(options.extraArgs.trimmed());
+    const LegacyCnDbaEngineFamily fam = legacyCnDbaEngineFamily(kind);
     QString out;
-    switch (legacyCnDbaEngineFamily(kind)) {
-    case LegacyCnDbaEngineFamily::Oscar: {
+    if (fam == LegacyCnDbaEngineFamily::Oscar) {
         QString cmd = QStringLiteral("exp %1/<PASSWORD>@%2:%3/%4 file=%5").arg(u, h).arg(p).arg(db, target);
         if (options.schemaOnly) cmd += QStringLiteral(" rows=n");
         if (!options.schema.trimmed().isEmpty())
             cmd += QStringLiteral(" owner=%1").arg(sanitizeCliToken(options.schema, trText(QStringLiteral("Schema"))));
         if (!extra.isEmpty()) cmd += QLatin1Char(' ') + extra;
         out = trText(QStringLiteral("# 神通 Oscar 备份与检查点向导（密码已脱敏）\nosql -h %1 -p %2 -U %3 -d %4 -W -c \"CHECKPOINT;\"\n%5")).arg(h).arg(p).arg(u, db, cmd);
-        break;
-    }
-    case LegacyCnDbaEngineFamily::SunDb: {
+    } else if (fam == LegacyCnDbaEngineFamily::SunDb) {
         const QString mode = options.online ? QStringLiteral("ARCHIVELOG") : QStringLiteral("FULL");
         out = trText(QStringLiteral("-- 科蓝 SunDB 归档与备份 SQL 预览（密码已脱敏）\nALTER DATABASE %1;\nBACKUP DATABASE TO %2%3;\n# 如需命令行校验：\n# gsql %4@%5:%6/%7 --prompt"))
             .arg(mode, quoteLegacyCnDbaStringLiteral(target), options.compress ? QStringLiteral(" COMPRESS") : QString{}, u, h).arg(p).arg(db);
-        break;
-    }
-    case LegacyCnDbaEngineFamily::XuguDb: {
+    } else if (fam == LegacyCnDbaEngineFamily::XuguDb) {
         const QString sql = QStringLiteral("BACKUP DATABASE %1 TO %2;").arg(quoteLegacyCnDbaIdentifier(db, kind, trText(QStringLiteral("数据库"))), quoteLegacyCnDbaStringLiteral(target));
         QString cli = QStringLiteral("exp -h %1 -p %2 -u %3 -P <PASSWORD> -d %4 -f %5").arg(h).arg(p).arg(u, db, target);
         if (options.schemaOnly) cli += QStringLiteral(" --schema-only");
         if (!extra.isEmpty()) cli += QLatin1Char(' ') + extra;
         out = trText(QStringLiteral("-- 虚谷 XuguDB 备份与导出向导（密码已脱敏）\n%1\n# CLI 逻辑导出：\n%2")).arg(sql, cli);
-        break;
-    }
-    case LegacyCnDbaEngineFamily::Informix: {
+    } else if (fam == LegacyCnDbaEngineFamily::Informix) {
         QString expCmd = QStringLiteral("dbexport %1 -o %2").arg(db, target);
         if (options.schemaOnly) expCmd += QStringLiteral(" -ss");
         out = trText(QStringLiteral("# IBM Informix 备份、检查点与导出向导\nonmode -c                  # 强制触发检查点\nontape -s -L 0             # 零级全量备份（ontape）\nonbar -b -L 0              # 零级全量备份（onbar）\n%1%2")).arg(expCmd, extra.isEmpty() ? QString{} : (QLatin1Char(' ') + extra));
-        break;
-    }
-    case LegacyCnDbaEngineFamily::Inceptor:
-    case LegacyCnDbaEngineFamily::ArgoDb: {
+    } else if (isLegacyCnDbaTranswarp(kind)) {
         const QString tbl = options.table.trimmed().isEmpty() ? QStringLiteral("`%1`.`sample_table`").arg(db) : quoteLegacyCnDbaQualifiedTable(options.table, kind);
         out = trText(QStringLiteral("# Transwarp 星环 %1 连接与脱敏导出向导\nbeeline -u \"jdbc:hive2://%2:%3/%4\" -n %5 -p <PASSWORD> -e \"SHOW TABLES;\"\n-- 导出表数据到 HDFS 目录：\nINSERT OVERWRITE DIRECTORY %6 SELECT * FROM %7;")).arg(legacyCnDbaEngineLabel(kind), h).arg(p).arg(db, u, quoteLegacyCnDbaStringLiteral(target), tbl);
         if (!extra.isEmpty()) out += trText(QStringLiteral("\n# 附加参数: %1")).arg(extra);
-        break;
-    }
-    case LegacyCnDbaEngineFamily::Unknown: break;
     }
     return redactLegacyCnDbaSecrets(out);
 }
@@ -963,69 +948,36 @@ QString buildLegacyCnDbaRestoreCliPreview(DatabaseKind kind, const LegacyCnDbaBa
     const QString db = sanitizeCliToken(options.database, trText(QStringLiteral("数据库")), defaultDbNameForKind(kind));
     const QString target = sanitizeFilePath(options.targetPath, trText(QStringLiteral("恢复源路径")), QStringLiteral("/backup/db_backup"));
     const QString extra = redactLegacyCnDbaSecrets(options.extraArgs.trimmed());
+    const LegacyCnDbaEngineFamily fam = legacyCnDbaEngineFamily(kind);
     QString out;
-    switch (legacyCnDbaEngineFamily(kind)) {
-    case LegacyCnDbaEngineFamily::Oscar:
+    if (fam == LegacyCnDbaEngineFamily::Oscar) {
         out = trText(QStringLiteral("# 神通 Oscar 逻辑导入恢复向导（密码已脱敏）\nimp %1/<PASSWORD>@%2:%3/%4 file=%5%6")).arg(u, h).arg(p).arg(db, target, extra.isEmpty() ? QString{} : (QLatin1Char(' ') + extra));
-        break;
-    case LegacyCnDbaEngineFamily::SunDb:
+    } else if (fam == LegacyCnDbaEngineFamily::SunDb) {
         out = trText(QStringLiteral("-- 科蓝 SunDB 恢复预览（请先确认停库与归档日志完整）\nRESTORE DATABASE FROM %1;\nRECOVER DATABASE;")).arg(quoteLegacyCnDbaStringLiteral(target));
-        break;
-    case LegacyCnDbaEngineFamily::XuguDb:
+    } else if (fam == LegacyCnDbaEngineFamily::XuguDb) {
         out = trText(QStringLiteral("-- 虚谷 XuguDB 恢复向导（请先在测试环境校验备份集）\nRESTORE DATABASE %1 FROM %2;")).arg(quoteLegacyCnDbaIdentifier(db, kind, trText(QStringLiteral("数据库"))), quoteLegacyCnDbaStringLiteral(target));
-        break;
-    case LegacyCnDbaEngineFamily::Informix:
+    } else if (fam == LegacyCnDbaEngineFamily::Informix) {
         out = trText(QStringLiteral("# IBM Informix 恢复与导入向导\nontape -r                  # 交互式物理恢复\nonbar -r                   # 基于存储管理器恢复\ndbimport %1 -i %2")).arg(db, target);
-        break;
-    case LegacyCnDbaEngineFamily::Inceptor:
-    case LegacyCnDbaEngineFamily::ArgoDb: {
+    } else if (isLegacyCnDbaTranswarp(kind)) {
         const QString tbl = options.table.trimmed().isEmpty() ? QStringLiteral("`%1`.`sample_table`").arg(db) : quoteLegacyCnDbaQualifiedTable(options.table, kind);
         out = trText(QStringLiteral("# Transwarp 星环 %1 数据装载向导（密码已脱敏）\nbeeline -u \"jdbc:hive2://%2:%3/%4\" -n %5 -p <PASSWORD> -e \"LOAD DATA INPATH %6 INTO TABLE %7;\"")).arg(legacyCnDbaEngineLabel(kind), h).arg(p).arg(db, u, quoteLegacyCnDbaStringLiteral(target), tbl);
-        break;
-    }
-    case LegacyCnDbaEngineFamily::Unknown: break;
     }
     return redactLegacyCnDbaSecrets(out);
 }
 
 QString buildLegacyCnDbaMaintenanceSql(DatabaseKind kind, const QString &action, const QString &target) {
     ensureSupportedKind(kind);
+    const auto *spec = findLegacyCnSpec(kind);
     const QString act = action.trimmed().toLower();
-    if (act == QLatin1String("checkpoint")) {
-        switch (legacyCnDbaEngineFamily(kind)) {
-        case LegacyCnDbaEngineFamily::Oscar:
-        case LegacyCnDbaEngineFamily::SunDb:
-        case LegacyCnDbaEngineFamily::XuguDb: return QStringLiteral("CHECKPOINT;");
-        case LegacyCnDbaEngineFamily::Informix: return QStringLiteral("# onmode -c   (Informix checkpoint CLI)");
-        case LegacyCnDbaEngineFamily::Inceptor:
-        case LegacyCnDbaEngineFamily::ArgoDb: return QStringLiteral("SHOW COMPACTIONS;");
-        case LegacyCnDbaEngineFamily::Unknown: break;
-        }
-    }
-    if (act == QLatin1String("show_logs")) {
-        switch (legacyCnDbaEngineFamily(kind)) {
-        case LegacyCnDbaEngineFamily::Informix: return QStringLiteral("SELECT FIRST 50 uniqid, number, flags, size, used FROM sysmaster:syslogs ORDER BY number;");
-        case LegacyCnDbaEngineFamily::Oscar:
-        case LegacyCnDbaEngineFamily::SunDb: return QStringLiteral("SELECT NAME, OPEN_MODE, LOG_MODE FROM V$DATABASE;");
-        case LegacyCnDbaEngineFamily::XuguDb: return QStringLiteral("SELECT * FROM SYS_DATABASES;");
-        case LegacyCnDbaEngineFamily::Inceptor:
-        case LegacyCnDbaEngineFamily::ArgoDb: return QStringLiteral("SHOW TRANSACTIONS;");
-        case LegacyCnDbaEngineFamily::Unknown: break;
-        }
-    }
-    if (act == QLatin1String("archive")) {
-        switch (legacyCnDbaEngineFamily(kind)) {
-        case LegacyCnDbaEngineFamily::Oscar:
-        case LegacyCnDbaEngineFamily::SunDb: return QStringLiteral("ALTER SYSTEM SWITCH LOGFILE;");
-        case LegacyCnDbaEngineFamily::XuguDb: return QStringLiteral("ARCHIVE LOG;");
-        case LegacyCnDbaEngineFamily::Informix: return QStringLiteral("# ontape -a   (Informix logical log backup CLI)");
-        case LegacyCnDbaEngineFamily::Inceptor:
-        case LegacyCnDbaEngineFamily::ArgoDb: {
-            const QString tbl = target.trimmed().isEmpty() ? QStringLiteral("`default`.`target_table`") : quoteLegacyCnDbaQualifiedTable(target, kind);
-            return QStringLiteral("ALTER TABLE %1 COMPACT 'major';").arg(tbl);
-        }
-        case LegacyCnDbaEngineFamily::Unknown: break;
-        }
+    if (spec && act == QLatin1String("checkpoint"))
+        return QString::fromLatin1(spec->checkpointSql);
+    if (spec && act == QLatin1String("show_logs"))
+        return QString::fromLatin1(spec->showLogsSql);
+    if (spec && act == QLatin1String("archive")) {
+        if (spec->archiveSql)
+            return QString::fromLatin1(spec->archiveSql);
+        const QString tbl = target.trimmed().isEmpty() ? QStringLiteral("`default`.`target_table`") : quoteLegacyCnDbaQualifiedTable(target, kind);
+        return QStringLiteral("ALTER TABLE %1 COMPACT 'major';").arg(tbl);
     }
     throw std::runtime_error(trText(QStringLiteral("不支持的维护动作：%1")).arg(action).toStdString());
 }

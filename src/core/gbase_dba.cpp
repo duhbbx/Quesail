@@ -158,6 +158,146 @@ double firstDouble(const QVector<QVariant> &row,
     return (idx >= 0) ? doubleCell(row, idx) : 0.0;
 }
 
+struct GbaseEngineSpec {
+    DatabaseKind kind;
+    GbaseDbaEngine engine;
+    const char *displayName;
+    int defaultPort;
+    const char *defaultUser;
+    const char *clusterNodesSql;
+    const char *clusterTopologySql;
+    const char *storageSql;
+    const char *chunkOrTablespaceSql;
+    const char *sessionsSql;
+    const char *lockWaitsSql;
+    const char *slowSql;
+};
+
+constexpr GbaseEngineSpec kGbaseSpecs[] = {
+    {
+        DatabaseKind::GBase8a, GbaseDbaEngine::GBase8a, "GBase 8a", 5258, "gbase",
+        "SHOW NODES;",
+        "SELECT TABLE_SCHEMA, TABLE_NAME, VC_NAME, TABLE_DISTRIBUTE_TYPE, "
+        "DISTRIBUTE_COLUMN, TABLE_ROWS, DATA_LENGTH "
+        "FROM information_schema.CLUSTER_TABLES "
+        "ORDER BY TABLE_SCHEMA, TABLE_NAME LIMIT %1;",
+        "SELECT TABLE_SCHEMA, TABLE_NAME, ENGINE, TABLE_ROWS, "
+        "DATA_LENGTH, INDEX_LENGTH, DATA_FREE "
+        "FROM information_schema.TABLES "
+        "WHERE TABLE_SCHEMA NOT IN ('information_schema','performance_schema','gbase','gclusterdb') "
+        "ORDER BY (DATA_LENGTH + INDEX_LENGTH) DESC LIMIT %1;",
+        "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_DISTRIBUTE_TYPE, "
+        "DISTRIBUTE_COLUMN, DATA_LENGTH, TABLE_ROWS "
+        "FROM information_schema.CLUSTER_TABLES "
+        "ORDER BY DATA_LENGTH DESC LIMIT %1;",
+        "SHOW FULL PROCESSLIST;",
+        "SELECT id, user, host, db, command, time, state, info "
+        "FROM information_schema.PROCESSLIST "
+        "WHERE LOWER(state) LIKE '%lock%' OR LOWER(state) LIKE '%wait%' "
+        "ORDER BY time DESC LIMIT %1;",
+        "SELECT id, user, db, time, state, info "
+        "FROM information_schema.PROCESSLIST "
+        "WHERE command <> 'Sleep' AND time >= %1 "
+        "ORDER BY time DESC LIMIT %2;",
+    },
+    {
+        DatabaseKind::GBase8s, GbaseDbaEngine::GBase8s, "GBase 8s", 9088, "gbasedbt",
+        "SELECT FIRST 200 chknum, dbsnum, fname, pagesize, chksize, nfree, "
+        "is_offline, is_recovering FROM sysmaster:syschunks ORDER BY dbsnum, chknum;",
+        "SELECT FIRST %1 name, dbsnum, owner, pagesize, is_temp, is_blobspace, is_sbspace "
+        "FROM sysmaster:sysdbspaces ORDER BY dbsnum;",
+        "SELECT FIRST %1 d.name AS dbspace_name, d.owner, c.chknum, c.fname, "
+        "c.pagesize, (c.chksize * c.pagesize) AS size_bytes, "
+        "(c.nfree * c.pagesize) AS free_bytes, "
+        "CASE WHEN c.is_offline = 1 THEN 'OFFLINE' "
+        "WHEN c.is_recovering = 1 THEN 'RECOVERING' ELSE 'ONLINE' END AS status "
+        "FROM sysmaster:sysdbspaces d "
+        "JOIN sysmaster:syschunks c ON d.dbsnum = c.dbsnum "
+        "ORDER BY d.dbsnum, c.chknum;",
+        "SELECT FIRST %1 chknum, dbsnum, fname, pagesize, chksize, nfree, "
+        "is_offline, is_recovering FROM sysmaster:syschunks ORDER BY dbsnum, chknum;",
+        "SELECT FIRST %1 sid, username, hostname, tty, pid, "
+        "connected, is_wlatch, is_wlock, is_wbuff, is_wckpt "
+        "FROM sysmaster:syssessions ORDER BY sid;",
+        "SELECT FIRST %1 l.dbsname, l.tabname, l.type AS lock_mode, "
+        "l.owner AS blocking_sid, s_blk.username AS blocking_user, "
+        "l.waiter AS blocked_sid, s_wait.username AS blocked_user "
+        "FROM sysmaster:syslocks l "
+        "LEFT JOIN sysmaster:syssessions s_blk ON s_blk.sid = l.owner "
+        "LEFT JOIN sysmaster:syssessions s_wait ON s_wait.sid = l.waiter "
+        "WHERE l.waiter IS NOT NULL AND l.waiter > 0 "
+        "ORDER BY l.dbsname, l.tabname;",
+        "SELECT FIRST %1 sql_id, sql_uid, sql_database, sql_executions, "
+        "sql_totaltime, sql_avgtime, sql_numrows, sql_statement "
+        "FROM sysmaster:syssqltrace "
+        "WHERE sql_totaltime >= %2 "
+        "ORDER BY sql_totaltime DESC;",
+    },
+    {
+        DatabaseKind::GBase8c, GbaseDbaEngine::GBase8c, "GBase 8c", 5432, "gbase",
+        "SELECT node_name, node_type, node_port, node_host, "
+        "node_is_primary, node_is_central, node_id "
+        "FROM pgxc_node ORDER BY node_type, node_name LIMIT 200;",
+        "SELECT n.node_name, n.node_type, n.node_host, n.node_port, "
+        "CASE WHEN n.node_is_primary THEN 'PRIMARY' ELSE 'STANDBY' END AS role, "
+        "r.state AS repl_state, r.sync_state "
+        "FROM pgxc_node n "
+        "LEFT JOIN pg_stat_replication r ON r.application_name = n.node_name "
+        "ORDER BY n.node_type, n.node_name LIMIT %1;",
+        "SELECT spcname AS name, pg_get_userbyid(spcowner) AS owner, "
+        "pg_tablespace_location(oid) AS location, "
+        "pg_tablespace_size(oid) AS size_bytes, "
+        "pg_size_pretty(pg_tablespace_size(oid)) AS size_pretty "
+        "FROM pg_tablespace ORDER BY size_bytes DESC LIMIT %1;",
+        "SELECT spcname, pg_get_userbyid(spcowner) AS owner, "
+        "pg_tablespace_location(oid) AS location, "
+        "pg_tablespace_size(oid) AS size_bytes "
+        "FROM pg_tablespace ORDER BY size_bytes DESC LIMIT %1;",
+        "SELECT pid, usename, datname, client_addr, state, "
+        "CASE WHEN waiting THEN 'Lock' ELSE '' END AS wait_event_type, "
+        "CASE WHEN waiting THEN 'waiting' ELSE '' END AS wait_event, "
+        "query_start, query "
+        "FROM pg_stat_activity "
+        "WHERE state <> 'idle' "
+        "ORDER BY query_start ASC LIMIT %1;",
+        "SELECT bl.pid AS blocked_pid, ba.usename AS blocked_user, ba.query AS blocked_query, "
+        "kl.pid AS blocking_pid, ka.usename AS blocking_user, ka.query AS blocking_query, "
+        "bl.locktype AS lock_object, bl.mode AS lock_mode, "
+        "CASE WHEN ba.waiting THEN 'Lock' ELSE COALESCE(ba.state, '') END AS wait_event "
+        "FROM pg_locks bl "
+        "JOIN pg_stat_activity ba ON ba.pid = bl.pid "
+        "JOIN pg_locks kl ON kl.locktype = bl.locktype "
+        "AND kl.database IS NOT DISTINCT FROM bl.database "
+        "AND kl.relation IS NOT DISTINCT FROM bl.relation "
+        "AND kl.page IS NOT DISTINCT FROM bl.page "
+        "AND kl.tuple IS NOT DISTINCT FROM bl.tuple "
+        "AND kl.virtualxid IS NOT DISTINCT FROM bl.virtualxid "
+        "AND kl.transactionid IS NOT DISTINCT FROM bl.transactionid "
+        "AND kl.classid IS NOT DISTINCT FROM bl.classid "
+        "AND kl.objid IS NOT DISTINCT FROM bl.objid "
+        "AND kl.objsubid IS NOT DISTINCT FROM bl.objsubid "
+        "AND kl.pid <> bl.pid "
+        "JOIN pg_stat_activity ka ON ka.pid = kl.pid "
+        "WHERE NOT bl.granted LIMIT %1;",
+        "SELECT pid AS query_id, usename, datname, 1 AS calls, "
+        "EXTRACT(EPOCH FROM (now() - query_start)) * 1000 AS total_time_ms, "
+        "EXTRACT(EPOCH FROM (now() - query_start)) * 1000 AS avg_time_ms, "
+        "0 AS rows, query "
+        "FROM pg_stat_activity "
+        "WHERE state <> 'idle' "
+        "AND EXTRACT(EPOCH FROM (now() - query_start)) >= %1 "
+        "ORDER BY total_time_ms DESC LIMIT %2;",
+    },
+};
+
+const GbaseEngineSpec *findGbaseSpec(DatabaseKind kind) {
+    for (int i = 0; i < int(sizeof(kGbaseSpecs) / sizeof(kGbaseSpecs[0])); ++i) {
+        if (kGbaseSpecs[i].kind == kind)
+            return &kGbaseSpecs[i];
+    }
+    return nullptr;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -165,62 +305,27 @@ double firstDouble(const QVector<QVariant> &row,
 // ---------------------------------------------------------------------------
 
 GbaseDbaEngine GbaseDbaEngineForKind(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::GBase8a:
-        return GbaseDbaEngine::GBase8a;
-    case DatabaseKind::GBase8s:
-        return GbaseDbaEngine::GBase8s;
-    case DatabaseKind::GBase8c:
-        return GbaseDbaEngine::GBase8c;
-    default:
-        return GbaseDbaEngine::Unknown;
-    }
+    const auto *spec = findGbaseSpec(kind);
+    return spec ? spec->engine : GbaseDbaEngine::Unknown;
 }
 
 bool GbaseDbaIsSupportedKind(DatabaseKind kind) {
-    return GbaseDbaEngineForKind(kind) != GbaseDbaEngine::Unknown;
+    return findGbaseSpec(kind) != nullptr;
 }
 
 QString GbaseDbaEngineDisplayName(DatabaseKind kind) {
-    switch (GbaseDbaEngineForKind(kind)) {
-    case GbaseDbaEngine::GBase8a:
-        return QStringLiteral("GBase 8a");
-    case GbaseDbaEngine::GBase8s:
-        return QStringLiteral("GBase 8s");
-    case GbaseDbaEngine::GBase8c:
-        return QStringLiteral("GBase 8c");
-    case GbaseDbaEngine::Unknown:
-        break;
-    }
-    return QStringLiteral("GBase");
+    const auto *spec = findGbaseSpec(kind);
+    return spec ? QString::fromLatin1(spec->displayName) : QStringLiteral("GBase");
 }
 
 int GbaseDbaDefaultPort(DatabaseKind kind) {
-    switch (GbaseDbaEngineForKind(kind)) {
-    case GbaseDbaEngine::GBase8a:
-        return 5258;
-    case GbaseDbaEngine::GBase8s:
-        return 9088;
-    case GbaseDbaEngine::GBase8c:
-        return 5432;
-    case GbaseDbaEngine::Unknown:
-        break;
-    }
-    return 5258;
+    const auto *spec = findGbaseSpec(kind);
+    return spec ? spec->defaultPort : 5258;
 }
 
 QString GbaseDbaDefaultUser(DatabaseKind kind) {
-    switch (GbaseDbaEngineForKind(kind)) {
-    case GbaseDbaEngine::GBase8a:
-        return QStringLiteral("gbase");
-    case GbaseDbaEngine::GBase8s:
-        return QStringLiteral("gbasedbt");
-    case GbaseDbaEngine::GBase8c:
-        return QStringLiteral("gbase");
-    case GbaseDbaEngine::Unknown:
-        break;
-    }
-    return QStringLiteral("gbase");
+    const auto *spec = findGbaseSpec(kind);
+    return spec ? QString::fromLatin1(spec->defaultUser) : QStringLiteral("gbase");
 }
 
 // ---------------------------------------------------------------------------
@@ -368,101 +473,61 @@ QString GbaseDbaRedactSecrets(const QString &text) {
 // ---------------------------------------------------------------------------
 
 QString GbaseDbaBuildClusterNodesSql(DatabaseKind kind) {
-    switch (GbaseDbaEngineForKind(kind)) {
-    case GbaseDbaEngine::GBase8a:
-        return QStringLiteral("SHOW NODES;");
-    case GbaseDbaEngine::GBase8s:
-        return QStringLiteral(
-            "SELECT FIRST 200 chknum, dbsnum, fname, pagesize, chksize, nfree, "
-            "is_offline, is_recovering FROM sysmaster:syschunks ORDER BY dbsnum, chknum;");
-    case GbaseDbaEngine::GBase8c:
-        return QStringLiteral(
-            "SELECT node_name, node_type, node_port, node_host, "
-            "node_is_primary, node_is_central, node_id "
-            "FROM pgxc_node ORDER BY node_type, node_name LIMIT 200;");
-    case GbaseDbaEngine::Unknown:
-        break;
-    }
-    return {};
+    const auto *spec = findGbaseSpec(kind);
+    return spec ? QString::fromLatin1(spec->clusterNodesSql) : QString{};
 }
 
 QString GbaseDbaBuildClusterStatusSql(DatabaseKind kind) {
-    switch (GbaseDbaEngineForKind(kind)) {
-    case GbaseDbaEngine::GBase8a:
+    const GbaseDbaEngine engine = GbaseDbaEngineForKind(kind);
+    if (engine == GbaseDbaEngine::GBase8a)
         return QStringLiteral("SHOW CLUSTER STATUS;");
-    case GbaseDbaEngine::GBase8s:
+    if (engine == GbaseDbaEngine::GBase8s) {
         return trText(QStringLiteral(
             "-- GBase 8s 检查点与实例状态（可配合 CLI: onstat - 查看完整状态）\n")) +
             QStringLiteral(
                 "SELECT FIRST 50 * FROM sysmaster:syschecks ORDER BY chkpt_id DESC;");
-    case GbaseDbaEngine::GBase8c:
+    }
+    if (engine == GbaseDbaEngine::GBase8c) {
         return QStringLiteral(
             "SELECT pid, application_name, client_addr, state, sync_state, "
             "sender_sent_location, receiver_replay_location "
             "FROM pg_stat_replication ORDER BY application_name LIMIT 100;");
-    case GbaseDbaEngine::Unknown:
-        break;
     }
     return {};
 }
 
 QString GbaseDbaBuildClusterTopologySql(DatabaseKind kind, int limit) {
-    const int n = clampLimit(limit);
-    switch (GbaseDbaEngineForKind(kind)) {
-    case GbaseDbaEngine::GBase8a:
-        return QStringLiteral(
-                   "SELECT TABLE_SCHEMA, TABLE_NAME, VC_NAME, TABLE_DISTRIBUTE_TYPE, "
-                   "DISTRIBUTE_COLUMN, TABLE_ROWS, DATA_LENGTH "
-                   "FROM information_schema.CLUSTER_TABLES "
-                   "ORDER BY TABLE_SCHEMA, TABLE_NAME LIMIT %1;")
-            .arg(n);
-    case GbaseDbaEngine::GBase8s:
-        return QStringLiteral(
-                   "SELECT FIRST %1 name, dbsnum, owner, pagesize, is_temp, is_blobspace, is_sbspace "
-                   "FROM sysmaster:sysdbspaces ORDER BY dbsnum;")
-            .arg(n);
-    case GbaseDbaEngine::GBase8c:
-        return QStringLiteral(
-                   "SELECT n.node_name, n.node_type, n.node_host, n.node_port, "
-                   "CASE WHEN n.node_is_primary THEN 'PRIMARY' ELSE 'STANDBY' END AS role, "
-                   "r.state AS repl_state, r.sync_state "
-                   "FROM pgxc_node n "
-                   "LEFT JOIN pg_stat_replication r ON r.application_name = n.node_name "
-                   "ORDER BY n.node_type, n.node_name LIMIT %1;")
-            .arg(n);
-    case GbaseDbaEngine::Unknown:
-        break;
-    }
-    return {};
+    const auto *spec = findGbaseSpec(kind);
+    return spec ? QString::fromLatin1(spec->clusterTopologySql).arg(clampLimit(limit)) : QString{};
 }
 
 QString GbaseDbaBuildClusterCliPreview(DatabaseKind kind, const ConnectionProfile &profile) {
     const QString host = shellQuote(safeHost(profile));
     const int port = safePort(profile);
     const QString user = shellQuote(safeUser(profile));
-    switch (GbaseDbaEngineForKind(kind)) {
-    case GbaseDbaEngine::GBase8a:
+    const GbaseDbaEngine engine = GbaseDbaEngineForKind(kind);
+    if (engine == GbaseDbaEngine::GBase8a) {
         return trText(QStringLiteral("# GBase 8a 集群状态与节点拓扑检查（密码请交互输入或通过环境变量提供）\n")) +
                QStringLiteral("gcadmin showcluster\n") +
                QStringLiteral("gccli -h %1 -P %2 -u %3 -p <PASSWORD> -e \"SHOW NODES; SHOW CLUSTER STATUS;\"")
                    .arg(host)
                    .arg(port)
                    .arg(user);
-    case GbaseDbaEngine::GBase8s:
+    }
+    if (engine == GbaseDbaEngine::GBase8s) {
         return trText(QStringLiteral("# GBase 8s 实例与 Chunk 状态检查（请在实例宿主或管理节点执行）\n")) +
                QStringLiteral("onstat -\n") +
                QStringLiteral("onstat -d\n") +
                QStringLiteral("onstat -g sql\n") +
                trText(QStringLiteral("# SQL 连接目标: %1:%2 (user=%3)")).arg(host).arg(port).arg(user);
-    case GbaseDbaEngine::GBase8c:
+    }
+    if (engine == GbaseDbaEngine::GBase8c) {
         return trText(QStringLiteral("# GBase 8c CN/DN 拓扑与复制健康检查（请通过 -W 交互输入密码）\n")) +
                QStringLiteral("gs_om -t status --detail\n") +
                QStringLiteral("gsql -h %1 -p %2 -U %3 -W -d %4 -c \"SELECT node_name, node_type, node_host, node_port FROM pgxc_node;\"")
                    .arg(host)
                    .arg(port)
                    .arg(user, shellQuote(safeDb(profile, QStringLiteral("postgres"))));
-    case GbaseDbaEngine::Unknown:
-        break;
     }
     return {};
 }
@@ -580,67 +645,13 @@ QVector<GbaseDbaClusterTableInfo> GbaseDbaParseClusterTables(DatabaseKind kind,
 // ---------------------------------------------------------------------------
 
 QString GbaseDbaBuildStorageSql(DatabaseKind kind, int limit) {
-    const int n = clampLimit(limit);
-    switch (GbaseDbaEngineForKind(kind)) {
-    case GbaseDbaEngine::GBase8a:
-        return QStringLiteral(
-                   "SELECT TABLE_SCHEMA, TABLE_NAME, ENGINE, TABLE_ROWS, "
-                   "DATA_LENGTH, INDEX_LENGTH, DATA_FREE "
-                   "FROM information_schema.TABLES "
-                   "WHERE TABLE_SCHEMA NOT IN ('information_schema','performance_schema','gbase','gclusterdb') "
-                   "ORDER BY (DATA_LENGTH + INDEX_LENGTH) DESC LIMIT %1;")
-            .arg(n);
-    case GbaseDbaEngine::GBase8s:
-        return QStringLiteral(
-                   "SELECT FIRST %1 d.name AS dbspace_name, d.owner, c.chknum, c.fname, "
-                   "c.pagesize, (c.chksize * c.pagesize) AS size_bytes, "
-                   "(c.nfree * c.pagesize) AS free_bytes, "
-                   "CASE WHEN c.is_offline = 1 THEN 'OFFLINE' "
-                   "WHEN c.is_recovering = 1 THEN 'RECOVERING' ELSE 'ONLINE' END AS status "
-                   "FROM sysmaster:sysdbspaces d "
-                   "JOIN sysmaster:syschunks c ON d.dbsnum = c.dbsnum "
-                   "ORDER BY d.dbsnum, c.chknum;")
-            .arg(n);
-    case GbaseDbaEngine::GBase8c:
-        return QStringLiteral(
-                   "SELECT spcname AS name, pg_get_userbyid(spcowner) AS owner, "
-                   "pg_tablespace_location(oid) AS location, "
-                   "pg_tablespace_size(oid) AS size_bytes, "
-                   "pg_size_pretty(pg_tablespace_size(oid)) AS size_pretty "
-                   "FROM pg_tablespace ORDER BY size_bytes DESC LIMIT %1;")
-            .arg(n);
-    case GbaseDbaEngine::Unknown:
-        break;
-    }
-    return {};
+    const auto *spec = findGbaseSpec(kind);
+    return spec ? QString::fromLatin1(spec->storageSql).arg(clampLimit(limit)) : QString{};
 }
 
 QString GbaseDbaBuildChunkOrTablespaceSql(DatabaseKind kind, int limit) {
-    const int n = clampLimit(limit);
-    switch (GbaseDbaEngineForKind(kind)) {
-    case GbaseDbaEngine::GBase8a:
-        return QStringLiteral(
-                   "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_DISTRIBUTE_TYPE, "
-                   "DISTRIBUTE_COLUMN, DATA_LENGTH, TABLE_ROWS "
-                   "FROM information_schema.CLUSTER_TABLES "
-                   "ORDER BY DATA_LENGTH DESC LIMIT %1;")
-            .arg(n);
-    case GbaseDbaEngine::GBase8s:
-        return QStringLiteral(
-                   "SELECT FIRST %1 chknum, dbsnum, fname, pagesize, chksize, nfree, "
-                   "is_offline, is_recovering FROM sysmaster:syschunks ORDER BY dbsnum, chknum;")
-            .arg(n);
-    case GbaseDbaEngine::GBase8c:
-        return QStringLiteral(
-                   "SELECT spcname, pg_get_userbyid(spcowner) AS owner, "
-                   "pg_tablespace_location(oid) AS location, "
-                   "pg_tablespace_size(oid) AS size_bytes "
-                   "FROM pg_tablespace ORDER BY size_bytes DESC LIMIT %1;")
-            .arg(n);
-    case GbaseDbaEngine::Unknown:
-        break;
-    }
-    return {};
+    const auto *spec = findGbaseSpec(kind);
+    return spec ? QString::fromLatin1(spec->chunkOrTablespaceSql).arg(clampLimit(limit)) : QString{};
 }
 
 QString GbaseDbaBuildSkewCheckSql(DatabaseKind kind,
@@ -650,8 +661,8 @@ QString GbaseDbaBuildSkewCheckSql(DatabaseKind kind,
     const int n = clampLimit(limit);
     const QString sch = schema.trimmed();
     const QString tbl = table.trimmed();
-    switch (GbaseDbaEngineForKind(kind)) {
-    case GbaseDbaEngine::GBase8a: {
+    const GbaseDbaEngine engine = GbaseDbaEngineForKind(kind);
+    if (engine == GbaseDbaEngine::GBase8a) {
         QString where;
         if (!sch.isEmpty() && !tbl.isEmpty()) {
             where = QStringLiteral("WHERE TABLE_SCHEMA = %1 AND TABLE_NAME = %2 ")
@@ -672,7 +683,7 @@ QString GbaseDbaBuildSkewCheckSql(DatabaseKind kind,
             .arg(where)
             .arg(n);
     }
-    case GbaseDbaEngine::GBase8s: {
+    if (engine == GbaseDbaEngine::GBase8s) {
         QString where;
         if (!tbl.isEmpty()) {
             where = QStringLiteral("AND t.tabname = %1 ")
@@ -688,7 +699,7 @@ QString GbaseDbaBuildSkewCheckSql(DatabaseKind kind,
             .arg(n)
             .arg(where);
     }
-    case GbaseDbaEngine::GBase8c: {
+    if (engine == GbaseDbaEngine::GBase8c) {
         if (!tbl.isEmpty()) {
             const QString qualified = GbaseDbaQuoteQualifiedTable(sch, tbl, kind);
             return QStringLiteral(
@@ -714,9 +725,6 @@ QString GbaseDbaBuildSkewCheckSql(DatabaseKind kind,
                    "ORDER BY size_bytes DESC LIMIT %2;")
             .arg(filter)
             .arg(n);
-    }
-    case GbaseDbaEngine::Unknown:
-        break;
     }
     return {};
 }
@@ -861,138 +869,48 @@ QVector<GbaseDbaSkewInfo> GbaseDbaParseSkew(DatabaseKind kind,
 // ---------------------------------------------------------------------------
 
 QString GbaseDbaBuildSessionsSql(DatabaseKind kind, int limit) {
-    const int n = clampLimit(limit);
-    switch (GbaseDbaEngineForKind(kind)) {
-    case GbaseDbaEngine::GBase8a:
-        return QStringLiteral("SHOW FULL PROCESSLIST;");
-    case GbaseDbaEngine::GBase8s:
-        return QStringLiteral(
-                   "SELECT FIRST %1 sid, username, hostname, tty, pid, "
-                   "connected, is_wlatch, is_wlock, is_wbuff, is_wckpt "
-                   "FROM sysmaster:syssessions ORDER BY sid;")
-            .arg(n);
-    case GbaseDbaEngine::GBase8c:
-        return QStringLiteral(
-                   "SELECT pid, usename, datname, client_addr, state, "
-                   "CASE WHEN waiting THEN 'Lock' ELSE '' END AS wait_event_type, "
-                   "CASE WHEN waiting THEN 'waiting' ELSE '' END AS wait_event, "
-                   "query_start, query "
-                   "FROM pg_stat_activity "
-                   "WHERE state <> 'idle' "
-                   "ORDER BY query_start ASC LIMIT %1;")
-            .arg(n);
-    case GbaseDbaEngine::Unknown:
-        break;
-    }
-    return {};
+    const auto *spec = findGbaseSpec(kind);
+    if (!spec)
+        return {};
+    const QString sql = QString::fromLatin1(spec->sessionsSql);
+    return sql.contains(QStringLiteral("%1")) ? sql.arg(clampLimit(limit)) : sql;
 }
 
 QString GbaseDbaBuildLockWaitsSql(DatabaseKind kind, int limit) {
-    const int n = clampLimit(limit);
-    switch (GbaseDbaEngineForKind(kind)) {
-    case GbaseDbaEngine::GBase8a:
-        return QStringLiteral(
-                   "SELECT id, user, host, db, command, time, state, info "
-                   "FROM information_schema.PROCESSLIST "
-                   "WHERE LOWER(state) LIKE '%lock%' OR LOWER(state) LIKE '%wait%' "
-                   "ORDER BY time DESC LIMIT %1;")
-            .arg(n);
-    case GbaseDbaEngine::GBase8s:
-        return QStringLiteral(
-                   "SELECT FIRST %1 l.dbsname, l.tabname, l.type AS lock_mode, "
-                   "l.owner AS blocking_sid, s_blk.username AS blocking_user, "
-                   "l.waiter AS blocked_sid, s_wait.username AS blocked_user "
-                   "FROM sysmaster:syslocks l "
-                   "LEFT JOIN sysmaster:syssessions s_blk ON s_blk.sid = l.owner "
-                   "LEFT JOIN sysmaster:syssessions s_wait ON s_wait.sid = l.waiter "
-                   "WHERE l.waiter IS NOT NULL AND l.waiter > 0 "
-                   "ORDER BY l.dbsname, l.tabname;")
-            .arg(n);
-    case GbaseDbaEngine::GBase8c:
-        return QStringLiteral(
-                   "SELECT bl.pid AS blocked_pid, ba.usename AS blocked_user, ba.query AS blocked_query, "
-                   "kl.pid AS blocking_pid, ka.usename AS blocking_user, ka.query AS blocking_query, "
-                   "bl.locktype AS lock_object, bl.mode AS lock_mode, "
-                   "CASE WHEN ba.waiting THEN 'Lock' ELSE COALESCE(ba.state, '') END AS wait_event "
-                   "FROM pg_locks bl "
-                   "JOIN pg_stat_activity ba ON ba.pid = bl.pid "
-                   "JOIN pg_locks kl ON kl.locktype = bl.locktype "
-                   "AND kl.database IS NOT DISTINCT FROM bl.database "
-                   "AND kl.relation IS NOT DISTINCT FROM bl.relation "
-                   "AND kl.page IS NOT DISTINCT FROM bl.page "
-                   "AND kl.tuple IS NOT DISTINCT FROM bl.tuple "
-                   "AND kl.virtualxid IS NOT DISTINCT FROM bl.virtualxid "
-                   "AND kl.transactionid IS NOT DISTINCT FROM bl.transactionid "
-                   "AND kl.classid IS NOT DISTINCT FROM bl.classid "
-                   "AND kl.objid IS NOT DISTINCT FROM bl.objid "
-                   "AND kl.objsubid IS NOT DISTINCT FROM bl.objsubid "
-                   "AND kl.pid <> bl.pid "
-                   "JOIN pg_stat_activity ka ON ka.pid = kl.pid "
-                   "WHERE NOT bl.granted LIMIT %1;")
-            .arg(n);
-    case GbaseDbaEngine::Unknown:
-        break;
-    }
-    return {};
+    const auto *spec = findGbaseSpec(kind);
+    return spec ? QString::fromLatin1(spec->lockWaitsSql).arg(clampLimit(limit)) : QString{};
 }
 
 QString GbaseDbaBuildSlowSql(DatabaseKind kind, int limit, int minSeconds) {
+    const auto *spec = findGbaseSpec(kind);
+    if (!spec)
+        return {};
     const int n = clampLimit(limit);
     const int secs = std::max(0, std::min(minSeconds, 86400));
-    switch (GbaseDbaEngineForKind(kind)) {
-    case GbaseDbaEngine::GBase8a:
-        return QStringLiteral(
-                   "SELECT id, user, db, time, state, info "
-                   "FROM information_schema.PROCESSLIST "
-                   "WHERE command <> 'Sleep' AND time >= %1 "
-                   "ORDER BY time DESC LIMIT %2;")
-            .arg(secs)
-            .arg(n);
-    case GbaseDbaEngine::GBase8s:
-        return QStringLiteral(
-                   "SELECT FIRST %1 sql_id, sql_uid, sql_database, sql_executions, "
-                   "sql_totaltime, sql_avgtime, sql_numrows, sql_statement "
-                   "FROM sysmaster:syssqltrace "
-                   "WHERE sql_totaltime >= %2 "
-                   "ORDER BY sql_totaltime DESC;")
-            .arg(n)
-            .arg(secs);
-    case GbaseDbaEngine::GBase8c:
-        return QStringLiteral(
-                   "SELECT pid AS query_id, usename, datname, 1 AS calls, "
-                   "EXTRACT(EPOCH FROM (now() - query_start)) * 1000 AS total_time_ms, "
-                   "EXTRACT(EPOCH FROM (now() - query_start)) * 1000 AS avg_time_ms, "
-                   "0 AS rows, query "
-                   "FROM pg_stat_activity "
-                   "WHERE state <> 'idle' "
-                   "AND EXTRACT(EPOCH FROM (now() - query_start)) >= %1 "
-                   "ORDER BY total_time_ms DESC LIMIT %2;")
-            .arg(secs)
-            .arg(n);
-    case GbaseDbaEngine::Unknown:
-        break;
-    }
-    return {};
+    const QString sql = QString::fromLatin1(spec->slowSql);
+    if (spec->engine == GbaseDbaEngine::GBase8s)
+        return sql.arg(n).arg(secs);
+    return sql.arg(secs).arg(n);
 }
 
 QString GbaseDbaBuildTerminateSessionSql(DatabaseKind kind,
                                          const QString &sessionId,
                                          bool cancelOnly) {
     const QString sid = GbaseDbaValidateSessionId(sessionId);
-    switch (GbaseDbaEngineForKind(kind)) {
-    case GbaseDbaEngine::GBase8a:
+    const GbaseDbaEngine engine = GbaseDbaEngineForKind(kind);
+    if (engine == GbaseDbaEngine::GBase8a) {
         return cancelOnly
                    ? QStringLiteral("KILL QUERY %1;").arg(sid)
                    : QStringLiteral("KILL %1;").arg(sid);
-    case GbaseDbaEngine::GBase8s:
+    }
+    if (engine == GbaseDbaEngine::GBase8s) {
         return trText(QStringLiteral("-- 等价 CLI: onmode -z %1\n")).arg(sid) +
                QStringLiteral("EXECUTE FUNCTION sysadmin:task('onmode', 'z', '%1');").arg(sid);
-    case GbaseDbaEngine::GBase8c:
+    }
+    if (engine == GbaseDbaEngine::GBase8c) {
         return cancelOnly
                    ? QStringLiteral("SELECT pg_cancel_backend(%1);").arg(sid)
                    : QStringLiteral("SELECT pg_terminate_backend(%1);").arg(sid);
-    case GbaseDbaEngine::Unknown:
-        break;
     }
     return {};
 }
@@ -1179,29 +1097,29 @@ QString GbaseDbaBuildMaintenanceCliPreview(DatabaseKind kind,
     const QString host = shellQuote(safeHost(profile));
     const int port = safePort(profile);
     const QString user = shellQuote(safeUser(profile));
-    switch (GbaseDbaEngineForKind(kind)) {
-    case GbaseDbaEngine::GBase8a:
+    const GbaseDbaEngine engine = GbaseDbaEngineForKind(kind);
+    if (engine == GbaseDbaEngine::GBase8a) {
         return trText(QStringLiteral("# GBase 8a 维护命令预览（密码已脱敏）\n")) +
                QStringLiteral("gccli -h %1 -P %2 -u %3 -p <PASSWORD> -e \"SHOW PROCESSLIST;\"")
                    .arg(host)
                    .arg(port)
                    .arg(user);
-    case GbaseDbaEngine::GBase8s:
+    }
+    if (engine == GbaseDbaEngine::GBase8s) {
         if (act == QLatin1String("checkpoint")) {
             return trText(QStringLiteral("# GBase 8s 强制触发检查点\n")) +
                    QStringLiteral("onmode -c");
         }
         return trText(QStringLiteral("# GBase 8s 实例运维命令\n")) +
                QStringLiteral("onstat -\nonmode -c");
-    case GbaseDbaEngine::GBase8c:
+    }
+    if (engine == GbaseDbaEngine::GBase8c) {
         return trText(QStringLiteral("# GBase 8c 集群状态与维护命令\n")) +
                QStringLiteral("gs_om -t status --detail\n") +
                QStringLiteral("gsql -h %1 -p %2 -U %3 -W -d %4 -c \"VACUUM ANALYZE;\"")
                    .arg(host)
                    .arg(port)
                    .arg(user, shellQuote(safeDb(profile, QStringLiteral("postgres"))));
-    case GbaseDbaEngine::Unknown:
-        break;
     }
     return {};
 }

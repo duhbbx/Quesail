@@ -159,63 +159,85 @@ QString sanitizeQuerySnippet(const QString &query) {
     return TimeSeriesDbaRedactSecrets(s.simplified());
 }
 
+struct TimeSeriesEngineSpec {
+    DatabaseKind kind;
+    TimeSeriesDbaEngine engine;
+    bool supportsLiveSql;
+    const char *displayName;
+    int defaultPort;
+    const char *defaultDiagEndpoint;
+    const char *walTablesSql;
+    const char *mergeSql;
+    const char *fullMergeSql;
+    const char *activeQueriesSql;
+};
+
+constexpr TimeSeriesEngineSpec kTimeSeriesSpecs[] = {
+    {
+        DatabaseKind::IoTDb, TimeSeriesDbaEngine::IoTDb, true, "Apache IoTDB", 6667,
+        "/rest/v2/query", "SHOW REGIONS;", "MERGE;", "FULL MERGE;", "SHOW QUERIES;",
+    },
+    {
+        DatabaseKind::InfluxDb, TimeSeriesDbaEngine::InfluxDb, false, "InfluxDB 2.x", 8086,
+        "/api/v2/buckets", nullptr, nullptr, nullptr, nullptr,
+    },
+    {
+        DatabaseKind::InfluxDb3, TimeSeriesDbaEngine::InfluxDb3, true, "InfluxDB 3.x", 8181,
+        "/api/v3/query_sql", "SHOW TABLES LIMIT 200;", nullptr, nullptr,
+        "SELECT * FROM system.queries LIMIT %1;",
+    },
+    {
+        DatabaseKind::QuestDb, TimeSeriesDbaEngine::QuestDb, true, "QuestDB", 8812,
+        "/exec",
+        "SELECT name, suspended, writerTxn, sequencerTxn, errorTag, errorMessage "
+        "FROM wal_tables() ORDER BY suspended DESC, name LIMIT 200;",
+        nullptr, nullptr,
+        "SELECT query_id, username, query_start, state_change, query "
+        "FROM query_activity() LIMIT %1;",
+    },
+    {
+        DatabaseKind::CnosDb, TimeSeriesDbaEngine::CnosDb, true, "CnosDB", 8902,
+        "/api/v1/sql", "SHOW TABLES;", nullptr, nullptr,
+        "SELECT * FROM information_schema.queries LIMIT %1;",
+    },
+    {
+        DatabaseKind::VictoriaMetrics, TimeSeriesDbaEngine::VictoriaMetrics, false, "VictoriaMetrics", 8428,
+        "/api/v1/status/tsdb", nullptr, nullptr, nullptr, nullptr,
+    },
+};
+
+const TimeSeriesEngineSpec *findTimeSeriesSpec(DatabaseKind kind) {
+    for (int i = 0; i < int(sizeof(kTimeSeriesSpecs) / sizeof(kTimeSeriesSpecs[0])); ++i) {
+        if (kTimeSeriesSpecs[i].kind == kind)
+            return &kTimeSeriesSpecs[i];
+    }
+    return nullptr;
+}
+
 } // namespace
 
 TimeSeriesDbaEngine TimeSeriesDbaEngineForKind(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::IoTDb: return TimeSeriesDbaEngine::IoTDb;
-    case DatabaseKind::InfluxDb: return TimeSeriesDbaEngine::InfluxDb;
-    case DatabaseKind::InfluxDb3: return TimeSeriesDbaEngine::InfluxDb3;
-    case DatabaseKind::QuestDb: return TimeSeriesDbaEngine::QuestDb;
-    case DatabaseKind::CnosDb: return TimeSeriesDbaEngine::CnosDb;
-    case DatabaseKind::VictoriaMetrics: return TimeSeriesDbaEngine::VictoriaMetrics;
-    default: return TimeSeriesDbaEngine::Unknown;
-    }
+    const auto *spec = findTimeSeriesSpec(kind);
+    return spec ? spec->engine : TimeSeriesDbaEngine::Unknown;
 }
 
 bool TimeSeriesDbaIsSupportedKind(DatabaseKind kind) {
-    return TimeSeriesDbaEngineForKind(kind) != TimeSeriesDbaEngine::Unknown;
+    return findTimeSeriesSpec(kind) != nullptr;
 }
 
 bool TimeSeriesDbaSupportsLiveSql(DatabaseKind kind) {
-    switch (TimeSeriesDbaEngineForKind(kind)) {
-    case TimeSeriesDbaEngine::IoTDb:
-    case TimeSeriesDbaEngine::QuestDb:
-    case TimeSeriesDbaEngine::CnosDb:
-    case TimeSeriesDbaEngine::InfluxDb3:
-        return true;
-    case TimeSeriesDbaEngine::InfluxDb:
-    case TimeSeriesDbaEngine::VictoriaMetrics:
-    case TimeSeriesDbaEngine::Unknown:
-        return false;
-    }
-    return false;
+    const auto *spec = findTimeSeriesSpec(kind);
+    return spec && spec->supportsLiveSql;
 }
 
 QString TimeSeriesDbaEngineDisplayName(DatabaseKind kind) {
-    switch (TimeSeriesDbaEngineForKind(kind)) {
-    case TimeSeriesDbaEngine::IoTDb: return QStringLiteral("Apache IoTDB");
-    case TimeSeriesDbaEngine::InfluxDb: return QStringLiteral("InfluxDB 2.x");
-    case TimeSeriesDbaEngine::InfluxDb3: return QStringLiteral("InfluxDB 3.x");
-    case TimeSeriesDbaEngine::QuestDb: return QStringLiteral("QuestDB");
-    case TimeSeriesDbaEngine::CnosDb: return QStringLiteral("CnosDB");
-    case TimeSeriesDbaEngine::VictoriaMetrics: return QStringLiteral("VictoriaMetrics");
-    case TimeSeriesDbaEngine::Unknown: break;
-    }
-    return QStringLiteral("TimeSeries");
+    const auto *spec = findTimeSeriesSpec(kind);
+    return spec ? QString::fromLatin1(spec->displayName) : QStringLiteral("TimeSeries");
 }
 
 int TimeSeriesDbaDefaultPort(DatabaseKind kind) {
-    switch (TimeSeriesDbaEngineForKind(kind)) {
-    case TimeSeriesDbaEngine::IoTDb: return 6667;
-    case TimeSeriesDbaEngine::InfluxDb: return 8086;
-    case TimeSeriesDbaEngine::InfluxDb3: return 8181;
-    case TimeSeriesDbaEngine::QuestDb: return 8812;
-    case TimeSeriesDbaEngine::CnosDb: return 8902;
-    case TimeSeriesDbaEngine::VictoriaMetrics: return 8428;
-    case TimeSeriesDbaEngine::Unknown: break;
-    }
-    return 8086;
+    const auto *spec = findTimeSeriesSpec(kind);
+    return spec ? spec->defaultPort : 8086;
 }
 
 QString TimeSeriesDbaDefaultHttpScheme(const ConnectionProfile &profile) {
@@ -385,78 +407,68 @@ QString TimeSeriesDbaRedactSecrets(const QString &text) {
 // ---------------------------------------------------------------------------
 
 QString TimeSeriesDbaBuildClusterOverviewSql(DatabaseKind kind) {
-    switch (TimeSeriesDbaEngineForKind(kind)) {
-    case TimeSeriesDbaEngine::IoTDb:
+    const TimeSeriesDbaEngine engine = TimeSeriesDbaEngineForKind(kind);
+    if (engine == TimeSeriesDbaEngine::IoTDb)
         return QStringLiteral("SHOW CLUSTER;");
-    case TimeSeriesDbaEngine::QuestDb:
+    if (engine == TimeSeriesDbaEngine::QuestDb) {
         return QStringLiteral(
             "SELECT id, table_name, designatedTimestamp, partitionBy, maxUncommittedRows, "
             "o3MaxLag, walEnabled, directoryName FROM tables() ORDER BY table_name LIMIT 200;");
-    case TimeSeriesDbaEngine::CnosDb:
+    }
+    if (engine == TimeSeriesDbaEngine::CnosDb)
         return QStringLiteral("SHOW DATABASES;");
-    case TimeSeriesDbaEngine::InfluxDb3:
+    if (engine == TimeSeriesDbaEngine::InfluxDb3)
         return QStringLiteral("SHOW TABLES LIMIT 200;");
-    case TimeSeriesDbaEngine::InfluxDb:
+    if (engine == TimeSeriesDbaEngine::InfluxDb) {
         return trText(QStringLiteral(
             "-- InfluxDB 2.x 通过 HTTP API 提供集群健康与存储概览\n"
             "-- GET /health\n"
             "-- GET /api/v2/orgs\n"
             "-- GET /api/v2/buckets"));
-    case TimeSeriesDbaEngine::VictoriaMetrics:
+    }
+    if (engine == TimeSeriesDbaEngine::VictoriaMetrics) {
         return trText(QStringLiteral(
             "-- VictoriaMetrics 通过 HTTP API 提供节点与 TSDB 概览\n"
             "-- GET /health\n"
             "-- GET /api/v1/status/tsdb\n"
             "-- GET /metrics"));
-    case TimeSeriesDbaEngine::Unknown:
-        break;
     }
     return {};
 }
 
 QString TimeSeriesDbaBuildRegionsOrStorageSql(DatabaseKind kind) {
-    switch (TimeSeriesDbaEngineForKind(kind)) {
-    case TimeSeriesDbaEngine::IoTDb:
+    const TimeSeriesDbaEngine engine = TimeSeriesDbaEngineForKind(kind);
+    if (engine == TimeSeriesDbaEngine::IoTDb)
         return QStringLiteral("SHOW REGIONS;");
-    case TimeSeriesDbaEngine::QuestDb:
+    if (engine == TimeSeriesDbaEngine::QuestDb)
         return QStringLiteral("SELECT name, suspended, writerTxn, sequencerTxn, errorTag, errorMessage FROM wal_tables() LIMIT 200;");
-    case TimeSeriesDbaEngine::CnosDb:
+    if (engine == TimeSeriesDbaEngine::CnosDb)
         return QStringLiteral("SHOW TENANTS;");
-    case TimeSeriesDbaEngine::InfluxDb3:
+    if (engine == TimeSeriesDbaEngine::InfluxDb3)
         return QStringLiteral("SELECT table_schema, table_name, table_type FROM information_schema.tables LIMIT 200;");
-    case TimeSeriesDbaEngine::InfluxDb:
+    if (engine == TimeSeriesDbaEngine::InfluxDb) {
         return trText(QStringLiteral(
             "-- InfluxDB 2.x 存储与 Bucket 列表接口\n"
             "-- GET /api/v2/buckets?limit=100"));
-    case TimeSeriesDbaEngine::VictoriaMetrics:
+    }
+    if (engine == TimeSeriesDbaEngine::VictoriaMetrics) {
         return trText(QStringLiteral(
             "-- VictoriaMetrics TSDB 统计接口\n"
             "-- GET /api/v1/status/tsdb?topN=20"));
-    case TimeSeriesDbaEngine::Unknown:
-        break;
     }
     return {};
 }
 
 QString TimeSeriesDbaBuildWalTablesSql(DatabaseKind kind) {
-    switch (TimeSeriesDbaEngineForKind(kind)) {
-    case TimeSeriesDbaEngine::QuestDb:
-        return QStringLiteral(
-            "SELECT name, suspended, writerTxn, sequencerTxn, errorTag, errorMessage "
-            "FROM wal_tables() ORDER BY suspended DESC, name LIMIT 200;");
-    case TimeSeriesDbaEngine::IoTDb:
-        return QStringLiteral("SHOW REGIONS;");
-    case TimeSeriesDbaEngine::CnosDb:
-        return QStringLiteral("SHOW TABLES;");
-    case TimeSeriesDbaEngine::InfluxDb3:
-        return QStringLiteral("SHOW TABLES LIMIT 200;");
-    case TimeSeriesDbaEngine::InfluxDb:
+    const auto *spec = findTimeSeriesSpec(kind);
+    if (!spec)
+        return {};
+    if (spec->walTablesSql)
+        return QString::fromLatin1(spec->walTablesSql);
+    if (spec->engine == TimeSeriesDbaEngine::InfluxDb)
         return trText(QStringLiteral("-- InfluxDB 2.x 写入状态通过 GET /metrics 查看 wal/storage 指标"));
-    case TimeSeriesDbaEngine::VictoriaMetrics:
+    if (spec->engine == TimeSeriesDbaEngine::VictoriaMetrics)
         return trText(QStringLiteral("-- VictoriaMetrics 存储合并状态通过 GET /metrics 查看 vm_rows* 与 vm_merges* 指标"));
-    case TimeSeriesDbaEngine::Unknown:
-        break;
-    }
     return {};
 }
 
@@ -466,8 +478,8 @@ QVector<TimeSeriesDbaEndpointInfo> TimeSeriesDbaEndpointsForKind(DatabaseKind ki
     const QString dbParam = orgOrDb.trimmed().isEmpty()
                                 ? QStringLiteral("<DB>")
                                 : QString::fromUtf8(QUrl::toPercentEncoding(orgOrDb.trimmed()));
-    switch (TimeSeriesDbaEngineForKind(kind)) {
-    case TimeSeriesDbaEngine::IoTDb:
+    const TimeSeriesDbaEngine engine = TimeSeriesDbaEngineForKind(kind);
+    if (engine == TimeSeriesDbaEngine::IoTDb) {
         items.append({trText(QStringLiteral("RPC 查询端点")), QStringLiteral("THRIFT"),
                       QStringLiteral("6667"), trText(QStringLiteral("IoTDB Session / CLI 默认端口"))});
         items.append({trText(QStringLiteral("REST 查询端点")), QStringLiteral("POST"),
@@ -476,8 +488,7 @@ QVector<TimeSeriesDbaEndpointInfo> TimeSeriesDbaEndpointsForKind(DatabaseKind ki
                       QStringLiteral("/rest/v2/insertTablet"), trText(QStringLiteral("批量写入时间序列数据"))});
         items.append({trText(QStringLiteral("Prometheus 指标")), QStringLiteral("GET"),
                       QStringLiteral("/metrics"), trText(QStringLiteral("节点状态与内存/合并指标"))});
-        break;
-    case TimeSeriesDbaEngine::InfluxDb:
+    } else if (engine == TimeSeriesDbaEngine::InfluxDb) {
         items.append({trText(QStringLiteral("健康检查")), QStringLiteral("GET"),
                       QStringLiteral("/health"), trText(QStringLiteral("检查节点可用性与版本"))});
         items.append({trText(QStringLiteral("组织列表")), QStringLiteral("GET"),
@@ -488,8 +499,7 @@ QVector<TimeSeriesDbaEndpointInfo> TimeSeriesDbaEndpointsForKind(DatabaseKind ki
                       QStringLiteral("/api/v2/query?org=%1").arg(dbParam), trText(QStringLiteral("执行 Flux 诊断查询"))});
         items.append({trText(QStringLiteral("运行指标")), QStringLiteral("GET"),
                       QStringLiteral("/metrics"), trText(QStringLiteral("监控基数与写入吞吐"))});
-        break;
-    case TimeSeriesDbaEngine::InfluxDb3:
+    } else if (engine == TimeSeriesDbaEngine::InfluxDb3) {
         items.append({trText(QStringLiteral("健康检查")), QStringLiteral("GET"),
                       QStringLiteral("/health"), trText(QStringLiteral("检查 InfluxDB 3 服务状态"))});
         items.append({trText(QStringLiteral("SQL 查询")), QStringLiteral("POST"),
@@ -500,8 +510,7 @@ QVector<TimeSeriesDbaEndpointInfo> TimeSeriesDbaEndpointsForKind(DatabaseKind ki
                       QStringLiteral("/api/v3/configure/database"), trText(QStringLiteral("查看数据库与表配置"))});
         items.append({trText(QStringLiteral("运行指标")), QStringLiteral("GET"),
                       QStringLiteral("/metrics"), trText(QStringLiteral("监控 Parquet 缓存与查询耗时"))});
-        break;
-    case TimeSeriesDbaEngine::QuestDb:
+    } else if (engine == TimeSeriesDbaEngine::QuestDb) {
         items.append({trText(QStringLiteral("PGWire 查询端口")), QStringLiteral("TCP"),
                       QStringLiteral("8812"), trText(QStringLiteral("SQL 管理与 psql 接入端口"))});
         items.append({trText(QStringLiteral("REST 执行接口")), QStringLiteral("GET"),
@@ -510,8 +519,7 @@ QVector<TimeSeriesDbaEndpointInfo> TimeSeriesDbaEndpointsForKind(DatabaseKind ki
                       QStringLiteral("/exp"), trText(QStringLiteral("流式导出查询结果为 CSV"))});
         items.append({trText(QStringLiteral("健康检查")), QStringLiteral("GET"),
                       QStringLiteral("/status"), trText(QStringLiteral("检查服务在线状态"))});
-        break;
-    case TimeSeriesDbaEngine::CnosDb:
+    } else if (engine == TimeSeriesDbaEngine::CnosDb) {
         items.append({trText(QStringLiteral("SQL HTTP 接口")), QStringLiteral("POST"),
                       QStringLiteral("/api/v1/sql?db=%1").arg(dbParam), trText(QStringLiteral("执行 CnosDB SQL 查询"))});
         items.append({trText(QStringLiteral("Line Protocol 写入")), QStringLiteral("POST"),
@@ -520,8 +528,7 @@ QVector<TimeSeriesDbaEndpointInfo> TimeSeriesDbaEndpointsForKind(DatabaseKind ki
                       QStringLiteral("/api/v1/ping"), trText(QStringLiteral("检查节点响应"))});
         items.append({trText(QStringLiteral("运行指标")), QStringLiteral("GET"),
                       QStringLiteral("/metrics"), trText(QStringLiteral("监控 VNode 与压缩指标"))});
-        break;
-    case TimeSeriesDbaEngine::VictoriaMetrics:
+    } else if (engine == TimeSeriesDbaEngine::VictoriaMetrics) {
         items.append({trText(QStringLiteral("健康检查")), QStringLiteral("GET"),
                       QStringLiteral("/health"), trText(QStringLiteral("检查节点存活状态"))});
         items.append({trText(QStringLiteral("TSDB 基数统计")), QStringLiteral("GET"),
@@ -532,9 +539,6 @@ QVector<TimeSeriesDbaEndpointInfo> TimeSeriesDbaEndpointsForKind(DatabaseKind ki
                       QStringLiteral("/api/v1/export"), trText(QStringLiteral("按 match[] 流式导出时间序列"))});
         items.append({trText(QStringLiteral("强制合并预览")), QStringLiteral("POST"),
                       QStringLiteral("/internal/force_merge"), trText(QStringLiteral("运维维护接口（需管理员权限）"))});
-        break;
-    case TimeSeriesDbaEngine::Unknown:
-        break;
     }
     return items;
 }
@@ -628,29 +632,30 @@ QVector<TimeSeriesDbaTableInfo> TimeSeriesDbaParseStorageTables(DatabaseKind kin
 
 QString TimeSeriesDbaBuildShowTtlSql(DatabaseKind kind, const QString &target) {
     const QString cleanedTarget = target.trimmed();
-    switch (TimeSeriesDbaEngineForKind(kind)) {
-    case TimeSeriesDbaEngine::IoTDb:
+    const TimeSeriesDbaEngine engine = TimeSeriesDbaEngineForKind(kind);
+    if (engine == TimeSeriesDbaEngine::IoTDb) {
         if (cleanedTarget.isEmpty())
             return QStringLiteral("SHOW ALL TTL;");
         return QStringLiteral("SHOW TTL ON %1;").arg(TimeSeriesDbaQuoteIotdbPath(cleanedTarget));
-    case TimeSeriesDbaEngine::QuestDb:
+    }
+    if (engine == TimeSeriesDbaEngine::QuestDb) {
         return QStringLiteral(
             "SELECT id, table_name, partitionBy, maxUncommittedRows, o3MaxLag, walEnabled "
             "FROM tables() ORDER BY table_name LIMIT 200;");
-    case TimeSeriesDbaEngine::CnosDb:
+    }
+    if (engine == TimeSeriesDbaEngine::CnosDb)
         return QStringLiteral("SHOW DATABASES;");
-    case TimeSeriesDbaEngine::InfluxDb3:
+    if (engine == TimeSeriesDbaEngine::InfluxDb3)
         return QStringLiteral("SHOW TABLES LIMIT 200;");
-    case TimeSeriesDbaEngine::InfluxDb:
+    if (engine == TimeSeriesDbaEngine::InfluxDb) {
         return trText(QStringLiteral(
             "-- InfluxDB 2.x 通过 Bucket API 查看保留策略\n"
             "-- GET /api/v2/buckets"));
-    case TimeSeriesDbaEngine::VictoriaMetrics:
+    }
+    if (engine == TimeSeriesDbaEngine::VictoriaMetrics) {
         return trText(QStringLiteral(
             "-- VictoriaMetrics 保留期由启动参数 -retentionPeriod 控制\n"
             "-- GET /api/v1/status/tsdb"));
-    case TimeSeriesDbaEngine::Unknown:
-        break;
     }
     return {};
 }
@@ -659,8 +664,8 @@ QString TimeSeriesDbaBuildSetTtlSql(DatabaseKind kind,
                                     const QString &target,
                                     const QString &ttlExpr) {
     const QString validatedTtl = TimeSeriesDbaValidateDurationExpr(ttlExpr);
-    switch (TimeSeriesDbaEngineForKind(kind)) {
-    case TimeSeriesDbaEngine::IoTDb: {
+    const TimeSeriesDbaEngine engine = TimeSeriesDbaEngineForKind(kind);
+    if (engine == TimeSeriesDbaEngine::IoTDb) {
         const QString path = TimeSeriesDbaQuoteIotdbPath(target);
         if (validatedTtl == QLatin1String("INF"))
             return QStringLiteral("UNSET TTL FROM %1;").arg(path);
@@ -671,18 +676,18 @@ QString TimeSeriesDbaBuildSetTtlSql(DatabaseKind kind,
         }
         return QStringLiteral("SET TTL TO %1 %2;").arg(path).arg(ms);
     }
-    case TimeSeriesDbaEngine::CnosDb: {
+    if (engine == TimeSeriesDbaEngine::CnosDb) {
         const QString db = TimeSeriesDbaQuoteSqlIdentifier(
             target, kind, trText(QStringLiteral("数据库名")));
         return QStringLiteral("ALTER DATABASE %1 SET TTL %2;")
             .arg(db, TimeSeriesDbaQuoteSqlLiteral(validatedTtl, trText(QStringLiteral("TTL"))));
     }
-    case TimeSeriesDbaEngine::QuestDb: {
+    if (engine == TimeSeriesDbaEngine::QuestDb) {
         const QString table = TimeSeriesDbaQuoteSqlIdentifier(
             target, kind, trText(QStringLiteral("表名")));
         return QStringLiteral("ALTER TABLE %1 SET TTL %2;").arg(table, validatedTtl.toUpper());
     }
-    case TimeSeriesDbaEngine::InfluxDb: {
+    if (engine == TimeSeriesDbaEngine::InfluxDb) {
         const QString bucket = TimeSeriesDbaValidateSingleLine(
             target, trText(QStringLiteral("Bucket 名称")), true);
         return trText(QStringLiteral(
@@ -690,7 +695,7 @@ QString TimeSeriesDbaBuildSetTtlSql(DatabaseKind kind,
             "influx bucket update --name \"%1\" --retention %2 --token <TOKEN>"))
             .arg(escapeShellDoubleQuoted(bucket), validatedTtl);
     }
-    case TimeSeriesDbaEngine::InfluxDb3: {
+    if (engine == TimeSeriesDbaEngine::InfluxDb3) {
         const QString db = TimeSeriesDbaValidateSingleLine(
             target, trText(QStringLiteral("数据库名")), true);
         return trText(QStringLiteral(
@@ -698,13 +703,11 @@ QString TimeSeriesDbaBuildSetTtlSql(DatabaseKind kind,
             "-- 目标数据库：%1，建议保留时长：%2"))
             .arg(db, validatedTtl);
     }
-    case TimeSeriesDbaEngine::VictoriaMetrics:
+    if (engine == TimeSeriesDbaEngine::VictoriaMetrics) {
         return trText(QStringLiteral(
             "# VictoriaMetrics 保留期为启动参数，不支持 SQL 在线修改\n"
             "# 启动示例：-retentionPeriod=%1"))
             .arg(validatedTtl);
-    case TimeSeriesDbaEngine::Unknown:
-        break;
     }
     throw std::runtime_error(trText(QStringLiteral("当前引擎不支持 TTL 配置")).toStdString());
 }
@@ -734,8 +737,8 @@ QString TimeSeriesDbaBuildCardinalityHints(DatabaseKind kind,
                                            const QString &measurement) {
     const QString db = bucketOrDb.trimmed().isEmpty() ? QStringLiteral("<DB>") : bucketOrDb.trimmed();
     const QString meas = measurement.trimmed().isEmpty() ? QStringLiteral("<MEASUREMENT>") : measurement.trimmed();
-    switch (TimeSeriesDbaEngineForKind(kind)) {
-    case TimeSeriesDbaEngine::InfluxDb:
+    const TimeSeriesDbaEngine engine = TimeSeriesDbaEngineForKind(kind);
+    if (engine == TimeSeriesDbaEngine::InfluxDb) {
         return trText(QStringLiteral(
             "InfluxDB 2.x 高基数排查建议（Bucket：%1，Measurement：%2）：\n"
             "1. 避免将请求 ID、TraceID、用户 UUID、时间戳放入 Tag。\n"
@@ -743,42 +746,45 @@ QString TimeSeriesDbaBuildCardinalityHints(DatabaseKind kind,
             "3. 核查 /metrics 中的 storage_tsm_files_disk_bytes 与 influxdb_buckets_series_num。\n"
             "4. 若基数突增，检查 Bucket Retention 与 Shard Group Duration 是否匹配。"))
             .arg(db, meas);
-    case TimeSeriesDbaEngine::InfluxDb3:
+    }
+    if (engine == TimeSeriesDbaEngine::InfluxDb3) {
         return trText(QStringLiteral(
             "InfluxDB 3.x 高基数与分区建议（数据库：%1，表：%2）：\n"
             "1. InfluxDB 3 基于 Parquet 列存，避免过度碎片的表名或过多动态列。\n"
             "2. 对高频过滤维度保留合理 Tag/Primary Key 数量。\n"
             "3. 查询时始终携带明确时间范围条件以触发文件裁剪。"))
             .arg(db, meas);
-    case TimeSeriesDbaEngine::IoTDb:
+    }
+    if (engine == TimeSeriesDbaEngine::IoTDb) {
         return trText(QStringLiteral(
             "IoTDB 序列基数与 TTL 建议（路径：%1）：\n"
             "1. 树模型下使用 COUNT TIMESERIES %1.** 排查序列总数膨胀。\n"
             "2. 为历史冷数据配置合理的 SET TTL TO root.xxx <ms> 回收磁盘空间。\n"
             "3. 避免设备 ID 或测量名出现无界随机后缀。"))
             .arg(db.startsWith(QLatin1String("root.")) ? db : QStringLiteral("root.sg"));
-    case TimeSeriesDbaEngine::QuestDb:
+    }
+    if (engine == TimeSeriesDbaEngine::QuestDb) {
         return trText(QStringLiteral(
             "QuestDB 分区与基数建议（表：%1）：\n"
             "1. 高频写入表建议使用 PARTITION BY DAY 或 HOUR，避免过多小分区。\n"
             "2. 对低基数枚举列使用 SYMBOL 并控制 SYMBOL CAPACITY。\n"
             "3. 定期检查 tables() 中的 maxUncommittedRows 与 o3MaxLag 避免 O3 写放大。"))
             .arg(meas);
-    case TimeSeriesDbaEngine::CnosDb:
+    }
+    if (engine == TimeSeriesDbaEngine::CnosDb) {
         return trText(QStringLiteral(
             "CnosDB TTL 与高基数建议（数据库：%1，表：%2）：\n"
             "1. 通过 SHOW DATABASES 确认各库 TTL 与 VNODE_DURATION。\n"
             "2. 控制 Tag 基数，防止索引与内存表驻留过多 Series。\n"
             "3. 冷数据配合对象存储分层或及时调整 TTL。"))
             .arg(db, meas);
-    case TimeSeriesDbaEngine::VictoriaMetrics:
+    }
+    if (engine == TimeSeriesDbaEngine::VictoriaMetrics) {
         return trText(QStringLiteral(
             "VictoriaMetrics 高基数排查建议：\n"
             "1. 调用 GET /api/v1/status/tsdb?topN=20 定位 seriesCountByMetricName 与 labelName。\n"
             "2. 检查高基数标签（如 pod_ip、request_id、url）并配置 relabeling 丢弃或归一化。\n"
             "3. 通过 /metrics 关注 vm_cache_entries 与 vm_new_timeseries_created_total。"));
-    case TimeSeriesDbaEngine::Unknown:
-        break;
     }
     return {};
 }
@@ -817,51 +823,53 @@ QVector<TimeSeriesDbaTtlPolicy> TimeSeriesDbaParseTtlPolicies(DatabaseKind kind,
 
 QString TimeSeriesDbaBuildFlushSql(DatabaseKind kind, const QString &target) {
     const QString cleaned = target.trimmed();
-    switch (TimeSeriesDbaEngineForKind(kind)) {
-    case TimeSeriesDbaEngine::IoTDb:
+    const TimeSeriesDbaEngine engine = TimeSeriesDbaEngineForKind(kind);
+    if (engine == TimeSeriesDbaEngine::IoTDb) {
         if (cleaned.isEmpty())
             return QStringLiteral("FLUSH;");
         return QStringLiteral("FLUSH %1;").arg(TimeSeriesDbaQuoteIotdbPath(cleaned));
-    case TimeSeriesDbaEngine::QuestDb:
+    }
+    if (engine == TimeSeriesDbaEngine::QuestDb) {
         return trText(QStringLiteral(
             "-- QuestDB 通过 Checkpoint/WAL 自动刷盘，如需排查阻塞请检查 wal_tables()\n"
             "SELECT name, suspended, writerTxn, sequencerTxn, errorTag, errorMessage FROM wal_tables() LIMIT 200;"));
-    case TimeSeriesDbaEngine::CnosDb:
+    }
+    if (engine == TimeSeriesDbaEngine::CnosDb) {
         return trText(QStringLiteral(
             "-- CnosDB 刷盘与表结构状态检查\n"
             "SHOW DATABASES;"));
-    case TimeSeriesDbaEngine::InfluxDb:
-    case TimeSeriesDbaEngine::InfluxDb3:
-    case TimeSeriesDbaEngine::VictoriaMetrics:
+    }
+    if (engine == TimeSeriesDbaEngine::InfluxDb ||
+        engine == TimeSeriesDbaEngine::InfluxDb3 ||
+        engine == TimeSeriesDbaEngine::VictoriaMetrics) {
         return trText(QStringLiteral("-- 当前引擎不支持 SQL FLUSH 指令，请通过服务端管理接口与指标监控维护"));
-    case TimeSeriesDbaEngine::Unknown:
-        break;
     }
     return {};
 }
 
 QString TimeSeriesDbaBuildMergeSql(DatabaseKind kind, bool fullMerge) {
-    switch (TimeSeriesDbaEngineForKind(kind)) {
-    case TimeSeriesDbaEngine::IoTDb:
-        return fullMerge ? QStringLiteral("FULL MERGE;") : QStringLiteral("MERGE;");
-    case TimeSeriesDbaEngine::QuestDb:
+    const auto *spec = findTimeSeriesSpec(kind);
+    if (!spec)
+        return {};
+    if (spec->mergeSql)
+        return QString::fromLatin1(fullMerge && spec->fullMergeSql ? spec->fullMergeSql : spec->mergeSql);
+    if (spec->engine == TimeSeriesDbaEngine::QuestDb) {
         return trText(QStringLiteral(
             "-- QuestDB 合并与分区压实预览（请按目标表名执行）\n"
             "SELECT name, suspended, writerTxn, sequencerTxn FROM wal_tables() LIMIT 200;"));
-    case TimeSeriesDbaEngine::CnosDb:
+    }
+    if (spec->engine == TimeSeriesDbaEngine::CnosDb) {
         return trText(QStringLiteral(
             "-- CnosDB 压缩（Compaction）为后台自动任务，以下为数据库状态只读检查\n"
             "SHOW DATABASES;"));
-    case TimeSeriesDbaEngine::VictoriaMetrics:
+    }
+    if (spec->engine == TimeSeriesDbaEngine::VictoriaMetrics) {
         return trText(QStringLiteral(
             "# VictoriaMetrics 强制合并接口（维护操作，需管理员授权）\n"
             "curl -sS -X POST -H \"Authorization: Bearer <TOKEN>\" \"/internal/force_merge\""));
-    case TimeSeriesDbaEngine::InfluxDb:
-    case TimeSeriesDbaEngine::InfluxDb3:
-        return trText(QStringLiteral("-- InfluxDB 压缩由存储引擎后台自动执行，请关注 /metrics"));
-    case TimeSeriesDbaEngine::Unknown:
-        break;
     }
+    if (spec->engine == TimeSeriesDbaEngine::InfluxDb || spec->engine == TimeSeriesDbaEngine::InfluxDb3)
+        return trText(QStringLiteral("-- InfluxDB 压缩由存储引擎后台自动执行，请关注 /metrics"));
     return {};
 }
 
@@ -888,13 +896,14 @@ QString TimeSeriesDbaBuildResumeWalSql(DatabaseKind kind,
 
 QString TimeSeriesDbaBuildCompactionPreviewSql(DatabaseKind kind, const QString &target) {
     const QString cleaned = target.trimmed();
-    switch (TimeSeriesDbaEngineForKind(kind)) {
-    case TimeSeriesDbaEngine::IoTDb:
+    const TimeSeriesDbaEngine engine = TimeSeriesDbaEngineForKind(kind);
+    if (engine == TimeSeriesDbaEngine::IoTDb) {
         return cleaned.isEmpty()
                    ? QStringLiteral("MERGE;")
                    : trText(QStringLiteral("-- 目标路径：%1\nFLUSH %1;\nMERGE;"))
                          .arg(TimeSeriesDbaQuoteIotdbPath(cleaned));
-    case TimeSeriesDbaEngine::QuestDb:
+    }
+    if (engine == TimeSeriesDbaEngine::QuestDb) {
         if (cleaned.isEmpty()) {
             return trText(QStringLiteral(
                 "-- 请填写目标表名以生成分区压实预览\n"
@@ -902,7 +911,8 @@ QString TimeSeriesDbaBuildCompactionPreviewSql(DatabaseKind kind, const QString 
         }
         return QStringLiteral("ALTER TABLE %1 SQUASH PARTITIONS;")
             .arg(TimeSeriesDbaQuoteSqlIdentifier(cleaned, kind, trText(QStringLiteral("表名"))));
-    case TimeSeriesDbaEngine::CnosDb: {
+    }
+    if (engine == TimeSeriesDbaEngine::CnosDb) {
         const QString db = cleaned.isEmpty()
                                ? QStringLiteral("<DB>")
                                : TimeSeriesDbaQuoteSqlIdentifier(cleaned, kind, trText(QStringLiteral("数据库名")));
@@ -914,16 +924,14 @@ QString TimeSeriesDbaBuildCompactionPreviewSql(DatabaseKind kind, const QString 
             "SHOW TABLES;"))
             .arg(db);
     }
-    case TimeSeriesDbaEngine::VictoriaMetrics:
+    if (engine == TimeSeriesDbaEngine::VictoriaMetrics) {
         return trText(QStringLiteral(
             "# VictoriaMetrics 强制合并预览（高 I/O 操作，请在低峰期执行）\n"
             "curl -sS -X POST -H \"Authorization: Bearer <TOKEN>\" \"/internal/force_merge\""));
-    case TimeSeriesDbaEngine::InfluxDb:
-    case TimeSeriesDbaEngine::InfluxDb3:
+    }
+    if (engine == TimeSeriesDbaEngine::InfluxDb || engine == TimeSeriesDbaEngine::InfluxDb3) {
         return trText(QStringLiteral(
             "-- InfluxDB 由后台自动执行 TSM / Parquet 压缩，可通过 /metrics 监控压缩排队与耗时"));
-    case TimeSeriesDbaEngine::Unknown:
-        break;
     }
     return {};
 }
@@ -972,39 +980,32 @@ QVector<TimeSeriesDbaWalOrCompactionInfo> TimeSeriesDbaParseWalStatus(DatabaseKi
 // ---------------------------------------------------------------------------
 
 QString TimeSeriesDbaBuildActiveQueriesSql(DatabaseKind kind, int limit) {
-    const int bounded = clampLimit(limit);
-    switch (TimeSeriesDbaEngineForKind(kind)) {
-    case TimeSeriesDbaEngine::IoTDb:
-        return QStringLiteral("SHOW QUERIES;");
-    case TimeSeriesDbaEngine::QuestDb:
-        return QStringLiteral(
-            "SELECT query_id, username, query_start, state_change, query "
-            "FROM query_activity() LIMIT %1;")
-            .arg(bounded);
-    case TimeSeriesDbaEngine::CnosDb:
-        return QStringLiteral("SELECT * FROM information_schema.queries LIMIT %1;").arg(bounded);
-    case TimeSeriesDbaEngine::InfluxDb3:
-        return QStringLiteral("SELECT * FROM system.queries LIMIT %1;").arg(bounded);
-    case TimeSeriesDbaEngine::InfluxDb:
+    const auto *spec = findTimeSeriesSpec(kind);
+    if (!spec)
+        return {};
+    if (spec->activeQueriesSql) {
+        const QString sql = QString::fromLatin1(spec->activeQueriesSql);
+        return sql.contains(QStringLiteral("%1")) ? sql.arg(clampLimit(limit)) : sql;
+    }
+    if (spec->engine == TimeSeriesDbaEngine::InfluxDb) {
         return trText(QStringLiteral(
             "-- InfluxDB 2.x 通过任务与查询日志 API 排查活跃任务\n"
             "-- GET /api/v2/tasks"));
-    case TimeSeriesDbaEngine::VictoriaMetrics:
+    }
+    if (spec->engine == TimeSeriesDbaEngine::VictoriaMetrics) {
         return trText(QStringLiteral(
             "-- VictoriaMetrics 活跃查询接口\n"
             "-- GET /api/v1/status/active_queries"));
-    case TimeSeriesDbaEngine::Unknown:
-        break;
     }
     return {};
 }
 
 QString TimeSeriesDbaBuildCancelQuerySql(DatabaseKind kind, const QString &queryId) {
     const QString safeId = TimeSeriesDbaValidateQueryId(queryId);
-    switch (TimeSeriesDbaEngineForKind(kind)) {
-    case TimeSeriesDbaEngine::IoTDb:
+    const TimeSeriesDbaEngine engine = TimeSeriesDbaEngineForKind(kind);
+    if (engine == TimeSeriesDbaEngine::IoTDb || engine == TimeSeriesDbaEngine::CnosDb)
         return QStringLiteral("KILL QUERY '%1';").arg(safeId);
-    case TimeSeriesDbaEngine::QuestDb: {
+    if (engine == TimeSeriesDbaEngine::QuestDb) {
         bool ok = false;
         const qint64 numId = safeId.toLongLong(&ok);
         if (!ok || numId <= 0) {
@@ -1013,23 +1014,21 @@ QString TimeSeriesDbaBuildCancelQuerySql(DatabaseKind kind, const QString &query
         }
         return QStringLiteral("CANCEL QUERY %1;").arg(numId);
     }
-    case TimeSeriesDbaEngine::CnosDb:
-        return QStringLiteral("KILL QUERY '%1';").arg(safeId);
-    case TimeSeriesDbaEngine::InfluxDb:
+    if (engine == TimeSeriesDbaEngine::InfluxDb) {
         return trText(QStringLiteral(
             "# InfluxDB 2.x 取消运行中任务示例（请替换 <TOKEN>）\n"
             "curl -sS -X DELETE -H \"Authorization: Token <TOKEN>\" \"/api/v2/tasks/%1/runs\""))
             .arg(safeId);
-    case TimeSeriesDbaEngine::InfluxDb3:
+    }
+    if (engine == TimeSeriesDbaEngine::InfluxDb3) {
         return trText(QStringLiteral(
             "-- InfluxDB 3.x 当前通过服务端查询超时或客户端断开取消查询（Query ID：%1）"))
             .arg(safeId);
-    case TimeSeriesDbaEngine::VictoriaMetrics:
+    }
+    if (engine == TimeSeriesDbaEngine::VictoriaMetrics) {
         return trText(QStringLiteral(
             "-- VictoriaMetrics 活跃查询可通过客户端超时或 -search.maxQueryDuration 控制（Query ID：%1）"))
             .arg(safeId);
-    case TimeSeriesDbaEngine::Unknown:
-        break;
     }
     throw std::runtime_error(trText(QStringLiteral("当前引擎不支持取消查询命令")).toStdString());
 }
@@ -1075,9 +1074,9 @@ QString TimeSeriesDbaBuildExportCliTemplate(const ConnectionProfile &profile,
     const QString user = safeUser(profile, QStringLiteral("root"));
     const QString baseUrl = TimeSeriesDbaBaseUrl(profile);
     const QString safeQuery = sanitizeQuerySnippet(query);
+    const TimeSeriesDbaEngine engine = TimeSeriesDbaEngineForKind(profile.driver);
 
-    switch (TimeSeriesDbaEngineForKind(profile.driver)) {
-    case TimeSeriesDbaEngine::IoTDb: {
+    if (engine == TimeSeriesDbaEngine::IoTDb) {
         const QString q = safeQuery.isEmpty() ? QStringLiteral("SHOW CLUSTER;") : safeQuery;
         return QStringLiteral(
             "start-cli.sh -h \"%1\" -p %2 -u \"%3\" -pw <PASSWORD> -e \"%4\"")
@@ -1085,7 +1084,7 @@ QString TimeSeriesDbaBuildExportCliTemplate(const ConnectionProfile &profile,
             .arg(port)
             .arg(escapeShellDoubleQuoted(user), escapeShellDoubleQuoted(q));
     }
-    case TimeSeriesDbaEngine::InfluxDb: {
+    if (engine == TimeSeriesDbaEngine::InfluxDb) {
         const QString q = safeQuery.isEmpty()
                               ? QStringLiteral("from(bucket: \"%1\") |> range(start: -1h) |> limit(n: 50)").arg(db)
                               : safeQuery;
@@ -1096,7 +1095,7 @@ QString TimeSeriesDbaBuildExportCliTemplate(const ConnectionProfile &profile,
                  escapeShellDoubleQuoted(org),
                  escapeShellSingleQuoted(q));
     }
-    case TimeSeriesDbaEngine::InfluxDb3: {
+    if (engine == TimeSeriesDbaEngine::InfluxDb3) {
         const QString q = safeQuery.isEmpty() ? QStringLiteral("SHOW TABLES LIMIT 50;") : safeQuery;
         return QStringLiteral(
             "influxdb3 query --host \"%1\" --database \"%2\" --token <TOKEN> \"%3\"")
@@ -1104,7 +1103,7 @@ QString TimeSeriesDbaBuildExportCliTemplate(const ConnectionProfile &profile,
                  escapeShellDoubleQuoted(db),
                  escapeShellDoubleQuoted(q));
     }
-    case TimeSeriesDbaEngine::QuestDb: {
+    if (engine == TimeSeriesDbaEngine::QuestDb) {
         const QString q = safeQuery.isEmpty() ? QStringLiteral("SELECT * FROM tables() LIMIT 50") : safeQuery;
         return QStringLiteral(
             "PGPASSWORD=<PASSWORD> psql -h \"%1\" -p %2 -U \"%3\" -d \"%4\" "
@@ -1115,7 +1114,7 @@ QString TimeSeriesDbaBuildExportCliTemplate(const ConnectionProfile &profile,
                  escapeShellDoubleQuoted(safeDb(profile, QStringLiteral("qdb"))),
                  escapeShellDoubleQuoted(q));
     }
-    case TimeSeriesDbaEngine::CnosDb: {
+    if (engine == TimeSeriesDbaEngine::CnosDb) {
         const QString tenant = profile.cnosTenant.trimmed().isEmpty()
                                    ? QStringLiteral("cnosdb")
                                    : profile.cnosTenant.trimmed();
@@ -1129,15 +1128,12 @@ QString TimeSeriesDbaBuildExportCliTemplate(const ConnectionProfile &profile,
                  escapeShellDoubleQuoted(db),
                  escapeShellDoubleQuoted(q));
     }
-    case TimeSeriesDbaEngine::VictoriaMetrics: {
+    if (engine == TimeSeriesDbaEngine::VictoriaMetrics) {
         const QString matcher = safeQuery.isEmpty() ? QStringLiteral("up") : safeQuery;
         return QStringLiteral(
             "curl -sS -H \"Authorization: Bearer <TOKEN>\" "
             "\"%1/api/v1/export\" --data-urlencode \"match[]=%2\"")
             .arg(escapeShellDoubleQuoted(baseUrl), escapeShellDoubleQuoted(matcher));
-    }
-    case TimeSeriesDbaEngine::Unknown:
-        break;
     }
     return {};
 }
@@ -1149,15 +1145,8 @@ QString TimeSeriesDbaBuildCurlDiagnosticsTemplate(const ConnectionProfile &profi
     const QString safeQuery = sanitizeQuerySnippet(query);
     QString path = endpointPath.trimmed();
     if (path.isEmpty()) {
-        switch (TimeSeriesDbaEngineForKind(profile.driver)) {
-        case TimeSeriesDbaEngine::IoTDb: path = QStringLiteral("/rest/v2/query"); break;
-        case TimeSeriesDbaEngine::InfluxDb: path = QStringLiteral("/api/v2/buckets"); break;
-        case TimeSeriesDbaEngine::InfluxDb3: path = QStringLiteral("/api/v3/query_sql"); break;
-        case TimeSeriesDbaEngine::QuestDb: path = QStringLiteral("/exec"); break;
-        case TimeSeriesDbaEngine::CnosDb: path = QStringLiteral("/api/v1/sql"); break;
-        case TimeSeriesDbaEngine::VictoriaMetrics: path = QStringLiteral("/api/v1/status/tsdb"); break;
-        case TimeSeriesDbaEngine::Unknown: path = QStringLiteral("/health"); break;
-        }
+        const auto *spec = findTimeSeriesSpec(profile.driver);
+        path = spec ? QString::fromLatin1(spec->defaultDiagEndpoint) : QStringLiteral("/health");
     }
     if (!path.startsWith(QLatin1Char('/')))
         path.prepend(QLatin1Char('/'));
