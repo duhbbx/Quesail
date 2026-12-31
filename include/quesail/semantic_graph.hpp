@@ -175,6 +175,13 @@ public:
                               const QString &viewSql);
     quint64 ingestSnapshotViewLineage(const MetadataSnapshot &snapshot);
     quint64 ingestSnapshotRoutineReferences(const MetadataSnapshot &snapshot);
+    quint64 ingestObjectDefinition(const QString &profileId,
+                                   DatabaseKind driver,
+                                   const QString &database,
+                                   const QString &schema,
+                                   EntityKind kind,
+                                   const QString &name,
+                                   const QString &sql);
     quint64 attachComplianceReport(const QString &profileId,
                                    const ComplianceScanReport &report);
     quint64 ingestSqlScript(const QString &profileId,

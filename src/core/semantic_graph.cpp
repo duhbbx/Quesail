@@ -474,13 +474,61 @@ quint64 SemanticGraph::attachStorageSnapshot(const DatabaseStorageSnapshot &snap
 
     QWriteLocker locker(&lock_);
     bool updatedAny = false;
+    const QString pid = snapshot.profileId.trimmed();
+    const quint64 nextRev = revision_ + 1;
+
+    for (int i = 0; i < int(snapshot.databases.size()); ++i) {
+        const StorageUsageItem &item = snapshot.databases.at(i);
+        const QString dbName = item.name.trimmed().isEmpty() ? item.database.trimmed() : item.name.trimmed();
+        if (dbName.isEmpty())
+            continue;
+        EntityId dbId;
+        dbId.profileId = pid;
+        dbId.database = dbName;
+        dbId.kind = EntityKind::Database;
+        dbId.name = dbName;
+        const QString dbKey = dbId.canonicalKey();
+        ensurePlaceholderLocked(dbId, snapshot.driver, nextRev);
+        StorageAspect aspect;
+        aspect.present = true;
+        aspect.totalBytes = item.totalBytes;
+        aspect.dataBytes = item.dataBytes;
+        aspect.indexBytes = item.indexBytes;
+        aspect.freeBytes = item.freeBytes;
+        aspect.estimatedRows = item.estimatedRows;
+        aspect.capturedAtMs = snapshot.capturedAtMs;
+        nodes_[dbKey].storage = aspect;
+        updatedAny = true;
+    }
+
+    if (snapshot.databases.isEmpty() && snapshot.totalBytes > 0 && !snapshot.databaseScope.trimmed().isEmpty()) {
+        const QString dbName = snapshot.databaseScope.trimmed();
+        EntityId dbId;
+        dbId.profileId = pid;
+        dbId.database = dbName;
+        dbId.kind = EntityKind::Database;
+        dbId.name = dbName;
+        const QString dbKey = dbId.canonicalKey();
+        ensurePlaceholderLocked(dbId, snapshot.driver, nextRev);
+        StorageAspect aspect;
+        aspect.present = true;
+        aspect.totalBytes = snapshot.totalBytes;
+        aspect.dataBytes = snapshot.dataBytes;
+        aspect.indexBytes = snapshot.indexBytes;
+        aspect.freeBytes = snapshot.freeBytes;
+        aspect.estimatedRows = -1;
+        aspect.capturedAtMs = snapshot.capturedAtMs;
+        nodes_[dbKey].storage = aspect;
+        updatedAny = true;
+    }
+
     for (int i = 0; i < int(snapshot.tables.size()); ++i) {
         const StorageUsageItem &item = snapshot.tables.at(i);
         if (item.name.trimmed().isEmpty())
             continue;
 
         EntityId id;
-        id.profileId = snapshot.profileId.trimmed();
+        id.profileId = pid;
         id.database = item.database.trimmed().isEmpty() ? snapshot.databaseScope.trimmed() : item.database.trimmed();
         id.schema = item.schema.trimmed().isEmpty() ? snapshot.schemaScope.trimmed() : item.schema.trimmed();
         id.kind = EntityKind::Table;

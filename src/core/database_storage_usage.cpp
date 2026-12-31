@@ -33,8 +33,126 @@ void collectFileDbMemory(Database &db, const ConnectionProfile &profile, qint64 
 namespace {
 
 constexpr auto kHistoryDocKey = "storage-usage-history-v1";
+constexpr auto kLatestSnapshotsDocKey = "storage-usage-latest-snapshots";
+constexpr int kMaxLatestSnapshots = 32;
+constexpr int kMaxPersistedTables = 128;
+constexpr int kMaxPersistedDatabases = 32;
 constexpr qint64 kGiB = 1024LL * 1024LL * 1024LL;
 constexpr int kMaxTopItems = 200;
+
+QJsonObject storageItemToJson(const StorageUsageItem &item) {
+    return QJsonObject{
+        {QStringLiteral("kind"), int(item.kind)},
+        {QStringLiteral("database"), item.database},
+        {QStringLiteral("schema"), item.schema},
+        {QStringLiteral("name"), item.name},
+        {QStringLiteral("dataBytes"), double(item.dataBytes)},
+        {QStringLiteral("indexBytes"), double(item.indexBytes)},
+        {QStringLiteral("totalBytes"), double(item.totalBytes)},
+        {QStringLiteral("freeBytes"), double(item.freeBytes)},
+        {QStringLiteral("estimatedRows"), double(item.estimatedRows)},
+    };
+}
+
+StorageUsageItem storageItemFromJson(const QJsonObject &obj) {
+    StorageUsageItem item;
+    item.kind = static_cast<StorageBreakdownKind>(obj.value(QStringLiteral("kind")).toInt(int(StorageBreakdownKind::Table)));
+    item.database = obj.value(QStringLiteral("database")).toString();
+    item.schema = obj.value(QStringLiteral("schema")).toString();
+    item.name = obj.value(QStringLiteral("name")).toString();
+    item.dataBytes = static_cast<qint64>(obj.value(QStringLiteral("dataBytes")).toDouble(0.0));
+    item.indexBytes = static_cast<qint64>(obj.value(QStringLiteral("indexBytes")).toDouble(0.0));
+    item.totalBytes = static_cast<qint64>(obj.value(QStringLiteral("totalBytes")).toDouble(0.0));
+    item.freeBytes = static_cast<qint64>(obj.value(QStringLiteral("freeBytes")).toDouble(0.0));
+    item.estimatedRows = static_cast<qint64>(obj.value(QStringLiteral("estimatedRows")).toDouble(-1.0));
+    return item;
+}
+
+QJsonObject snapshotToCacheJson(const DatabaseStorageSnapshot &snap) {
+    QJsonArray dbs;
+    const int dbCap = std::min(int(snap.databases.size()), kMaxPersistedDatabases);
+    for (int i = 0; i < dbCap; ++i)
+        dbs.append(storageItemToJson(snap.databases.at(i)));
+    QJsonArray tbls;
+    const int tblCap = std::min(int(snap.tables.size()), kMaxPersistedTables);
+    for (int i = 0; i < tblCap; ++i)
+        tbls.append(storageItemToJson(snap.tables.at(i)));
+    return QJsonObject{
+        {QStringLiteral("profileId"), snap.profileId},
+        {QStringLiteral("profileName"), snap.profileName},
+        {QStringLiteral("driver"), databaseKindKey(snap.driver)},
+        {QStringLiteral("databaseScope"), snap.databaseScope},
+        {QStringLiteral("schemaScope"), snap.schemaScope},
+        {QStringLiteral("summaryOnly"), snap.summaryOnly},
+        {QStringLiteral("capturedAtMs"), double(snap.capturedAtMs)},
+        {QStringLiteral("totalBytes"), double(snap.totalBytes)},
+        {QStringLiteral("dataBytes"), double(snap.dataBytes)},
+        {QStringLiteral("indexBytes"), double(snap.indexBytes)},
+        {QStringLiteral("freeBytes"), double(snap.freeBytes)},
+        {QStringLiteral("databases"), dbs},
+        {QStringLiteral("tables"), tbls},
+    };
+}
+
+DatabaseStorageSnapshot snapshotFromCacheJson(const QJsonObject &obj) {
+    DatabaseStorageSnapshot snap;
+    snap.profileId = obj.value(QStringLiteral("profileId")).toString();
+    snap.profileName = obj.value(QStringLiteral("profileName")).toString();
+    snap.driver = databaseKindFromKey(obj.value(QStringLiteral("driver")).toString());
+    snap.databaseScope = obj.value(QStringLiteral("databaseScope")).toString();
+    snap.schemaScope = obj.value(QStringLiteral("schemaScope")).toString();
+    snap.summaryOnly = obj.value(QStringLiteral("summaryOnly")).toBool(false);
+    snap.capturedAtMs = static_cast<qint64>(obj.value(QStringLiteral("capturedAtMs")).toDouble(0.0));
+    snap.totalBytes = static_cast<qint64>(obj.value(QStringLiteral("totalBytes")).toDouble(0.0));
+    snap.dataBytes = static_cast<qint64>(obj.value(QStringLiteral("dataBytes")).toDouble(0.0));
+    snap.indexBytes = static_cast<qint64>(obj.value(QStringLiteral("indexBytes")).toDouble(0.0));
+    snap.freeBytes = static_cast<qint64>(obj.value(QStringLiteral("freeBytes")).toDouble(0.0));
+    const QJsonArray dbs = obj.value(QStringLiteral("databases")).toArray();
+    for (int i = 0; i < int(dbs.size()) && i < kMaxPersistedDatabases; ++i)
+        snap.databases.append(storageItemFromJson(dbs.at(i).toObject()));
+    const QJsonArray tbls = obj.value(QStringLiteral("tables")).toArray();
+    for (int i = 0; i < int(tbls.size()) && i < kMaxPersistedTables; ++i)
+        snap.tables.append(storageItemFromJson(tbls.at(i).toObject()));
+    return snap;
+}
+
+void saveLatestSnapshotCache(const QString &storePath, const DatabaseStorageSnapshot &incoming) {
+    auto cacheKey = [](const QString &pid, const QString &db) {
+        return pid.trimmed() + QLatin1Char('\n') + db.trimmed();
+    };
+    QVector<DatabaseStorageSnapshot> list = loadLatestStorageSnapshots(storePath);
+    const QString key = cacheKey(incoming.profileId, incoming.databaseScope);
+    DatabaseStorageSnapshot merged = incoming;
+    int existingIdx = -1;
+    for (int i = 0; i < int(list.size()); ++i) {
+        if (cacheKey(list.at(i).profileId, list.at(i).databaseScope) == key) {
+            existingIdx = i;
+            break;
+        }
+    }
+    if (existingIdx >= 0) {
+        // Lightweight summaryOnly probes must not wipe out cached table-level breakdown.
+        if (merged.summaryOnly && merged.tables.isEmpty() && !list.at(existingIdx).tables.isEmpty())
+            merged.tables = list.at(existingIdx).tables;
+        if (merged.databases.isEmpty() && !list.at(existingIdx).databases.isEmpty())
+            merged.databases = list.at(existingIdx).databases;
+        list[existingIdx] = merged;
+    } else {
+        list.append(merged);
+    }
+    if (int(list.size()) > kMaxLatestSnapshots) {
+        std::sort(list.begin(), list.end(), [](const DatabaseStorageSnapshot &a, const DatabaseStorageSnapshot &b) {
+            return a.capturedAtMs > b.capturedAtMs;
+        });
+        list.resize(kMaxLatestSnapshots);
+    }
+    QJsonArray arr;
+    for (int i = 0; i < int(list.size()); ++i)
+        arr.append(snapshotToCacheJson(list.at(i)));
+    LocalStore store(storePath);
+    store.putDocument(QLatin1String(kLatestSnapshotsDocKey),
+                      QJsonDocument(QJsonObject{{QStringLiteral("snapshots"), arr}}).toJson(QJsonDocument::Compact));
+}
 
 qint64 toNonNegInt(const QVariant &v) {
     bool ok = false;
@@ -882,6 +1000,27 @@ QHash<QString, StoredStorageHistoryEntry> loadStorageUsageHistory(const QString 
     return out;
 }
 
+QVector<DatabaseStorageSnapshot> loadLatestStorageSnapshots(const QString &storePath) {
+    QVector<DatabaseStorageSnapshot> out;
+    if (storePath.isEmpty() || !QFileInfo::exists(storePath))
+        return out;
+    try {
+        LocalStore store(storePath);
+        const auto raw = store.document(QLatin1String(kLatestSnapshotsDocKey));
+        if (!raw)
+            return out;
+        const auto doc = QJsonDocument::fromJson(*raw);
+        const QJsonArray arr = doc.object().value(QStringLiteral("snapshots")).toArray();
+        for (int i = 0; i < int(arr.size()) && i < kMaxLatestSnapshots; ++i) {
+            DatabaseStorageSnapshot snap = snapshotFromCacheJson(arr.at(i).toObject());
+            if (!snap.profileId.isEmpty())
+                out.append(std::move(snap));
+        }
+    } catch (const std::exception &) {
+    }
+    return out;
+}
+
 void recordStorageUsageSnapshot(const QString &storePath, DatabaseStorageSnapshot &snapshot) {
     if (storePath.isEmpty() || snapshot.profileId.isEmpty() || !snapshot.error.isEmpty() || snapshot.cancelled)
         return;
@@ -900,6 +1039,7 @@ void recordStorageUsageSnapshot(const QString &storePath, DatabaseStorageSnapsho
         entry.lastTotalBytes = snapshot.totalBytes;
         map.insert(key, entry);
         saveHistoryMap(storePath, map);
+        saveLatestSnapshotCache(storePath, snapshot);
     } catch (const std::exception &) {
     }
 }

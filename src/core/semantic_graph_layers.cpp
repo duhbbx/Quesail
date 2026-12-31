@@ -503,6 +503,65 @@ quint64 SemanticGraph::ingestSnapshotRoutineReferences(const MetadataSnapshot &s
     return revision_;
 }
 
+quint64 SemanticGraph::ingestObjectDefinition(const QString &profileId,
+                                              DatabaseKind driver,
+                                              const QString &database,
+                                              const QString &schema,
+                                              EntityKind kind,
+                                              const QString &name,
+                                              const QString &sql) {
+    const QString pid = profileId.trimmed();
+    const QString objName = name.trimmed();
+    if (pid.isEmpty() || objName.isEmpty() || sql.trimmed().isEmpty())
+        return revision();
+    if (kind == EntityKind::View || kind == EntityKind::MaterializedView)
+        return ingestViewLineage(pid, driver, database, schema, objName, sql);
+    if (kind != EntityKind::Routine && kind != EntityKind::Trigger)
+        return revision();
+
+    const QString db = database.trimmed();
+    const QString sch = schema.trimmed();
+    const auto refs = extractCatalogDependencyReferences(sql, driver, sch);
+    EntityId srcId;
+    srcId.profileId = pid;
+    srcId.database = db;
+    srcId.schema = sch;
+    srcId.kind = kind;
+    srcId.name = objName;
+    if (!srcId.isValid())
+        return revision();
+
+    QWriteLocker locker(&lock_);
+    const QString srcKey = srcId.canonicalKey();
+    const QString scopeKey = QStringLiteral("routine-refs:") + srcKey;
+    removeEdgeScopeLocked(scopeKey);
+    ++revision_;
+    ensurePlaceholderLocked(srcId, driver, revision_);
+    for (int r = 0; r < int(refs.size()); ++r) {
+        const CatalogDependencyReference &ref = refs.at(r);
+        const QString refName = ref.object.trimmed();
+        if (refName.isEmpty())
+            continue;
+        const QString targetDb = ref.database.trimmed().isEmpty() ? db : ref.database.trimmed();
+        const QString targetSch = ref.schema.trimmed().isEmpty() ? sch : ref.schema.trimmed();
+        EntityId targetId;
+        if (ref.functionCall || ref.procedureCall) {
+            targetId.profileId = pid;
+            targetId.database = targetDb;
+            targetId.schema = targetSch;
+            targetId.kind = EntityKind::Routine;
+            targetId.name = refName;
+        } else {
+            targetId = resolveExistingRelationId(nodes_, pid, targetDb, targetSch, refName);
+        }
+        if (!targetId.isValid() || targetId.canonicalKey() == srcKey)
+            continue;
+        ensurePlaceholderLocked(targetId, driver, revision_);
+        addEdgeLocked(srcKey, targetId.canonicalKey(), SemanticEdgeKind::RoutineReference, {}, scopeKey);
+    }
+    return revision_;
+}
+
 quint64 SemanticGraph::attachComplianceReport(const QString &profileId,
                                               const ComplianceScanReport &report) {
     const QString pid = profileId.trimmed();

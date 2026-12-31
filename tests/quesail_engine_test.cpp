@@ -4,6 +4,7 @@
 
 #include "quesail/database_storage_usage.hpp"
 #include "quesail/metadata_cache.hpp"
+#include "quesail/object_dependencies.hpp"
 #include "quesail/pii_compliance_scanner.hpp"
 #include "quesail/quesail_engine.hpp"
 #include "quesail/rpc_contracts_generated.hpp"
@@ -283,11 +284,11 @@ private slots:
 
     void graphStatsSummarizeAndScriptRpcsWorkEndToEnd() {
         QuesailEngine engine;
-        engine.ingestMetadataSnapshot(makeSampleSnapshot());
+        populateSampleEngine(engine);
         CatalogDependencyResult deps;
         CatalogDependencyEdge edge;
-        edge.dependent = {QStringLiteral("view"), QStringLiteral("app"), QStringLiteral("public"), QStringLiteral("v_users"), {}, {}};
-        edge.referenced = {QStringLiteral("table"), QStringLiteral("app"), QStringLiteral("public"), QStringLiteral("users"), {}, {}};
+        edge.dependent = {QStringLiteral("view"), QStringLiteral("app_db"), QStringLiteral("public"), QStringLiteral("v_users"), {}, {}};
+        edge.referenced = {QStringLiteral("table"), QStringLiteral("app_db"), QStringLiteral("public"), QStringLiteral("users"), {}, {}};
         deps.edges.append(edge);
         engine.ingestCatalogDependencies(QStringLiteral("p1"), DatabaseKind::PostgreSQL, deps);
 
@@ -298,7 +299,7 @@ private slots:
             {QStringLiteral("params"), QJsonObject{
                 {QStringLiteral("profileId"), QStringLiteral("p1")},
                 {QStringLiteral("driver"), QStringLiteral("postgresql")},
-                {QStringLiteral("database"), QStringLiteral("app")},
+                {QStringLiteral("database"), QStringLiteral("app_db")},
                 {QStringLiteral("schema"), QStringLiteral("public")},
                 {QStringLiteral("scriptId"), QStringLiteral("tab:s1")},
                 {QStringLiteral("sql"), QStringLiteral("SELECT id FROM users")},
@@ -321,7 +322,7 @@ private slots:
             {QStringLiteral("method"), QStringLiteral("engine.summarize_entity")},
             {QStringLiteral("params"), QJsonObject{
                 {QStringLiteral("profileId"), QStringLiteral("p1")},
-                {QStringLiteral("database"), QStringLiteral("app")},
+                {QStringLiteral("database"), QStringLiteral("app_db")},
                 {QStringLiteral("schema"), QStringLiteral("public")},
                 {QStringLiteral("kind"), QStringLiteral("table")},
                 {QStringLiteral("name"), QStringLiteral("users")},

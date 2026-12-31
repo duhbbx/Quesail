@@ -25,21 +25,27 @@ struct RpcMethodDescriptor {
 
 inline constexpr const char *kMethodVerifyChangePlan = "worker.verify_change_plan";
 inline constexpr const char *kMethodDatabaseStorageSnapshot = "worker.database_storage_snapshot";
+inline constexpr const char *kMethodGraphStats = "engine.graph_stats";
+inline constexpr const char *kMethodSemanticImpact = "engine.impact";
+inline constexpr const char *kMethodSummarizeEntity = "engine.summarize_entity";
 inline constexpr const char *kMethodRollbackPlanContract = "worker.rollback_plan";
 inline constexpr const char *kMethodPolicyCheckContract = "worker.policy_check";
 
 inline QVector<RpcMethodDescriptor> allGeneratedRpcMethods() {
     QVector<RpcMethodDescriptor> out;
-    out.reserve(4);
+    out.reserve(7);
     out.append(RpcMethodDescriptor{kMethodVerifyChangePlan, "fast", "/api/v1/workbench/{assetId}/change-plan/verify", "VerifyChangePlanRequest", "VerifyChangePlanResponse"});
     out.append(RpcMethodDescriptor{kMethodDatabaseStorageSnapshot, "query", "/api/v1/workbench/{assetId}/storage-usage", "DatabaseStorageSnapshotRequest", "DatabaseStorageSnapshotResponse"});
+    out.append(RpcMethodDescriptor{kMethodGraphStats, "fast", "/api/v1/workbench/{assetId}/semantic-graph/stats", "GraphStatsRequest", "GraphStatsResponse"});
+    out.append(RpcMethodDescriptor{kMethodSemanticImpact, "fast", "/api/v1/workbench/{assetId}/semantic-graph/impact", "SemanticImpactRequest", "SemanticImpactResponse"});
+    out.append(RpcMethodDescriptor{kMethodSummarizeEntity, "fast", "/api/v1/workbench/{assetId}/semantic-graph/summarize", "SummarizeEntityRequest", "SummarizeEntityResponse"});
     out.append(RpcMethodDescriptor{kMethodRollbackPlanContract, "fast", "/api/v1/workbench/{assetId}/rollback-plan", "RollbackPlanRequest", "RollbackPlanResponse"});
     out.append(RpcMethodDescriptor{kMethodPolicyCheckContract, "fast", "/api/v1/workbench/{assetId}/policy-check", "PolicyCheckRequest", "PolicyCheckResponse"});
     return out;
 }
 
 inline bool isGeneratedFastLaneMethod(const QString &method) {
-    return method == QLatin1String(kMethodVerifyChangePlan) || method == QLatin1String(kMethodRollbackPlanContract) || method == QLatin1String(kMethodPolicyCheckContract);
+    return method == QLatin1String(kMethodVerifyChangePlan) || method == QLatin1String(kMethodGraphStats) || method == QLatin1String(kMethodSemanticImpact) || method == QLatin1String(kMethodSummarizeEntity) || method == QLatin1String(kMethodRollbackPlanContract) || method == QLatin1String(kMethodPolicyCheckContract);
 }
 
 inline bool isGeneratedQueryLaneMethod(const QString &method) {
@@ -549,6 +555,479 @@ struct DatabaseStorageSnapshotResponse {
         out.error = obj.value(QStringLiteral("error")).toString(out.error);
         out.cancelled = obj.value(QStringLiteral("cancelled")).toBool(out.cancelled);
         out.partial = obj.value(QStringLiteral("partial")).toBool(out.partial);
+        return out;
+    }
+};
+
+/** Directed edge between two canonical EntityId keys in SemanticGraph. */
+struct SemanticEdgeDto {
+    QString from;
+    QString to;
+    QString kind;
+    QString label;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("from"), from);
+        obj.insert(QStringLiteral("to"), to);
+        obj.insert(QStringLiteral("kind"), kind);
+        if (!label.isEmpty()) {
+            obj.insert(QStringLiteral("label"), label);
+        }
+        return obj;
+    }
+
+    static SemanticEdgeDto fromJson(const QJsonObject &obj) {
+        SemanticEdgeDto out;
+        out.from = obj.value(QStringLiteral("from")).toString(out.from);
+        out.to = obj.value(QStringLiteral("to")).toString(out.to);
+        out.kind = obj.value(QStringLiteral("kind")).toString(out.kind);
+        out.label = obj.value(QStringLiteral("label")).toString(out.label);
+        return out;
+    }
+};
+
+/** Attached Layer 3 storage utilization metrics for a table or database node. */
+struct SemanticStorageAspectDto {
+    qint64 totalBytes = 0LL;
+    qint64 dataBytes = 0LL;
+    qint64 indexBytes = 0LL;
+    qint64 freeBytes = 0LL;
+    qint64 estimatedRows = -1LL;
+    qint64 capturedAtMs = 0LL;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("totalBytes"), static_cast<qint64>(totalBytes));
+        obj.insert(QStringLiteral("dataBytes"), static_cast<qint64>(dataBytes));
+        obj.insert(QStringLiteral("indexBytes"), static_cast<qint64>(indexBytes));
+        obj.insert(QStringLiteral("freeBytes"), static_cast<qint64>(freeBytes));
+        obj.insert(QStringLiteral("estimatedRows"), static_cast<qint64>(estimatedRows));
+        obj.insert(QStringLiteral("capturedAtMs"), static_cast<qint64>(capturedAtMs));
+        return obj;
+    }
+
+    static SemanticStorageAspectDto fromJson(const QJsonObject &obj) {
+        SemanticStorageAspectDto out;
+        out.totalBytes = quesail::jsonInteger(obj.value(QStringLiteral("totalBytes")), out.totalBytes);
+        out.dataBytes = quesail::jsonInteger(obj.value(QStringLiteral("dataBytes")), out.dataBytes);
+        out.indexBytes = quesail::jsonInteger(obj.value(QStringLiteral("indexBytes")), out.indexBytes);
+        out.freeBytes = quesail::jsonInteger(obj.value(QStringLiteral("freeBytes")), out.freeBytes);
+        out.estimatedRows = quesail::jsonInteger(obj.value(QStringLiteral("estimatedRows")), out.estimatedRows);
+        out.capturedAtMs = quesail::jsonInteger(obj.value(QStringLiteral("capturedAtMs")), out.capturedAtMs);
+        return out;
+    }
+};
+
+/** Attached Layer 3 PII compliance sensitivity metadata. */
+struct SemanticGovernanceAspectDto {
+    QString highestRisk;
+    QStringList findingKinds;
+    qint64 matchedRows = 0LL;
+    QString scannedAtIso;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("highestRisk"), highestRisk);
+        if (!findingKinds.isEmpty()) {
+            obj.insert(QStringLiteral("findingKinds"), QJsonArray::fromStringList(findingKinds));
+        }
+        obj.insert(QStringLiteral("matchedRows"), static_cast<qint64>(matchedRows));
+        if (!scannedAtIso.isEmpty()) {
+            obj.insert(QStringLiteral("scannedAtIso"), scannedAtIso);
+        }
+        return obj;
+    }
+
+    static SemanticGovernanceAspectDto fromJson(const QJsonObject &obj) {
+        SemanticGovernanceAspectDto out;
+        out.highestRisk = obj.value(QStringLiteral("highestRisk")).toString(out.highestRisk);
+        if (obj.value(QStringLiteral("findingKinds")).isArray()) {
+            const QJsonArray arr = obj.value(QStringLiteral("findingKinds")).toArray();
+            out.findingKinds.reserve(int(arr.size()));
+            for (int i = 0; i < int(arr.size()); ++i) {
+                out.findingKinds.append(arr.at(i).toString());
+            }
+        }
+        out.matchedRows = quesail::jsonInteger(obj.value(QStringLiteral("matchedRows")), out.matchedRows);
+        out.scannedAtIso = obj.value(QStringLiteral("scannedAtIso")).toString(out.scannedAtIso);
+        return out;
+    }
+};
+
+/** Compact node descriptor returned by engine.summarize_entity. */
+struct SemanticNodeSummaryDto {
+    QString key;
+    QString kind;
+    QString name;
+    QString column;
+    QString type;
+    QString comment;
+    bool nullable = true;
+    bool primaryKey = false;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("key"), key);
+        obj.insert(QStringLiteral("kind"), kind);
+        obj.insert(QStringLiteral("name"), name);
+        if (!column.isEmpty()) {
+            obj.insert(QStringLiteral("column"), column);
+        }
+        if (!type.isEmpty()) {
+            obj.insert(QStringLiteral("type"), type);
+        }
+        if (!comment.isEmpty()) {
+            obj.insert(QStringLiteral("comment"), comment);
+        }
+        obj.insert(QStringLiteral("nullable"), nullable);
+        obj.insert(QStringLiteral("primaryKey"), primaryKey);
+        return obj;
+    }
+
+    static SemanticNodeSummaryDto fromJson(const QJsonObject &obj) {
+        SemanticNodeSummaryDto out;
+        out.key = obj.value(QStringLiteral("key")).toString(out.key);
+        out.kind = obj.value(QStringLiteral("kind")).toString(out.kind);
+        out.name = obj.value(QStringLiteral("name")).toString(out.name);
+        out.column = obj.value(QStringLiteral("column")).toString(out.column);
+        out.type = obj.value(QStringLiteral("type")).toString(out.type);
+        out.comment = obj.value(QStringLiteral("comment")).toString(out.comment);
+        out.nullable = obj.value(QStringLiteral("nullable")).toBool(out.nullable);
+        out.primaryKey = obj.value(QStringLiteral("primaryKey")).toBool(out.primaryKey);
+        return out;
+    }
+};
+
+/** Base table column origin traced through one or more views. */
+struct SemanticOriginRefDto {
+    QString database;
+    QString schema;
+    QString name;
+    QString column;
+    QString key;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        if (!database.isEmpty()) {
+            obj.insert(QStringLiteral("database"), database);
+        }
+        if (!schema.isEmpty()) {
+            obj.insert(QStringLiteral("schema"), schema);
+        }
+        obj.insert(QStringLiteral("name"), name);
+        if (!column.isEmpty()) {
+            obj.insert(QStringLiteral("column"), column);
+        }
+        obj.insert(QStringLiteral("key"), key);
+        return obj;
+    }
+
+    static SemanticOriginRefDto fromJson(const QJsonObject &obj) {
+        SemanticOriginRefDto out;
+        out.database = obj.value(QStringLiteral("database")).toString(out.database);
+        out.schema = obj.value(QStringLiteral("schema")).toString(out.schema);
+        out.name = obj.value(QStringLiteral("name")).toString(out.name);
+        out.column = obj.value(QStringLiteral("column")).toString(out.column);
+        out.key = obj.value(QStringLiteral("key")).toString(out.key);
+        return out;
+    }
+};
+
+/** Request payload for engine.graph_stats. */
+struct GraphStatsRequest {
+    QString profileId;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        if (!profileId.isEmpty()) {
+            obj.insert(QStringLiteral("profileId"), profileId);
+        }
+        return obj;
+    }
+
+    static GraphStatsRequest fromJson(const QJsonObject &obj) {
+        GraphStatsRequest out;
+        out.profileId = obj.value(QStringLiteral("profileId")).toString(out.profileId);
+        return out;
+    }
+};
+
+/** Unified Semantic Graph node, edge, coverage, and cache-reuse telemetry. */
+struct GraphStatsResponse {
+    qint64 revision = 0LL;
+    qint32 totalNodes = 0;
+    qint32 totalEdges = 0;
+    qint32 tableCount = 0;
+    qint32 viewCount = 0;
+    qint32 columnCount = 0;
+    qint32 routineCount = 0;
+    qint32 scriptCount = 0;
+    qint32 foreignKeyEdgeCount = 0;
+    qint32 viewSourceEdgeCount = 0;
+    qint32 routineEdgeCount = 0;
+    qint32 scriptEdgeCount = 0;
+    qint32 objectEdgeCount = 0;
+    qint32 storageCoveredNodes = 0;
+    qint32 governanceCoveredNodes = 0;
+    qint64 lookupCount = 0LL;
+    qint64 lookupHits = 0LL;
+    qint64 impactQueryCount = 0LL;
+    qint64 ragQueryCount = 0LL;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("revision"), static_cast<qint64>(revision));
+        obj.insert(QStringLiteral("totalNodes"), static_cast<qint64>(totalNodes));
+        obj.insert(QStringLiteral("totalEdges"), static_cast<qint64>(totalEdges));
+        obj.insert(QStringLiteral("tableCount"), static_cast<qint64>(tableCount));
+        obj.insert(QStringLiteral("viewCount"), static_cast<qint64>(viewCount));
+        obj.insert(QStringLiteral("columnCount"), static_cast<qint64>(columnCount));
+        obj.insert(QStringLiteral("routineCount"), static_cast<qint64>(routineCount));
+        obj.insert(QStringLiteral("scriptCount"), static_cast<qint64>(scriptCount));
+        obj.insert(QStringLiteral("foreignKeyEdgeCount"), static_cast<qint64>(foreignKeyEdgeCount));
+        obj.insert(QStringLiteral("viewSourceEdgeCount"), static_cast<qint64>(viewSourceEdgeCount));
+        obj.insert(QStringLiteral("routineEdgeCount"), static_cast<qint64>(routineEdgeCount));
+        obj.insert(QStringLiteral("scriptEdgeCount"), static_cast<qint64>(scriptEdgeCount));
+        obj.insert(QStringLiteral("objectEdgeCount"), static_cast<qint64>(objectEdgeCount));
+        obj.insert(QStringLiteral("storageCoveredNodes"), static_cast<qint64>(storageCoveredNodes));
+        obj.insert(QStringLiteral("governanceCoveredNodes"), static_cast<qint64>(governanceCoveredNodes));
+        obj.insert(QStringLiteral("lookupCount"), static_cast<qint64>(lookupCount));
+        obj.insert(QStringLiteral("lookupHits"), static_cast<qint64>(lookupHits));
+        obj.insert(QStringLiteral("impactQueryCount"), static_cast<qint64>(impactQueryCount));
+        obj.insert(QStringLiteral("ragQueryCount"), static_cast<qint64>(ragQueryCount));
+        return obj;
+    }
+
+    static GraphStatsResponse fromJson(const QJsonObject &obj) {
+        GraphStatsResponse out;
+        out.revision = quesail::jsonInteger(obj.value(QStringLiteral("revision")), out.revision);
+        out.totalNodes = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("totalNodes")), out.totalNodes));
+        out.totalEdges = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("totalEdges")), out.totalEdges));
+        out.tableCount = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("tableCount")), out.tableCount));
+        out.viewCount = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("viewCount")), out.viewCount));
+        out.columnCount = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("columnCount")), out.columnCount));
+        out.routineCount = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("routineCount")), out.routineCount));
+        out.scriptCount = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("scriptCount")), out.scriptCount));
+        out.foreignKeyEdgeCount = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("foreignKeyEdgeCount")), out.foreignKeyEdgeCount));
+        out.viewSourceEdgeCount = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("viewSourceEdgeCount")), out.viewSourceEdgeCount));
+        out.routineEdgeCount = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("routineEdgeCount")), out.routineEdgeCount));
+        out.scriptEdgeCount = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("scriptEdgeCount")), out.scriptEdgeCount));
+        out.objectEdgeCount = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("objectEdgeCount")), out.objectEdgeCount));
+        out.storageCoveredNodes = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("storageCoveredNodes")), out.storageCoveredNodes));
+        out.governanceCoveredNodes = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("governanceCoveredNodes")), out.governanceCoveredNodes));
+        out.lookupCount = quesail::jsonInteger(obj.value(QStringLiteral("lookupCount")), out.lookupCount);
+        out.lookupHits = quesail::jsonInteger(obj.value(QStringLiteral("lookupHits")), out.lookupHits);
+        out.impactQueryCount = quesail::jsonInteger(obj.value(QStringLiteral("impactQueryCount")), out.impactQueryCount);
+        out.ragQueryCount = quesail::jsonInteger(obj.value(QStringLiteral("ragQueryCount")), out.ragQueryCount);
+        return out;
+    }
+};
+
+/** Request payload for engine.impact. */
+struct SemanticImpactRequest {
+    QString profileId;
+    QString database;
+    QString schema;
+    QString kind;
+    QString name;
+    QString column;
+    qint32 maxDepth = 3;
+    qint32 maxNodes = 128;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("profileId"), profileId);
+        if (!database.isEmpty()) {
+            obj.insert(QStringLiteral("database"), database);
+        }
+        if (!schema.isEmpty()) {
+            obj.insert(QStringLiteral("schema"), schema);
+        }
+        obj.insert(QStringLiteral("kind"), kind);
+        obj.insert(QStringLiteral("name"), name);
+        if (!column.isEmpty()) {
+            obj.insert(QStringLiteral("column"), column);
+        }
+        obj.insert(QStringLiteral("maxDepth"), static_cast<qint64>(maxDepth));
+        obj.insert(QStringLiteral("maxNodes"), static_cast<qint64>(maxNodes));
+        return obj;
+    }
+
+    static SemanticImpactRequest fromJson(const QJsonObject &obj) {
+        SemanticImpactRequest out;
+        out.profileId = obj.value(QStringLiteral("profileId")).toString(out.profileId);
+        out.database = obj.value(QStringLiteral("database")).toString(out.database);
+        out.schema = obj.value(QStringLiteral("schema")).toString(out.schema);
+        out.kind = obj.value(QStringLiteral("kind")).toString(out.kind);
+        out.name = obj.value(QStringLiteral("name")).toString(out.name);
+        out.column = obj.value(QStringLiteral("column")).toString(out.column);
+        out.maxDepth = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("maxDepth")), out.maxDepth));
+        out.maxNodes = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("maxNodes")), out.maxNodes));
+        return out;
+    }
+};
+
+/** Aggregated downstream impact report returned by engine.impact. */
+struct SemanticImpactResponse {
+    qint64 graphRevision = 0LL;
+    qint32 totalAffected = 0;
+    qint32 foreignKeyCount = 0;
+    qint32 viewCount = 0;
+    qint32 routineCount = 0;
+    qint32 scriptCount = 0;
+    bool truncated = false;
+    QStringList affectedNames;
+    SemanticStorageAspectDto targetStorage;
+    SemanticGovernanceAspectDto targetGovernance;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("graphRevision"), static_cast<qint64>(graphRevision));
+        obj.insert(QStringLiteral("totalAffected"), static_cast<qint64>(totalAffected));
+        obj.insert(QStringLiteral("foreignKeyCount"), static_cast<qint64>(foreignKeyCount));
+        obj.insert(QStringLiteral("viewCount"), static_cast<qint64>(viewCount));
+        obj.insert(QStringLiteral("routineCount"), static_cast<qint64>(routineCount));
+        obj.insert(QStringLiteral("scriptCount"), static_cast<qint64>(scriptCount));
+        obj.insert(QStringLiteral("truncated"), truncated);
+        if (!affectedNames.isEmpty()) {
+            obj.insert(QStringLiteral("affectedNames"), QJsonArray::fromStringList(affectedNames));
+        }
+        obj.insert(QStringLiteral("targetStorage"), targetStorage.toJson());
+        obj.insert(QStringLiteral("targetGovernance"), targetGovernance.toJson());
+        return obj;
+    }
+
+    static SemanticImpactResponse fromJson(const QJsonObject &obj) {
+        SemanticImpactResponse out;
+        out.graphRevision = quesail::jsonInteger(obj.value(QStringLiteral("graphRevision")), out.graphRevision);
+        out.totalAffected = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("totalAffected")), out.totalAffected));
+        out.foreignKeyCount = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("foreignKeyCount")), out.foreignKeyCount));
+        out.viewCount = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("viewCount")), out.viewCount));
+        out.routineCount = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("routineCount")), out.routineCount));
+        out.scriptCount = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("scriptCount")), out.scriptCount));
+        out.truncated = obj.value(QStringLiteral("truncated")).toBool(out.truncated);
+        if (obj.value(QStringLiteral("affectedNames")).isArray()) {
+            const QJsonArray arr = obj.value(QStringLiteral("affectedNames")).toArray();
+            out.affectedNames.reserve(int(arr.size()));
+            for (int i = 0; i < int(arr.size()); ++i) {
+                out.affectedNames.append(arr.at(i).toString());
+            }
+        }
+        out.targetStorage = SemanticStorageAspectDto::fromJson(obj.value(QStringLiteral("targetStorage")).toObject());
+        out.targetGovernance = SemanticGovernanceAspectDto::fromJson(obj.value(QStringLiteral("targetGovernance")).toObject());
+        return out;
+    }
+};
+
+/** Request payload for engine.summarize_entity. */
+struct SummarizeEntityRequest {
+    QString profileId;
+    QString database;
+    QString schema;
+    QString kind;
+    QString name;
+    QString column;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("profileId"), profileId);
+        if (!database.isEmpty()) {
+            obj.insert(QStringLiteral("database"), database);
+        }
+        if (!schema.isEmpty()) {
+            obj.insert(QStringLiteral("schema"), schema);
+        }
+        obj.insert(QStringLiteral("kind"), kind);
+        obj.insert(QStringLiteral("name"), name);
+        if (!column.isEmpty()) {
+            obj.insert(QStringLiteral("column"), column);
+        }
+        return obj;
+    }
+
+    static SummarizeEntityRequest fromJson(const QJsonObject &obj) {
+        SummarizeEntityRequest out;
+        out.profileId = obj.value(QStringLiteral("profileId")).toString(out.profileId);
+        out.database = obj.value(QStringLiteral("database")).toString(out.database);
+        out.schema = obj.value(QStringLiteral("schema")).toString(out.schema);
+        out.kind = obj.value(QStringLiteral("kind")).toString(out.kind);
+        out.name = obj.value(QStringLiteral("name")).toString(out.name);
+        out.column = obj.value(QStringLiteral("column")).toString(out.column);
+        return out;
+    }
+};
+
+/** Unified node summary returned by engine.summarize_entity. */
+struct SummarizeEntityResponse {
+    bool found = false;
+    qint64 graphRevision = 0LL;
+    SemanticNodeSummaryDto node;
+    SemanticStorageAspectDto storage;
+    SemanticGovernanceAspectDto governance;
+    QVector<SemanticEdgeDto> upstreamSources;
+    QVector<SemanticEdgeDto> directDependents;
+    QVector<SemanticOriginRefDto> viewColumnOrigins;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("found"), found);
+        obj.insert(QStringLiteral("graphRevision"), static_cast<qint64>(graphRevision));
+        obj.insert(QStringLiteral("node"), node.toJson());
+        obj.insert(QStringLiteral("storage"), storage.toJson());
+        obj.insert(QStringLiteral("governance"), governance.toJson());
+        if (!upstreamSources.isEmpty()) {
+            QJsonArray arr;
+            for (int i = 0; i < int(upstreamSources.size()); ++i) {
+                arr.append(upstreamSources.at(i).toJson());
+            }
+            obj.insert(QStringLiteral("upstreamSources"), arr);
+        }
+        if (!directDependents.isEmpty()) {
+            QJsonArray arr;
+            for (int i = 0; i < int(directDependents.size()); ++i) {
+                arr.append(directDependents.at(i).toJson());
+            }
+            obj.insert(QStringLiteral("directDependents"), arr);
+        }
+        if (!viewColumnOrigins.isEmpty()) {
+            QJsonArray arr;
+            for (int i = 0; i < int(viewColumnOrigins.size()); ++i) {
+                arr.append(viewColumnOrigins.at(i).toJson());
+            }
+            obj.insert(QStringLiteral("viewColumnOrigins"), arr);
+        }
+        return obj;
+    }
+
+    static SummarizeEntityResponse fromJson(const QJsonObject &obj) {
+        SummarizeEntityResponse out;
+        out.found = obj.value(QStringLiteral("found")).toBool(out.found);
+        out.graphRevision = quesail::jsonInteger(obj.value(QStringLiteral("graphRevision")), out.graphRevision);
+        out.node = SemanticNodeSummaryDto::fromJson(obj.value(QStringLiteral("node")).toObject());
+        out.storage = SemanticStorageAspectDto::fromJson(obj.value(QStringLiteral("storage")).toObject());
+        out.governance = SemanticGovernanceAspectDto::fromJson(obj.value(QStringLiteral("governance")).toObject());
+        if (obj.value(QStringLiteral("upstreamSources")).isArray()) {
+            const QJsonArray arr = obj.value(QStringLiteral("upstreamSources")).toArray();
+            out.upstreamSources.reserve(int(arr.size()));
+            for (int i = 0; i < int(arr.size()); ++i) {
+                out.upstreamSources.append(SemanticEdgeDto::fromJson(arr.at(i).toObject()));
+            }
+        }
+        if (obj.value(QStringLiteral("directDependents")).isArray()) {
+            const QJsonArray arr = obj.value(QStringLiteral("directDependents")).toArray();
+            out.directDependents.reserve(int(arr.size()));
+            for (int i = 0; i < int(arr.size()); ++i) {
+                out.directDependents.append(SemanticEdgeDto::fromJson(arr.at(i).toObject()));
+            }
+        }
+        if (obj.value(QStringLiteral("viewColumnOrigins")).isArray()) {
+            const QJsonArray arr = obj.value(QStringLiteral("viewColumnOrigins")).toArray();
+            out.viewColumnOrigins.reserve(int(arr.size()));
+            for (int i = 0; i < int(arr.size()); ++i) {
+                out.viewColumnOrigins.append(SemanticOriginRefDto::fromJson(arr.at(i).toObject()));
+            }
+        }
         return out;
     }
 };

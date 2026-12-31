@@ -6,15 +6,21 @@
 #include "quesail/brand_compatibility.hpp"
 #include "quesail/credentials.hpp"
 #include "quesail/database.hpp"
+#include "quesail/database_storage_usage.hpp"
 #include "quesail/er_model.hpp"
 #include "quesail/local_store.hpp"
+#include "quesail/metadata_cache.hpp"
+#include "quesail/object_dependencies.hpp"
 #include "quesail/pii_compliance_scanner.hpp"
 #include "quesail/profile_store.hpp"
+#include "quesail/quesail_engine.hpp"
 #include "quesail/referential_subset.hpp"
 #include "quesail/storage_waste_advisor.hpp"
 
 #include <QCommandLineParser>
 #include <QDir>
+#include <QDirIterator>
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -711,12 +717,277 @@ int runSubsetExtractCommand(const QStringList &rawArgs, QByteArray *out, QByteAr
     }
 }
 
+int runSemanticGraphCommand(const QStringList &rawArgs, QByteArray *out, QByteArray *err) {
+    QCommandLineParser parser;
+    parser.setSingleDashWordOptionMode(QCommandLineParser::ParseAsLongOptions);
+    parser.addPositionalArgument(QStringLiteral("command"), QStringLiteral("semantic-graph"));
+    parser.addOption({QStringLiteral("sqlite"), QStringLiteral("SQLite database path."), QStringLiteral("path")});
+    parser.addOption({QStringLiteral("connection"), QStringLiteral("Saved connection id or name."), QStringLiteral("ref")});
+    parser.addOption({QStringLiteral("data-dir"), QStringLiteral("Quesail workspace directory."), QStringLiteral("dir")});
+    parser.addOption({QStringLiteral("database"), QStringLiteral("Target database name."), QStringLiteral("name")});
+    parser.addOption({QStringLiteral("schema"), QStringLiteral("Target schema name."), QStringLiteral("name")});
+    parser.addOption({QStringLiteral("mode"), QStringLiteral("Query mode: stats, impact, summarize, or rag."), QStringLiteral("mode"), QStringLiteral("stats")});
+    parser.addOption({QStringLiteral("kind"), QStringLiteral("Entity kind: table, view, materialized_view, column, routine, script."), QStringLiteral("kind"), QStringLiteral("table")});
+    parser.addOption({QStringLiteral("object"), QStringLiteral("Target object name for impact/summarize."), QStringLiteral("name")});
+    parser.addOption({QStringLiteral("column"), QStringLiteral("Target column name for impact/summarize."), QStringLiteral("name")});
+    parser.addOption({QStringLiteral("sql"), QStringLiteral("SQL text for rag mode."), QStringLiteral("sql")});
+    parser.addOption({QStringLiteral("script-dir"), QStringLiteral("Optional directory of .sql files to index into Layer 4."), QStringLiteral("dir")});
+    parser.addOption({QStringLiteral("max-depth"), QStringLiteral("Maximum traversal depth (1-6)."), QStringLiteral("n"), QStringLiteral("3")});
+    parser.addOption({QStringLiteral("max-nodes"), QStringLiteral("Maximum returned nodes (1-256)."), QStringLiteral("n"), QStringLiteral("128")});
+    parser.addOption({QStringLiteral("out"), QStringLiteral("Optional output JSON file path."), QStringLiteral("path")});
+    if (!parser.parse(rawArgs))
+        return emitCliError(QStringLiteral("INVALID_OPTIONS"), parser.errorText(), err);
+
+    int maxDepth = 3;
+    int maxNodes = 128;
+    QString parseErr;
+    if (!parseBoundedInt(parser, QStringLiteral("max-depth"), 3, 1, 6, maxDepth, &parseErr) ||
+        !parseBoundedInt(parser, QStringLiteral("max-nodes"), 128, 1, 256, maxNodes, &parseErr)) {
+        return emitCliError(QStringLiteral("INVALID_OPTIONS"), parseErr, err);
+    }
+
+    const QString dataDir = parser.isSet(QStringLiteral("data-dir"))
+        ? QDir(parser.value(QStringLiteral("data-dir"))).absolutePath()
+        : defaultWorkspaceDirectory();
+    const QString workspace = localStorePath(dataDir);
+    const QJsonObject args{
+        {QStringLiteral("database"), parser.value(QStringLiteral("database")).trimmed()},
+        {QStringLiteral("schema"), parser.value(QStringLiteral("schema")).trimmed()},
+        {QStringLiteral("mode"), parser.value(QStringLiteral("mode")).trimmed().toLower()},
+        {QStringLiteral("kind"), parser.value(QStringLiteral("kind")).trimmed().toLower()},
+        {QStringLiteral("object"), parser.value(QStringLiteral("object")).trimmed()},
+        {QStringLiteral("column"), parser.value(QStringLiteral("column")).trimmed()},
+        {QStringLiteral("sql"), parser.value(QStringLiteral("sql"))},
+        {QStringLiteral("scriptDir"), parser.value(QStringLiteral("script-dir")).trimmed()},
+        {QStringLiteral("maxDepth"), maxDepth},
+        {QStringLiteral("maxNodes"), maxNodes},
+    };
+    QString code, msg;
+    const QJsonObject result = querySemanticGraphFromProfile(
+        workspace,
+        parser.value(QStringLiteral("connection")).trimmed(),
+        parser.value(QStringLiteral("sqlite")).trimmed(),
+        args,
+        &code,
+        &msg);
+    if (!code.isEmpty())
+        return emitCliError(code, msg, err);
+
+    QByteArray rendered = QJsonDocument(result).toJson(QJsonDocument::Indented);
+    if (!rendered.endsWith('\n'))
+        rendered.append('\n');
+    const QString outPath = parser.value(QStringLiteral("out")).trimmed();
+    if (!outPath.isEmpty()) {
+        QString saveErr;
+        if (!writeFileAtomic(outPath, rendered, &saveErr))
+            return emitCliError(QStringLiteral("IO_ERROR"), saveErr, err);
+    }
+    writeBytes(rendered, out, stdout);
+    return 0;
+}
+
 } // namespace
+
+QJsonObject querySemanticGraphFromProfile(const QString &workspacePath,
+                                          const QString &profileRef,
+                                          const QString &sqlitePath,
+                                          const QJsonObject &args,
+                                          QString *errorCodeOut,
+                                          QString *errorMsgOut) {
+    auto fail = [&](const QString &code, const QString &msg) -> QJsonObject {
+        if (errorCodeOut) *errorCodeOut = code;
+        if (errorMsgOut) *errorMsgOut = msg;
+        return {};
+    };
+    if (!sqlitePath.trimmed().isEmpty() && !profileRef.trimmed().isEmpty())
+        return fail(QStringLiteral("INVALID_OPTIONS"), QStringLiteral("Specify either sqlite or connection, not both."));
+    if (sqlitePath.trimmed().isEmpty() && profileRef.trimmed().isEmpty())
+        return fail(QStringLiteral("INVALID_OPTIONS"), QStringLiteral("Specify sqlite or connection."));
+
+    ConnectionProfile profile;
+    if (!sqlitePath.trimmed().isEmpty()) {
+        const QFileInfo fi(sqlitePath.trimmed());
+        if (!fi.exists() || !fi.isFile())
+            return fail(QStringLiteral("NOT_FOUND"), QStringLiteral("SQLite file not found: %1").arg(sqlitePath));
+        profile.id = QStringLiteral("sqlite:") + fi.fileName();
+        profile.name = fi.fileName();
+        profile.driver = DatabaseKind::SQLite;
+        profile.database = fi.absoluteFilePath();
+        profile.credentialSource = CredentialSource::Passwordless;
+        profile.readOnly = true;
+    } else {
+        try {
+            const auto profiles = ProfileStore(workspacePath).loadWorkspace().connections;
+            auto it = std::find_if(profiles.cbegin(), profiles.cend(), [&profileRef](const ConnectionProfile &p) {
+                return p.id == profileRef || p.name == profileRef;
+            });
+            if (it == profiles.cend())
+                return fail(QStringLiteral("NOT_FOUND"), QStringLiteral("Saved connection not found: %1").arg(profileRef));
+            profile = *it;
+        } catch (const std::exception &e) {
+            return fail(QStringLiteral("CONNECTION_FAILED"), QString::fromUtf8(e.what()));
+        }
+        profile.readOnly = true;
+        if (profile.credentialSource != CredentialSource::Passwordless &&
+            (profile.credentialSource != CredentialSource::LocalEncrypted || !profile.savePassword)) {
+            return fail(QStringLiteral("CREDENTIALS_REQUIRED"),
+                        QStringLiteral("Connection '%1' lacks saved credentials or passwordless mode.").arg(profile.name));
+        }
+    }
+
+    const QString dbOverride = args.value(QStringLiteral("database")).toString().trimmed();
+    if (!dbOverride.isEmpty() && sqlitePath.trimmed().isEmpty())
+        profile.database = dbOverride;
+    const QString schema = args.value(QStringLiteral("schema")).toString().trimmed();
+    const QString mode = args.value(QStringLiteral("mode")).toString(QStringLiteral("stats")).trimmed().toLower();
+    const QString kind = args.value(QStringLiteral("kind")).toString(QStringLiteral("table")).trimmed().toLower();
+    const QString objectName = args.value(QStringLiteral("object")).toString().trimmed();
+    const QString colName = args.value(QStringLiteral("column")).toString().trimmed();
+    const QString sql = args.value(QStringLiteral("sql")).toString();
+    const QString scriptDir = args.value(QStringLiteral("scriptDir")).toString().trimmed();
+    const int maxDepth = std::clamp(args.value(QStringLiteral("maxDepth")).toInt(3), 1, 6);
+    const int maxNodes = std::clamp(args.value(QStringLiteral("maxNodes")).toInt(128), 1, 256);
+
+    QString effectiveDb = profile.database;
+    QString effectiveSchema = schema;
+    QuesailEngine engine;
+    try {
+        auto db = connectDatabase(profile);
+        const Cancellation token = cancellation();
+        MetadataSnapshot snap = collectMetadata(*db, profile, schema, token, false, false);
+        if (snap.profileId.trimmed().isEmpty())
+            snap.profileId = profile.id;
+        effectiveDb = snap.database;
+        if (effectiveSchema.isEmpty()) {
+            effectiveSchema = snap.schema;
+            if (effectiveSchema.isEmpty()) {
+                for (int i = 0; i < int(snap.objects.size()); ++i) {
+                    if (!snap.objects.at(i).schema.trimmed().isEmpty()) {
+                        effectiveSchema = snap.objects.at(i).schema.trimmed();
+                        break;
+                    }
+                }
+            }
+        }
+        engine.ingestMetadataSnapshot(snap, true);
+
+        if (supportsDependencyGraph(profile.driver)) {
+            CatalogNode root;
+            root.kind = QStringLiteral("database");
+            root.database = profile.database;
+            root.name = profile.database;
+            CatalogDependencyResult deps = readCatalogDependencies(*db, profile, root, true, token);
+            if (deps.error.isEmpty() && !deps.cancelled) {
+                for (int i = 0; i < int(deps.edges.size()); ++i) {
+                    auto &e = deps.edges[i];
+                    if (e.dependent.database.trimmed().isEmpty() || (profile.driver == DatabaseKind::SQLite && e.dependent.database == e.dependent.schema)) e.dependent.database = effectiveDb;
+                    if (e.dependent.schema.trimmed().isEmpty()) e.dependent.schema = effectiveSchema;
+                    if (e.referenced.database.trimmed().isEmpty() || (profile.driver == DatabaseKind::SQLite && e.referenced.database == e.referenced.schema)) e.referenced.database = effectiveDb;
+                    if (e.referenced.schema.trimmed().isEmpty()) e.referenced.schema = effectiveSchema;
+                }
+                engine.ingestCatalogDependencies(profile.id, profile.driver, deps);
+            }
+        }
+    } catch (const std::exception &e) {
+        return fail(QStringLiteral("QUERY_FAILED"), QString::fromUtf8(e.what()));
+    }
+
+    if (!workspacePath.trimmed().isEmpty() && QFileInfo::exists(workspacePath)) {
+        const auto storedSnaps = loadLatestStorageSnapshots(workspacePath);
+        for (int i = 0; i < int(storedSnaps.size()); ++i) {
+            if (storedSnaps.at(i).profileId == profile.id)
+                engine.attachStorageSnapshot(storedSnaps.at(i));
+        }
+        const auto storedReports = loadLatestComplianceReports(workspacePath);
+        for (int i = 0; i < int(storedReports.size()); ++i) {
+            if (storedReports.at(i).first == profile.id)
+                engine.attachComplianceReport(profile.id, storedReports.at(i).second);
+        }
+    }
+
+    if (!scriptDir.isEmpty()) {
+        QDirIterator it(scriptDir, QStringList{QStringLiteral("*.sql")}, QDir::Files, QDirIterator::Subdirectories);
+        int count = 0;
+        while (it.hasNext() && count < 128) {
+            const QString filePath = it.next();
+            QFile f(filePath);
+            if (f.size() <= 0 || f.size() > 256 * 1024 || !f.open(QIODevice::ReadOnly))
+                continue;
+            const QString content = QString::fromUtf8(f.read(256 * 1024));
+            const QString relId = QStringLiteral("script:") + QDir(scriptDir).relativeFilePath(filePath);
+            engine.ingestSqlScript(profile.id, profile.driver, effectiveDb, effectiveSchema, relId, content);
+            ++count;
+        }
+    }
+
+    QString rpcMethod;
+    QJsonObject params;
+    if (mode == QLatin1String("stats")) {
+        rpcMethod = QStringLiteral("engine.graph_stats");
+    } else if (mode == QLatin1String("impact")) {
+        if (objectName.isEmpty())
+            return fail(QStringLiteral("INVALID_OPTIONS"), QStringLiteral("object is required for mode=impact."));
+        rpcMethod = QStringLiteral("engine.impact");
+        params = QJsonObject{
+            {QStringLiteral("profileId"), profile.id},
+            {QStringLiteral("database"), effectiveDb},
+            {QStringLiteral("schema"), effectiveSchema},
+            {QStringLiteral("kind"), kind},
+            {QStringLiteral("name"), objectName},
+            {QStringLiteral("column"), colName},
+            {QStringLiteral("maxDepth"), maxDepth},
+            {QStringLiteral("maxNodes"), maxNodes},
+        };
+    } else if (mode == QLatin1String("summarize")) {
+        if (objectName.isEmpty())
+            return fail(QStringLiteral("INVALID_OPTIONS"), QStringLiteral("object is required for mode=summarize."));
+        rpcMethod = QStringLiteral("engine.summarize_entity");
+        params = QJsonObject{
+            {QStringLiteral("profileId"), profile.id},
+            {QStringLiteral("database"), effectiveDb},
+            {QStringLiteral("schema"), effectiveSchema},
+            {QStringLiteral("kind"), kind},
+            {QStringLiteral("name"), objectName},
+            {QStringLiteral("column"), colName},
+        };
+    } else if (mode == QLatin1String("rag")) {
+        if (sql.trimmed().isEmpty())
+            return fail(QStringLiteral("INVALID_OPTIONS"), QStringLiteral("sql is required for mode=rag."));
+        rpcMethod = QStringLiteral("engine.rag_context");
+        params = QJsonObject{
+            {QStringLiteral("profileId"), profile.id},
+            {QStringLiteral("driver"), databaseKindKey(profile.driver)},
+            {QStringLiteral("database"), effectiveDb},
+            {QStringLiteral("schema"), effectiveSchema},
+            {QStringLiteral("sql"), sql},
+            {QStringLiteral("maxHops"), std::min(maxDepth, 3)},
+            {QStringLiteral("maxNodes"), std::min(maxNodes, 64)},
+        };
+    } else {
+        return fail(QStringLiteral("INVALID_OPTIONS"), QStringLiteral("Unsupported mode: %1 (expected stats, impact, summarize, or rag).").arg(mode));
+    }
+
+    const QJsonObject resp = engine.dispatchJsonRpc(QJsonObject{
+        {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+        {QStringLiteral("id"), 1},
+        {QStringLiteral("method"), rpcMethod},
+        {QStringLiteral("params"), params},
+    });
+    if (resp.contains(QStringLiteral("error"))) {
+        const QJsonObject errObj = resp.value(QStringLiteral("error")).toObject();
+        return fail(QStringLiteral("RPC_ERROR"), errObj.value(QStringLiteral("message")).toString());
+    }
+    QJsonObject result = resp.value(QStringLiteral("result")).toObject();
+    result.insert(QStringLiteral("mode"), mode);
+    result.insert(QStringLiteral("profileId"), profile.id);
+    return result;
+}
 
 bool isGovernanceCliCommand(const QString &command) {
     return command == QLatin1String("pii-scan") ||
            command == QLatin1String("storage-audit") ||
-           command == QLatin1String("subset-extract");
+           command == QLatin1String("subset-extract") ||
+           command == QLatin1String("semantic-graph");
 }
 
 int runGovernanceCliCommand(const QString &command,
@@ -729,6 +1000,8 @@ int runGovernanceCliCommand(const QString &command,
         return runStorageAuditCommand(rawArgs, stdoutOut, stderrOut);
     if (command == QLatin1String("subset-extract"))
         return runSubsetExtractCommand(rawArgs, stdoutOut, stderrOut);
+    if (command == QLatin1String("semantic-graph"))
+        return runSemanticGraphCommand(rawArgs, stdoutOut, stderrOut);
     return emitCliError(QStringLiteral("INVALID_COMMAND"), QStringLiteral("Unknown governance command: %1").arg(command), stderrOut);
 }
 

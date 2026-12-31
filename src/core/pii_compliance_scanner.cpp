@@ -4,10 +4,12 @@
 
 #include "quesail/catalog.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/local_store.hpp"
 #include "quesail/pii_masking.hpp"
 
 #include <QDate>
 #include <QDateTime>
+#include <QFileInfo>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -1143,6 +1145,180 @@ QString renderComplianceReportJson(const ComplianceScanReport &report) {
         {QStringLiteral("findings"), findingsArr},
     };
     return QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Indented));
+}
+
+namespace {
+
+constexpr auto kLatestComplianceDocKey = "pii-compliance-latest-reports";
+constexpr int kMaxPersistedComplianceReports = 32;
+constexpr int kMaxPersistedComplianceFindings = 512;
+
+ComplianceFindingKind findingKindFromKey(const QString &key) {
+    static const ComplianceFindingKind kAllKinds[] = {
+        ComplianceFindingKind::ChinaMobilePhone,
+        ComplianceFindingKind::ChinaIdCard,
+        ComplianceFindingKind::BankCard,
+        ComplianceFindingKind::Email,
+        ComplianceFindingKind::JwtToken,
+        ComplianceFindingKind::PrivateKey,
+        ComplianceFindingKind::CloudApiKey,
+        ComplianceFindingKind::PlaintextCredential,
+        ComplianceFindingKind::CustomRegex,
+    };
+    const QString k = key.trimmed().toLower();
+    for (int i = 0; i < int(sizeof(kAllKinds) / sizeof(kAllKinds[0])); ++i) {
+        if (complianceFindingKindKey(kAllKinds[i]).compare(k, Qt::CaseInsensitive) == 0)
+            return kAllKinds[i];
+    }
+    return ComplianceFindingKind::CustomRegex;
+}
+
+ComplianceRiskLevel riskLevelFromKey(const QString &key) {
+    static const ComplianceRiskLevel kAllRisks[] = {
+        ComplianceRiskLevel::Low,
+        ComplianceRiskLevel::Medium,
+        ComplianceRiskLevel::High,
+        ComplianceRiskLevel::Critical,
+    };
+    const QString k = key.trimmed().toLower();
+    for (int i = 0; i < int(sizeof(kAllRisks) / sizeof(kAllRisks[0])); ++i) {
+        if (complianceRiskLevelKey(kAllRisks[i]).compare(k, Qt::CaseInsensitive) == 0)
+            return kAllRisks[i];
+    }
+    return ComplianceRiskLevel::Medium;
+}
+
+QString complianceCacheKey(const QString &pid, const QString &db, const QString &schema) {
+    return pid.trimmed() + QLatin1Char('\n') +
+           db.trimmed().toLower() + QLatin1Char('\n') +
+           schema.trimmed().toLower();
+}
+
+} // namespace
+
+QVector<QPair<QString, ComplianceScanReport>> loadLatestComplianceReports(const QString &storePath) {
+    QVector<QPair<QString, ComplianceScanReport>> out;
+    if (storePath.isEmpty() || !QFileInfo::exists(storePath))
+        return out;
+    try {
+        LocalStore store(storePath);
+        const auto raw = store.document(QLatin1String(kLatestComplianceDocKey));
+        if (!raw)
+            return out;
+        const QJsonObject root = QJsonDocument::fromJson(*raw).object();
+        const QJsonArray arr = root.value(QStringLiteral("reports")).toArray();
+        for (int i = 0; i < int(arr.size()) && i < kMaxPersistedComplianceReports; ++i) {
+            const QJsonObject obj = arr.at(i).toObject();
+            const QString pid = obj.value(QStringLiteral("profileId")).toString().trimmed();
+            if (pid.isEmpty())
+                continue;
+            ComplianceScanReport rep;
+            rep.database = obj.value(QStringLiteral("database")).toString();
+            rep.schema = obj.value(QStringLiteral("schema")).toString();
+            rep.generatedAtIso = obj.value(QStringLiteral("generatedAtIso")).toString();
+            const QJsonArray findings = obj.value(QStringLiteral("findings")).toArray();
+            for (int f = 0; f < int(findings.size()) && f < kMaxPersistedComplianceFindings; ++f) {
+                const QJsonObject fo = findings.at(f).toObject();
+                ComplianceFinding cf;
+                cf.schema = fo.value(QStringLiteral("schema")).toString();
+                cf.table = fo.value(QStringLiteral("table")).toString();
+                cf.column = fo.value(QStringLiteral("column")).toString();
+                cf.kind = findingKindFromKey(fo.value(QStringLiteral("kind")).toString());
+                cf.risk = riskLevelFromKey(fo.value(QStringLiteral("risk")).toString());
+                cf.matchedRows = static_cast<qint64>(fo.value(QStringLiteral("matchedRows")).toDouble(0.0));
+                if (!cf.table.trimmed().isEmpty()) {
+                    if (cf.risk == ComplianceRiskLevel::Critical) ++rep.criticalCount;
+                    else if (cf.risk == ComplianceRiskLevel::High) ++rep.highCount;
+                    else if (cf.risk == ComplianceRiskLevel::Medium) ++rep.mediumCount;
+                    else ++rep.lowCount;
+                    rep.findings.append(std::move(cf));
+                }
+            }
+            out.append(qMakePair(pid, std::move(rep)));
+        }
+    } catch (const std::exception &) {
+    }
+    return out;
+}
+
+void recordComplianceScanReport(const QString &storePath,
+                                const QString &profileId,
+                                const ComplianceScanReport &report) {
+    const QString pid = profileId.trimmed();
+    if (storePath.isEmpty() || pid.isEmpty() || report.cancelled || !report.error.isEmpty())
+        return;
+    try {
+        auto list = loadLatestComplianceReports(storePath);
+        const QString key = complianceCacheKey(pid, report.database, report.schema);
+        ComplianceScanReport sanitized;
+        sanitized.database = report.database;
+        sanitized.schema = report.schema;
+        sanitized.generatedAtIso = report.generatedAtIso;
+        const int fCap = std::min(int(report.findings.size()), kMaxPersistedComplianceFindings);
+        for (int i = 0; i < fCap; ++i) {
+            const ComplianceFinding &src = report.findings.at(i);
+            if (src.table.trimmed().isEmpty())
+                continue;
+            ComplianceFinding dst;
+            dst.schema = src.schema;
+            dst.table = src.table;
+            dst.column = src.column;
+            dst.kind = src.kind;
+            dst.risk = src.risk;
+            dst.matchedRows = src.matchedRows;
+            // Intentionally drop maskedSamples and remediationSql for privacy hygiene.
+            sanitized.findings.append(std::move(dst));
+        }
+
+        int existingIdx = -1;
+        for (int i = 0; i < int(list.size()); ++i) {
+            if (complianceCacheKey(list.at(i).first, list.at(i).second.database, list.at(i).second.schema) == key) {
+                existingIdx = i;
+                break;
+            }
+        }
+        if (existingIdx >= 0)
+            list[existingIdx] = qMakePair(pid, std::move(sanitized));
+        else
+            list.append(qMakePair(pid, std::move(sanitized)));
+
+        if (int(list.size()) > kMaxPersistedComplianceReports) {
+            std::sort(list.begin(), list.end(),
+                      [](const QPair<QString, ComplianceScanReport> &a,
+                         const QPair<QString, ComplianceScanReport> &b) {
+                          return a.second.generatedAtIso > b.second.generatedAtIso;
+                      });
+            list.resize(kMaxPersistedComplianceReports);
+        }
+
+        QJsonArray arr;
+        for (int i = 0; i < int(list.size()); ++i) {
+            const auto &item = list.at(i);
+            QJsonArray fArr;
+            for (int f = 0; f < int(item.second.findings.size()); ++f) {
+                const ComplianceFinding &cf = item.second.findings.at(f);
+                fArr.append(QJsonObject{
+                    {QStringLiteral("schema"), cf.schema},
+                    {QStringLiteral("table"), cf.table},
+                    {QStringLiteral("column"), cf.column},
+                    {QStringLiteral("kind"), complianceFindingKindKey(cf.kind)},
+                    {QStringLiteral("risk"), complianceRiskLevelKey(cf.risk)},
+                    {QStringLiteral("matchedRows"), double(cf.matchedRows)},
+                });
+            }
+            arr.append(QJsonObject{
+                {QStringLiteral("profileId"), item.first},
+                {QStringLiteral("database"), item.second.database},
+                {QStringLiteral("schema"), item.second.schema},
+                {QStringLiteral("generatedAtIso"), item.second.generatedAtIso},
+                {QStringLiteral("findings"), fArr},
+            });
+        }
+        LocalStore store(storePath);
+        store.putDocument(QLatin1String(kLatestComplianceDocKey),
+                          QJsonDocument(QJsonObject{{QStringLiteral("reports"), arr}}).toJson(QJsonDocument::Compact));
+    } catch (const std::exception &) {
+    }
 }
 
 } // namespace quesail

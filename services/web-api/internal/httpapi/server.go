@@ -378,6 +378,7 @@ func (s *Server) Handler() http.Handler {
 	s.registerFileAnalyticsRoutes(mux)
 	s.registerNotebookRoutes(mux)
 	s.registerColumnLineageRoutes(mux)
+	s.registerSemanticGraphRoutes(mux)
 	s.registerQueryGitRoutes(mux)
 	s.registerRlsUebaRoutes(mux)
 	s.registerComplianceRoutes(mux)

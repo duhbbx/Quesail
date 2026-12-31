@@ -1180,9 +1180,9 @@ bool QueryService::objectDetails(const ConnectionProfile& profile, const Catalog
             result.error = QString::fromUtf8(error.what());
         }
         result.cancelled = token->load();
-        QMetaObject::invokeMethod(this, [this, id, result = std::move(result)] {
+        QMetaObject::invokeMethod(this, [this, id, pid = profile.id, drv = profile.driver, nd = node, result = std::move(result)] {
             busy_ = false;
-            emit objectDetailsCompleted(id, result);
+            emit objectDetailsCompleted(id, result); if (!result.cancelled && result.error.isEmpty() && !result.sql.trimmed().isEmpty()) emit objectDefinitionCaptured(pid, drv, nd.database, nd.schema, nd.kind, nd.object.isEmpty() ? nd.name : nd.object, result.sql);
         }, Qt::QueuedConnection);
     }, Qt::QueuedConnection);
     return true;
@@ -1274,7 +1274,7 @@ bool QueryService::sourceDefinition(const ConnectionProfile& p,const CatalogNode
             result.error=QString::fromUtf8(error.what());
         }
         result.cancelled=token->load();
-        QMetaObject::invokeMethod(this,[this,id,result]{busy_=false;emit sourceDesignCompleted(id,result);},Qt::QueuedConnection);
+        QMetaObject::invokeMethod(this,[this,id,pid=p.id,drv=p.driver,nd=node,result]{busy_=false;emit sourceDesignCompleted(id,result);if(!result.cancelled&&result.error.isEmpty()&&!result.definition.sql.trimmed().isEmpty())emit objectDefinitionCaptured(pid,drv,nd.database,nd.schema,nd.kind,nd.object.isEmpty()?nd.name:nd.object,result.definition.sql);},Qt::QueuedConnection);
     },Qt::QueuedConnection);
     return true;
 }
@@ -1282,7 +1282,7 @@ bool QueryService::saveSource(const ConnectionProfile& p,const SourceDefinition&
     if(busy())return false;invalidateMetadata(p.id,p.database);busy_=true;cancellation_=cancellation();auto token=cancellation_;prepareDefinitionSessions(p,[this,p,before,node,sql,remove,id,token](QString sessionError){
         const OperationTimer timing(TimedOperation::SaveSourceDefinition);
         SourceDesignResult result;result.definition=before;result.error=sessionError;result.cancelled=token->load();
-        if(result.error.isEmpty())result=applySourceChanges(p,before,node,sql,remove,token);QMetaObject::invokeMethod(this,[this,id,result]{busy_=false;emit sourceDesignCompleted(id,result);},Qt::QueuedConnection);});return true;
+        if(result.error.isEmpty())result=applySourceChanges(p,before,node,sql,remove,token);QMetaObject::invokeMethod(this,[this,id,pid=p.id,drv=p.driver,nd=node,remove,result]{busy_=false;emit sourceDesignCompleted(id,result);if(!remove&&!result.cancelled&&result.error.isEmpty()&&!result.definition.sql.trimmed().isEmpty())emit objectDefinitionCaptured(pid,drv,nd.database,nd.schema,nd.kind,nd.object.isEmpty()?nd.name:nd.object,result.definition.sql);},Qt::QueuedConnection);});return true;
 }
 bool QueryService::submitMysqlEvent(const ConnectionProfile &profile, const QString &requestId, bool writing,
                                     std::function<MysqlEventDefinition(Database &, const Cancellation &)> operation) {

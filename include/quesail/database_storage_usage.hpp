@@ -133,6 +133,7 @@ DatabaseStorageSnapshot collectDatabaseStorageUsage(const ConnectionProfile &pro
                                                     const Cancellation &cancel);
 
 QHash<QString, StoredStorageHistoryEntry> loadStorageUsageHistory(const QString &storePath);
+QVector<DatabaseStorageSnapshot> loadLatestStorageSnapshots(const QString &storePath);
 void recordStorageUsageSnapshot(const QString &storePath, DatabaseStorageSnapshot &snapshot);
 void muteStorageAlertForProfile(const QString &storePath,
                                 const QString &profileId,

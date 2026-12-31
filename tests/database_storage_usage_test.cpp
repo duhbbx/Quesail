@@ -168,6 +168,46 @@ private slots:
         QVERIFY(md.contains(QStringLiteral("总占用")));
         QVERIFY(md.contains(QStringLiteral("内存占用明细")));
     }
+
+    void latestSnapshotPersistencePreservesTablesAcrossSummaryProbe() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString storePath = dir.filePath(QStringLiteral("store.sqlite"));
+
+        DatabaseStorageSnapshot full;
+        full.profileId = QStringLiteral("pg-1");
+        full.driver = DatabaseKind::PostgreSQL;
+        full.databaseScope = QStringLiteral("app_db");
+        full.summaryOnly = false;
+        full.totalBytes = 8192;
+        full.capturedAtMs = 1700000001000LL;
+        StorageUsageItem tbl;
+        tbl.kind = StorageBreakdownKind::Table;
+        tbl.database = QStringLiteral("app_db");
+        tbl.schema = QStringLiteral("public");
+        tbl.name = QStringLiteral("orders");
+        tbl.totalBytes = 6144;
+        tbl.estimatedRows = 250;
+        full.tables.append(tbl);
+        recordStorageUsageSnapshot(storePath, full);
+
+        // Lightweight summaryOnly probe arrives next without table breakdown.
+        DatabaseStorageSnapshot summary;
+        summary.profileId = QStringLiteral("pg-1");
+        summary.driver = DatabaseKind::PostgreSQL;
+        summary.databaseScope = QStringLiteral("app_db");
+        summary.summaryOnly = true;
+        summary.totalBytes = 9000;
+        summary.capturedAtMs = 1700000002000LL;
+        recordStorageUsageSnapshot(storePath, summary);
+
+        const auto loaded = loadLatestStorageSnapshots(storePath);
+        QCOMPARE(int(loaded.size()), 1);
+        QCOMPARE(loaded.at(0).totalBytes, qint64(9000));
+        QCOMPARE(int(loaded.at(0).tables.size()), 1);
+        QCOMPARE(loaded.at(0).tables.at(0).name, QStringLiteral("orders"));
+        QCOMPARE(loaded.at(0).tables.at(0).totalBytes, qint64(6144));
+    }
 };
 
 QTEST_MAIN(DatabaseStorageUsageTest)

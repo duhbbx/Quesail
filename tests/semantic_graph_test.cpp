@@ -396,7 +396,8 @@ private slots:
         scriptId.kind = EntityKind::Script;
         scriptId.name = QStringLiteral("daily_report.sql");
 
-        QCOMPARE(int(graph.outgoingEdges(scriptId, SemanticEdgeKind::ScriptReference).size()), 2);
+        // 2 relation edges (users, orders) + 3 column edges (users.id, orders.id, orders.user_id).
+        QCOMPARE(int(graph.outgoingEdges(scriptId, SemanticEdgeKind::ScriptReference).size()), 5);
         const ImpactSubgraph impact = graph.collectImpactSubgraph(users, 2, 32);
         bool sawScript = false;
         for (int i = 0; i < int(impact.nodes.size()); ++i)
@@ -408,7 +409,8 @@ private slots:
                               QStringLiteral("app_db"), QStringLiteral("public"),
                               QStringLiteral("daily_report.sql"),
                               QStringLiteral("SELECT id FROM users"));
-        QCOMPARE(int(graph.outgoingEdges(scriptId, SemanticEdgeKind::ScriptReference).size()), 1);
+        // 1 relation edge (users) + 1 column edge (users.id).
+        QCOMPARE(int(graph.outgoingEdges(scriptId, SemanticEdgeKind::ScriptReference).size()), 2);
         QCOMPARE(int(graph.incomingEdges(orders, SemanticEdgeKind::ScriptReference).size()), 0);
 
         // Remove script cleanly.
@@ -673,6 +675,57 @@ private slots:
 
         const quint64 revBeforeEvict = graph.revision();
         QVERIFY(graph.evictScope(QStringLiteral("scope:p1:col")) > revBeforeEvict);
+    }
+
+    void databaseStorageNodesAndOnDemandObjectDefinitionIngestion() {
+        SemanticGraph graph;
+        DatabaseStorageSnapshot snap;
+        snap.profileId = QStringLiteral("p1");
+        snap.driver = DatabaseKind::PostgreSQL;
+        snap.databaseScope = QStringLiteral("analytics_db");
+        snap.summaryOnly = true;
+        snap.totalBytes = 1024 * 1024;
+        snap.dataBytes = 768 * 1024;
+        snap.indexBytes = 256 * 1024;
+        snap.capturedAtMs = 1700000000000LL;
+        graph.attachStorageSnapshot(snap);
+
+        EntityId dbId;
+        dbId.profileId = QStringLiteral("p1");
+        dbId.database = QStringLiteral("analytics_db");
+        dbId.kind = EntityKind::Database;
+        dbId.name = QStringLiteral("analytics_db");
+        const auto dbNode = graph.findNode(dbId);
+        QVERIFY(dbNode.has_value());
+        QVERIFY(dbNode->storage.present);
+        QCOMPARE(dbNode->storage.totalBytes, qint64(1024 * 1024));
+
+        // On-demand definition ingestion populates both View column lineage and Routine references.
+        graph.ingestObjectDefinition(QStringLiteral("p1"), DatabaseKind::PostgreSQL,
+                                     QStringLiteral("analytics_db"), QStringLiteral("public"),
+                                     EntityKind::View, QStringLiteral("v_metrics"),
+                                     QStringLiteral("SELECT id, email FROM users"));
+        graph.ingestObjectDefinition(QStringLiteral("p1"), DatabaseKind::PostgreSQL,
+                                     QStringLiteral("analytics_db"), QStringLiteral("public"),
+                                     EntityKind::Routine, QStringLiteral("fn_refresh_metrics"),
+                                     QStringLiteral("BEGIN SELECT email FROM v_metrics; END"));
+
+        EntityId vCol;
+        vCol.profileId = QStringLiteral("p1");
+        vCol.database = QStringLiteral("analytics_db");
+        vCol.schema = QStringLiteral("public");
+        vCol.kind = EntityKind::Column;
+        vCol.name = QStringLiteral("v_metrics");
+        vCol.column = QStringLiteral("email");
+        const auto origins = graph.traceViewColumnOrigins(vCol, 4);
+        QCOMPARE(int(origins.size()), 1);
+        QCOMPARE(origins.at(0).name, QStringLiteral("users"));
+
+        EntityId fnId = vCol;
+        fnId.kind = EntityKind::Routine;
+        fnId.name = QStringLiteral("fn_refresh_metrics");
+        fnId.column.clear();
+        QCOMPARE(int(graph.outgoingEdges(fnId, SemanticEdgeKind::RoutineReference).size()), 1);
     }
 };
 

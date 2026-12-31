@@ -42,6 +42,9 @@ type MockClient struct {
 	SlowSQLFn            func(context.Context, SlowSQLParams) (SlowSQLResult, error)
 	KillSessionFn        func(context.Context, KillSessionParams) (KillSessionResult, error)
 	ServerOpsParseFn     func(context.Context, ServerOpsParseParams) (ServerOpsParseResult, error)
+	GraphStatsFn         func(context.Context, GraphStatsRequest) (GraphStatsResponse, error)
+	SemanticImpactFn     func(context.Context, SemanticImpactRequest) (SemanticImpactResponse, error)
+	SummarizeEntityFn    func(context.Context, SummarizeEntityRequest) (SummarizeEntityResponse, error)
 	CancelFn             func(context.Context, string) (bool, error)
 	MigrationHooks       MockMigrationHooks
 }
@@ -399,6 +402,27 @@ func (m *MockClient) TableChildBatch(ctx context.Context, p TableChildBatchParam
 		return m.TableChildBatchFn(ctx, p)
 	}
 	return TableChildBatchResult{OK: true, Action: p.Action, Kind: p.Kind, Table: p.Table, Count: len(p.Names), SQL: "-- batch ddl", Removed: p.Names}, nil
+}
+
+func (m *MockClient) GraphStats(ctx context.Context, p GraphStatsRequest) (GraphStatsResponse, error) {
+	if m.GraphStatsFn != nil {
+		return m.GraphStatsFn(ctx, p)
+	}
+	return GraphStatsResponse{}, nil
+}
+
+func (m *MockClient) SemanticImpact(ctx context.Context, p SemanticImpactRequest) (SemanticImpactResponse, error) {
+	if m.SemanticImpactFn != nil {
+		return m.SemanticImpactFn(ctx, p)
+	}
+	return SemanticImpactResponse{}, nil
+}
+
+func (m *MockClient) SummarizeEntity(ctx context.Context, p SummarizeEntityRequest) (SummarizeEntityResponse, error) {
+	if m.SummarizeEntityFn != nil {
+		return m.SummarizeEntityFn(ctx, p)
+	}
+	return SummarizeEntityResponse{}, nil
 }
 
 func (m *MockClient) Cancel(ctx context.Context, requestID string) (bool, error) {

@@ -164,6 +164,19 @@ QString renderComplianceReportMarkdown(const ComplianceScanReport &report);
  */
 QString renderComplianceReportJson(const ComplianceScanReport &report);
 
+/**
+ * Persists redacted metadata-only compliance report summaries (no samples or SQL)
+ * into LocalStore so SemanticGraph Layer 3 governance badges survive restarts.
+ */
+void recordComplianceScanReport(const QString &storePath,
+                                const QString &profileId,
+                                const ComplianceScanReport &report);
+
+/**
+ * Loads persisted (profileId, ComplianceScanReport) summaries from LocalStore.
+ */
+QVector<QPair<QString, ComplianceScanReport>> loadLatestComplianceReports(const QString &storePath);
+
 } // namespace quesail
 
 Q_DECLARE_METATYPE(quesail::ComplianceFindingKind)

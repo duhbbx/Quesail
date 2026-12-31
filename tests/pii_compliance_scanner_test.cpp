@@ -350,6 +350,45 @@ private slots:
         QVERIFY(cancelledReport.cancelled);
         QCOMPARE(cancelledReport.tablesScanned, 0);
     }
+
+    void persistedComplianceReportsStripSamplesAndDeduplicate() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString storePath = dir.filePath(QStringLiteral("store.sqlite"));
+
+        ComplianceScanReport rep1;
+        rep1.database = QStringLiteral("app_db");
+        rep1.schema = QStringLiteral("public");
+        rep1.generatedAtIso = QStringLiteral("2026-12-31T01:00:00Z");
+        ComplianceFinding f1;
+        f1.schema = QStringLiteral("public");
+        f1.table = QStringLiteral("users");
+        f1.column = QStringLiteral("email");
+        f1.kind = ComplianceFindingKind::Email;
+        f1.risk = ComplianceRiskLevel::High;
+        f1.matchedRows = 10;
+        f1.maskedSamples = QStringList{QStringLiteral("a***@example.com")};
+        f1.remediationSql = QStringLiteral("UPDATE users SET email = 'redacted'");
+        rep1.findings.append(f1);
+        recordComplianceScanReport(storePath, QStringLiteral("pg-1"), rep1);
+
+        // Second scan for same (profile, db, schema) replaces first report.
+        ComplianceScanReport rep2 = rep1;
+        rep2.generatedAtIso = QStringLiteral("2026-12-31T02:00:00Z");
+        rep2.findings[0].matchedRows = 25;
+        recordComplianceScanReport(storePath, QStringLiteral("pg-1"), rep2);
+
+        const auto loaded = loadLatestComplianceReports(storePath);
+        QCOMPARE(int(loaded.size()), 1);
+        QCOMPARE(loaded.at(0).first, QStringLiteral("pg-1"));
+        QCOMPARE(int(loaded.at(0).second.findings.size()), 1);
+        const ComplianceFinding &lf = loaded.at(0).second.findings.at(0);
+        QCOMPARE(lf.matchedRows, qint64(25));
+        QCOMPARE(lf.kind, ComplianceFindingKind::Email);
+        QCOMPARE(lf.risk, ComplianceRiskLevel::High);
+        QVERIFY(lf.maskedSamples.isEmpty());
+        QVERIFY(lf.remediationSql.isEmpty());
+    }
 };
 
 QTEST_GUILESS_MAIN(PiiComplianceScannerTest)

@@ -1,4 +1,5 @@
 #include "agent_mcp.hpp"
+#include "cli_governance_commands.hpp"
 #include "quesail/agent_desktop.hpp"
 #include "quesail/agent_management.hpp"
 #include "quesail/agent_review.hpp"
@@ -259,6 +260,34 @@ private:
                 }
             } catch (const std::exception &) {}
         }
+        if (!policy.disabledTools.contains(QStringLiteral("quesail_semantic_graph"))) {
+            QJsonObject sgProps{
+                {QStringLiteral("connection"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("description"), QStringLiteral("Connection ID or name")}}},
+                {QStringLiteral("database"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}},
+                {QStringLiteral("schema"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}},
+                {QStringLiteral("mode"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}, {QStringLiteral("enum"), QJsonArray{QStringLiteral("stats"), QStringLiteral("impact"), QStringLiteral("summarize"), QStringLiteral("rag")}}}},
+                {QStringLiteral("kind"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}},
+                {QStringLiteral("object"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}},
+                {QStringLiteral("column"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}},
+                {QStringLiteral("sql"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}},
+                {QStringLiteral("scriptDir"), QJsonObject{{QStringLiteral("type"), QStringLiteral("string")}}},
+            };
+            if (!scope_.connection.isEmpty()) {
+                sgProps.remove(QStringLiteral("connection"));
+                sgProps.remove(QStringLiteral("database"));
+                if (!scope_.schema.isEmpty())
+                    sgProps.remove(QStringLiteral("schema"));
+            }
+            tools.append(QJsonObject{
+                {QStringLiteral("name"), QStringLiteral("quesail_semantic_graph")},
+                {QStringLiteral("description"), QStringLiteral("Query the Unified Semantic Graph for stats, impact analysis, entity summary, or SQL Graph RAG context.")},
+                {QStringLiteral("inputSchema"), QJsonObject{
+                    {QStringLiteral("type"), QStringLiteral("object")},
+                    {QStringLiteral("properties"), sgProps},
+                    {QStringLiteral("required"), scope_.connection.isEmpty() ? QJsonArray{QStringLiteral("connection")} : QJsonArray{}},
+                }},
+            });
+        }
         return tools;
     }
 
@@ -299,6 +328,24 @@ private:
         if (isAgentWriteTool(call.name) &&
             (readOnly_ || !scope_.connection.isEmpty() || call.arguments.contains("session")))
             return {{}, "ACCESS_DENIED", "Writes are unavailable from a read-only, scoped or pinned MCP client."};
+        if (call.name == QLatin1String("quesail_semantic_graph")) {
+            if (options.disabledTools.contains(call.name))
+                return {{}, QStringLiteral("TOOL_DISABLED"), QStringLiteral("Semantic graph queries are disabled.")};
+            const QString connRef = scope_.connection.isEmpty()
+                ? call.arguments.value(QStringLiteral("connection")).toString().trimmed()
+                : scope_.connection;
+            QJsonObject sgArgs = call.arguments;
+            if (!scope_.database.isEmpty())
+                sgArgs.insert(QStringLiteral("database"), scope_.database);
+            if (!scope_.schema.isEmpty())
+                sgArgs.insert(QStringLiteral("schema"), scope_.schema);
+            QString errCode, errMsg;
+            const QJsonObject out = quesail::cli::querySemanticGraphFromProfile(
+                workspace_, connRef, {}, sgArgs, &errCode, &errMsg);
+            if (!errCode.isEmpty())
+                return {{}, errCode, errMsg};
+            return {out, {}, {}};
+        }
         auto args = call.arguments;
         const auto handle = args.take("session").toString();
         if (call.name == "quesail_close_session") {

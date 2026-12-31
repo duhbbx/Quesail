@@ -4,6 +4,7 @@ import { CodeOutlined, SearchOutlined } from '@ant-design/icons';
 import { sqlKernelApi, type FindUsagesResponse, type ObjectUsageItem } from '../../api/sqlKernelClient';
 import { showErrorModal } from '../ErrorDialog';
 import { ColumnLineageTab } from './ColumnLineageTab';
+import { SemanticGraphTab } from './SemanticGraphTab';
 
 interface FindUsagesModalProps {
   open: boolean;
@@ -193,6 +194,19 @@ export const FindUsagesModal: React.FC<FindUsagesModalProps> = ({
               <ColumnLineageTab
                 assetId={assetId}
                 tableName={objectName}
+                schema={schema}
+                database={database}
+                initialColumn={columnName}
+              />
+            )
+          },
+          {
+            key: 'semantic-graph',
+            label: '语义图谱与影响面',
+            children: (
+              <SemanticGraphTab
+                assetId={assetId}
+                objectName={objectName}
                 schema={schema}
                 database={database}
                 initialColumn={columnName}

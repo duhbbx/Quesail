@@ -4,10 +4,16 @@ import { getAccessToken } from './client';
 import type {
   DatabaseStorageSnapshotRequest,
   DatabaseStorageSnapshotResponse,
+  GraphStatsRequest,
+  GraphStatsResponse,
   PolicyCheckRequest,
   PolicyCheckResponse,
   RollbackPlanRequest,
   RollbackPlanResponse,
+  SemanticImpactRequest,
+  SemanticImpactResponse,
+  SummarizeEntityRequest,
+  SummarizeEntityResponse,
   VerifyChangePlanRequest,
   VerifyChangePlanResponse
 } from '../types/generated';
@@ -15,6 +21,9 @@ import type {
 export const GENERATED_RPC_METHODS = {
   verifyChangePlan: 'worker.verify_change_plan',
   databaseStorageSnapshot: 'worker.database_storage_snapshot',
+  semanticGraphStats: 'engine.graph_stats',
+  semanticGraphImpact: 'engine.impact',
+  semanticGraphSummarize: 'engine.summarize_entity',
   rollbackPlanContract: 'worker.rollback_plan',
   policyCheckContract: 'worker.policy_check'
 } as const;
@@ -51,6 +60,12 @@ export const generatedRpcApi = {
     generatedRpcPost<VerifyChangePlanResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/change-plan/verify`, payload),
   databaseStorageSnapshot: (assetId: string, payload: DatabaseStorageSnapshotRequest) =>
     generatedRpcPost<DatabaseStorageSnapshotResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/storage-usage`, payload),
+  semanticGraphStats: (assetId: string, payload: GraphStatsRequest) =>
+    generatedRpcPost<GraphStatsResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/semantic-graph/stats`, payload),
+  semanticGraphImpact: (assetId: string, payload: SemanticImpactRequest) =>
+    generatedRpcPost<SemanticImpactResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/semantic-graph/impact`, payload),
+  semanticGraphSummarize: (assetId: string, payload: SummarizeEntityRequest) =>
+    generatedRpcPost<SummarizeEntityResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/semantic-graph/summarize`, payload),
   rollbackPlanContract: (assetId: string, payload: RollbackPlanRequest) =>
     generatedRpcPost<RollbackPlanResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/rollback-plan`, payload),
   policyCheckContract: (assetId: string, payload: PolicyCheckRequest) =>

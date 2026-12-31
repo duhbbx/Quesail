@@ -287,7 +287,7 @@ bool isFastLaneMethod(const QString &method) {
            method == QLatin1String("worker.convert_sql") || method == QLatin1String("worker.warm_metadata") ||
            method == QLatin1String("worker.invalidate_metadata") || method == QLatin1String("worker.policy_check") ||
            method == QLatin1String("worker.rollback_plan") || method == QLatin1String("worker.format_sql") ||
-           method == QLatin1String("worker.outline_sql") || method == QLatin1String(rpc::kMethodVerifyChangePlan) ||
+           method == QLatin1String("worker.outline_sql") || method == QLatin1String(rpc::kMethodVerifyChangePlan) || method == QLatin1String("engine.health") || method == QLatin1String("engine.impact") || method == QLatin1String("engine.rag_context") || method == QLatin1String("engine.graph_stats") || method == QLatin1String("engine.summarize_entity") || method == QLatin1String("engine.ingest_script") || method == QLatin1String("engine.remove_script") ||
            method == QLatin1String("worker.export_result") || method == QLatin1String("worker.server_ops_parse") ||
            method == QLatin1String("worker.cancel") || (workerMigrationRpcHook().isFastLane && workerMigrationRpcHook().isFastLane(method)) || isWebSyncFastLaneMethod(method);
 }

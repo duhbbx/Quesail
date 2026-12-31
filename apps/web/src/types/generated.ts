@@ -121,6 +121,129 @@ export interface DatabaseStorageSnapshotResponse {
   partial: boolean;
 }
 
+/** Directed edge between two canonical EntityId keys in SemanticGraph. */
+export interface SemanticEdgeDto {
+  from: string;
+  to: string;
+  kind: string;
+  label?: string;
+}
+
+/** Attached Layer 3 storage utilization metrics for a table or database node. */
+export interface SemanticStorageAspectDto {
+  totalBytes: number;
+  dataBytes: number;
+  indexBytes: number;
+  freeBytes: number;
+  estimatedRows: number;
+  capturedAtMs: number;
+}
+
+/** Attached Layer 3 PII compliance sensitivity metadata. */
+export interface SemanticGovernanceAspectDto {
+  highestRisk: string;
+  findingKinds?: string[];
+  matchedRows: number;
+  scannedAtIso?: string;
+}
+
+/** Compact node descriptor returned by engine.summarize_entity. */
+export interface SemanticNodeSummaryDto {
+  key: string;
+  kind: string;
+  name: string;
+  column?: string;
+  type?: string;
+  comment?: string;
+  nullable: boolean;
+  primaryKey: boolean;
+}
+
+/** Base table column origin traced through one or more views. */
+export interface SemanticOriginRefDto {
+  database?: string;
+  schema?: string;
+  name: string;
+  column?: string;
+  key: string;
+}
+
+/** Request payload for engine.graph_stats. */
+export interface GraphStatsRequest {
+  profileId?: string;
+}
+
+/** Unified Semantic Graph node, edge, coverage, and cache-reuse telemetry. */
+export interface GraphStatsResponse {
+  revision: number;
+  totalNodes: number;
+  totalEdges: number;
+  tableCount: number;
+  viewCount: number;
+  columnCount: number;
+  routineCount: number;
+  scriptCount: number;
+  foreignKeyEdgeCount: number;
+  viewSourceEdgeCount: number;
+  routineEdgeCount: number;
+  scriptEdgeCount: number;
+  objectEdgeCount: number;
+  storageCoveredNodes: number;
+  governanceCoveredNodes: number;
+  lookupCount: number;
+  lookupHits: number;
+  impactQueryCount: number;
+  ragQueryCount: number;
+}
+
+/** Request payload for engine.impact. */
+export interface SemanticImpactRequest {
+  profileId: string;
+  database?: string;
+  schema?: string;
+  kind: string;
+  name: string;
+  column?: string;
+  maxDepth?: number;
+  maxNodes?: number;
+}
+
+/** Aggregated downstream impact report returned by engine.impact. */
+export interface SemanticImpactResponse {
+  graphRevision: number;
+  totalAffected: number;
+  foreignKeyCount: number;
+  viewCount: number;
+  routineCount: number;
+  scriptCount: number;
+  truncated: boolean;
+  affectedNames?: string[];
+  targetStorage?: SemanticStorageAspectDto;
+  targetGovernance?: SemanticGovernanceAspectDto;
+}
+
+/** Request payload for engine.summarize_entity. */
+export interface SummarizeEntityRequest {
+  profileId: string;
+  database?: string;
+  schema?: string;
+  kind: string;
+  name: string;
+  column?: string;
+}
+
+/** Unified node summary returned by engine.summarize_entity. */
+export interface SummarizeEntityResponse {
+  found: boolean;
+  graphRevision: number;
+  node?: SemanticNodeSummaryDto;
+  storage?: SemanticStorageAspectDto;
+  governance?: SemanticGovernanceAspectDto;
+  upstreamSources?: SemanticEdgeDto[];
+  directDependents?: SemanticEdgeDto[];
+  viewColumnOrigins?: SemanticOriginRefDto[];
+}
+
 /** Request payload for worker.rollback_plan. */
 export interface RollbackPlanRequest {
   driver: string;

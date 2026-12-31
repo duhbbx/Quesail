@@ -7,6 +7,9 @@ import "context"
 const (
 	MethodVerifyChangePlan        = "worker.verify_change_plan"
 	MethodDatabaseStorageSnapshot = "worker.database_storage_snapshot"
+	MethodGraphStats              = "engine.graph_stats"
+	MethodSemanticImpact          = "engine.impact"
+	MethodSummarizeEntity         = "engine.summarize_entity"
 	MethodRollbackPlanContract    = "worker.rollback_plan"
 	MethodPolicyCheckContract     = "worker.policy_check"
 )
@@ -132,6 +135,129 @@ type DatabaseStorageSnapshotResponse struct {
 	Partial              bool                  `json:"partial"`
 }
 
+// SemanticEdgeDto — Directed edge between two canonical EntityId keys in SemanticGraph.
+type SemanticEdgeDto struct {
+	From  string `json:"from"`
+	To    string `json:"to"`
+	Kind  string `json:"kind"`
+	Label string `json:"label,omitempty"`
+}
+
+// SemanticStorageAspectDto — Attached Layer 3 storage utilization metrics for a table or database node.
+type SemanticStorageAspectDto struct {
+	TotalBytes    int64 `json:"totalBytes"`
+	DataBytes     int64 `json:"dataBytes"`
+	IndexBytes    int64 `json:"indexBytes"`
+	FreeBytes     int64 `json:"freeBytes"`
+	EstimatedRows int64 `json:"estimatedRows"`
+	CapturedAtMs  int64 `json:"capturedAtMs"`
+}
+
+// SemanticGovernanceAspectDto — Attached Layer 3 PII compliance sensitivity metadata.
+type SemanticGovernanceAspectDto struct {
+	HighestRisk  string   `json:"highestRisk"`
+	FindingKinds []string `json:"findingKinds,omitempty"`
+	MatchedRows  int64    `json:"matchedRows"`
+	ScannedAtIso string   `json:"scannedAtIso,omitempty"`
+}
+
+// SemanticNodeSummaryDto — Compact node descriptor returned by engine.summarize_entity.
+type SemanticNodeSummaryDto struct {
+	Key        string `json:"key"`
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+	Column     string `json:"column,omitempty"`
+	Type       string `json:"type,omitempty"`
+	Comment    string `json:"comment,omitempty"`
+	Nullable   bool   `json:"nullable"`
+	PrimaryKey bool   `json:"primaryKey"`
+}
+
+// SemanticOriginRefDto — Base table column origin traced through one or more views.
+type SemanticOriginRefDto struct {
+	Database string `json:"database,omitempty"`
+	Schema   string `json:"schema,omitempty"`
+	Name     string `json:"name"`
+	Column   string `json:"column,omitempty"`
+	Key      string `json:"key"`
+}
+
+// GraphStatsRequest — Request payload for engine.graph_stats.
+type GraphStatsRequest struct {
+	ProfileID string `json:"profileId,omitempty"`
+}
+
+// GraphStatsResponse — Unified Semantic Graph node, edge, coverage, and cache-reuse telemetry.
+type GraphStatsResponse struct {
+	Revision               int64 `json:"revision"`
+	TotalNodes             int32 `json:"totalNodes"`
+	TotalEdges             int32 `json:"totalEdges"`
+	TableCount             int32 `json:"tableCount"`
+	ViewCount              int32 `json:"viewCount"`
+	ColumnCount            int32 `json:"columnCount"`
+	RoutineCount           int32 `json:"routineCount"`
+	ScriptCount            int32 `json:"scriptCount"`
+	ForeignKeyEdgeCount    int32 `json:"foreignKeyEdgeCount"`
+	ViewSourceEdgeCount    int32 `json:"viewSourceEdgeCount"`
+	RoutineEdgeCount       int32 `json:"routineEdgeCount"`
+	ScriptEdgeCount        int32 `json:"scriptEdgeCount"`
+	ObjectEdgeCount        int32 `json:"objectEdgeCount"`
+	StorageCoveredNodes    int32 `json:"storageCoveredNodes"`
+	GovernanceCoveredNodes int32 `json:"governanceCoveredNodes"`
+	LookupCount            int64 `json:"lookupCount"`
+	LookupHits             int64 `json:"lookupHits"`
+	ImpactQueryCount       int64 `json:"impactQueryCount"`
+	RagQueryCount          int64 `json:"ragQueryCount"`
+}
+
+// SemanticImpactRequest — Request payload for engine.impact.
+type SemanticImpactRequest struct {
+	ProfileID string `json:"profileId"`
+	Database  string `json:"database,omitempty"`
+	Schema    string `json:"schema,omitempty"`
+	Kind      string `json:"kind"`
+	Name      string `json:"name"`
+	Column    string `json:"column,omitempty"`
+	MaxDepth  int32  `json:"maxDepth,omitempty"`
+	MaxNodes  int32  `json:"maxNodes,omitempty"`
+}
+
+// SemanticImpactResponse — Aggregated downstream impact report returned by engine.impact.
+type SemanticImpactResponse struct {
+	GraphRevision    int64                       `json:"graphRevision"`
+	TotalAffected    int32                       `json:"totalAffected"`
+	ForeignKeyCount  int32                       `json:"foreignKeyCount"`
+	ViewCount        int32                       `json:"viewCount"`
+	RoutineCount     int32                       `json:"routineCount"`
+	ScriptCount      int32                       `json:"scriptCount"`
+	Truncated        bool                        `json:"truncated"`
+	AffectedNames    []string                    `json:"affectedNames,omitempty"`
+	TargetStorage    SemanticStorageAspectDto    `json:"targetStorage,omitempty"`
+	TargetGovernance SemanticGovernanceAspectDto `json:"targetGovernance,omitempty"`
+}
+
+// SummarizeEntityRequest — Request payload for engine.summarize_entity.
+type SummarizeEntityRequest struct {
+	ProfileID string `json:"profileId"`
+	Database  string `json:"database,omitempty"`
+	Schema    string `json:"schema,omitempty"`
+	Kind      string `json:"kind"`
+	Name      string `json:"name"`
+	Column    string `json:"column,omitempty"`
+}
+
+// SummarizeEntityResponse — Unified node summary returned by engine.summarize_entity.
+type SummarizeEntityResponse struct {
+	Found             bool                        `json:"found"`
+	GraphRevision     int64                       `json:"graphRevision"`
+	Node              SemanticNodeSummaryDto      `json:"node,omitempty"`
+	Storage           SemanticStorageAspectDto    `json:"storage,omitempty"`
+	Governance        SemanticGovernanceAspectDto `json:"governance,omitempty"`
+	UpstreamSources   []SemanticEdgeDto           `json:"upstreamSources,omitempty"`
+	DirectDependents  []SemanticEdgeDto           `json:"directDependents,omitempty"`
+	ViewColumnOrigins []SemanticOriginRefDto      `json:"viewColumnOrigins,omitempty"`
+}
+
 // RollbackPlanRequest — Request payload for worker.rollback_plan.
 type RollbackPlanRequest struct {
 	Driver string `json:"driver"`
@@ -188,6 +314,27 @@ func (c *UDSClient) VerifyChangePlan(ctx context.Context, p VerifyChangePlanRequ
 func (c *UDSClient) DatabaseStorageSnapshot(ctx context.Context, p DatabaseStorageSnapshotRequest) (DatabaseStorageSnapshotResponse, error) {
 	var res DatabaseStorageSnapshotResponse
 	err := c.call(ctx, MethodDatabaseStorageSnapshot, p, &res, "")
+	return res, err
+}
+
+// GraphStats — Returns Unified Semantic Graph statistics and cache-reuse telemetry.
+func (c *UDSClient) GraphStats(ctx context.Context, p GraphStatsRequest) (GraphStatsResponse, error) {
+	var res GraphStatsResponse
+	err := c.call(ctx, MethodGraphStats, p, &res, "")
+	return res, err
+}
+
+// SemanticImpact — Computes transitive FK, view, routine, and script impact for a target entity.
+func (c *UDSClient) SemanticImpact(ctx context.Context, p SemanticImpactRequest) (SemanticImpactResponse, error) {
+	var res SemanticImpactResponse
+	err := c.call(ctx, MethodSemanticImpact, p, &res, "")
+	return res, err
+}
+
+// SummarizeEntity — Returns node metadata, storage/PII aspects, upstream/dependent edges, and view column origins.
+func (c *UDSClient) SummarizeEntity(ctx context.Context, p SummarizeEntityRequest) (SummarizeEntityResponse, error) {
+	var res SummarizeEntityResponse
+	err := c.call(ctx, MethodSummarizeEntity, p, &res, "")
 	return res, err
 }
 

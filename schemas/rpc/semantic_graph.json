@@ -1,0 +1,184 @@
+{
+  "schemaVersion": 1,
+  "module": "semantic_graph",
+  "doc": "Schema-first RPC contract for Unified Semantic Graph queries exposed by QuesailEngine and WorkerRpcServer.",
+  "types": [
+    {
+      "name": "SemanticEdgeDto",
+      "doc": "Directed edge between two canonical EntityId keys in SemanticGraph.",
+      "fields": [
+        { "name": "from", "type": "string" },
+        { "name": "to", "type": "string" },
+        { "name": "kind", "type": "string" },
+        { "name": "label", "type": "string", "optional": true }
+      ]
+    },
+    {
+      "name": "SemanticStorageAspectDto",
+      "doc": "Attached Layer 3 storage utilization metrics for a table or database node.",
+      "fields": [
+        { "name": "totalBytes", "type": "int64", "default": 0 },
+        { "name": "dataBytes", "type": "int64", "default": 0 },
+        { "name": "indexBytes", "type": "int64", "default": 0 },
+        { "name": "freeBytes", "type": "int64", "default": 0 },
+        { "name": "estimatedRows", "type": "int64", "default": -1 },
+        { "name": "capturedAtMs", "type": "int64", "default": 0 }
+      ]
+    },
+    {
+      "name": "SemanticGovernanceAspectDto",
+      "doc": "Attached Layer 3 PII compliance sensitivity metadata.",
+      "fields": [
+        { "name": "highestRisk", "type": "string" },
+        { "name": "findingKinds", "type": "string[]", "optional": true },
+        { "name": "matchedRows", "type": "int64", "default": 0 },
+        { "name": "scannedAtIso", "type": "string", "optional": true }
+      ]
+    },
+    {
+      "name": "SemanticNodeSummaryDto",
+      "doc": "Compact node descriptor returned by engine.summarize_entity.",
+      "fields": [
+        { "name": "key", "type": "string" },
+        { "name": "kind", "type": "string" },
+        { "name": "name", "type": "string" },
+        { "name": "column", "type": "string", "optional": true },
+        { "name": "type", "type": "string", "optional": true },
+        { "name": "comment", "type": "string", "optional": true },
+        { "name": "nullable", "type": "bool", "default": true },
+        { "name": "primaryKey", "type": "bool", "default": false }
+      ]
+    },
+    {
+      "name": "SemanticOriginRefDto",
+      "doc": "Base table column origin traced through one or more views.",
+      "fields": [
+        { "name": "database", "type": "string", "optional": true },
+        { "name": "schema", "type": "string", "optional": true },
+        { "name": "name", "type": "string" },
+        { "name": "column", "type": "string", "optional": true },
+        { "name": "key", "type": "string" }
+      ]
+    },
+    {
+      "name": "GraphStatsRequest",
+      "doc": "Request payload for engine.graph_stats.",
+      "fields": [
+        { "name": "profileId", "type": "string", "optional": true, "goName": "ProfileID" }
+      ]
+    },
+    {
+      "name": "GraphStatsResponse",
+      "doc": "Unified Semantic Graph node, edge, coverage, and cache-reuse telemetry.",
+      "fields": [
+        { "name": "revision", "type": "int64", "default": 0 },
+        { "name": "totalNodes", "type": "int32", "default": 0 },
+        { "name": "totalEdges", "type": "int32", "default": 0 },
+        { "name": "tableCount", "type": "int32", "default": 0 },
+        { "name": "viewCount", "type": "int32", "default": 0 },
+        { "name": "columnCount", "type": "int32", "default": 0 },
+        { "name": "routineCount", "type": "int32", "default": 0 },
+        { "name": "scriptCount", "type": "int32", "default": 0 },
+        { "name": "foreignKeyEdgeCount", "type": "int32", "default": 0 },
+        { "name": "viewSourceEdgeCount", "type": "int32", "default": 0 },
+        { "name": "routineEdgeCount", "type": "int32", "default": 0 },
+        { "name": "scriptEdgeCount", "type": "int32", "default": 0 },
+        { "name": "objectEdgeCount", "type": "int32", "default": 0 },
+        { "name": "storageCoveredNodes", "type": "int32", "default": 0 },
+        { "name": "governanceCoveredNodes", "type": "int32", "default": 0 },
+        { "name": "lookupCount", "type": "int64", "default": 0 },
+        { "name": "lookupHits", "type": "int64", "default": 0 },
+        { "name": "impactQueryCount", "type": "int64", "default": 0 },
+        { "name": "ragQueryCount", "type": "int64", "default": 0 }
+      ]
+    },
+    {
+      "name": "SemanticImpactRequest",
+      "doc": "Request payload for engine.impact.",
+      "fields": [
+        { "name": "profileId", "type": "string", "goName": "ProfileID" },
+        { "name": "database", "type": "string", "optional": true },
+        { "name": "schema", "type": "string", "optional": true },
+        { "name": "kind", "type": "string" },
+        { "name": "name", "type": "string" },
+        { "name": "column", "type": "string", "optional": true },
+        { "name": "maxDepth", "type": "int32", "optional": true, "default": 3 },
+        { "name": "maxNodes", "type": "int32", "optional": true, "default": 128 }
+      ]
+    },
+    {
+      "name": "SemanticImpactResponse",
+      "doc": "Aggregated downstream impact report returned by engine.impact.",
+      "fields": [
+        { "name": "graphRevision", "type": "int64", "default": 0 },
+        { "name": "totalAffected", "type": "int32", "default": 0 },
+        { "name": "foreignKeyCount", "type": "int32", "default": 0 },
+        { "name": "viewCount", "type": "int32", "default": 0 },
+        { "name": "routineCount", "type": "int32", "default": 0 },
+        { "name": "scriptCount", "type": "int32", "default": 0 },
+        { "name": "truncated", "type": "bool", "default": false },
+        { "name": "affectedNames", "type": "string[]", "optional": true },
+        { "name": "targetStorage", "type": "SemanticStorageAspectDto", "optional": true },
+        { "name": "targetGovernance", "type": "SemanticGovernanceAspectDto", "optional": true }
+      ]
+    },
+    {
+      "name": "SummarizeEntityRequest",
+      "doc": "Request payload for engine.summarize_entity.",
+      "fields": [
+        { "name": "profileId", "type": "string", "goName": "ProfileID" },
+        { "name": "database", "type": "string", "optional": true },
+        { "name": "schema", "type": "string", "optional": true },
+        { "name": "kind", "type": "string" },
+        { "name": "name", "type": "string" },
+        { "name": "column", "type": "string", "optional": true }
+      ]
+    },
+    {
+      "name": "SummarizeEntityResponse",
+      "doc": "Unified node summary returned by engine.summarize_entity.",
+      "fields": [
+        { "name": "found", "type": "bool", "default": false },
+        { "name": "graphRevision", "type": "int64", "default": 0 },
+        { "name": "node", "type": "SemanticNodeSummaryDto", "optional": true },
+        { "name": "storage", "type": "SemanticStorageAspectDto", "optional": true },
+        { "name": "governance", "type": "SemanticGovernanceAspectDto", "optional": true },
+        { "name": "upstreamSources", "type": "SemanticEdgeDto[]", "optional": true },
+        { "name": "directDependents", "type": "SemanticEdgeDto[]", "optional": true },
+        { "name": "viewColumnOrigins", "type": "SemanticOriginRefDto[]", "optional": true }
+      ]
+    }
+  ],
+  "methods": [
+    {
+      "rpcMethod": "engine.graph_stats",
+      "name": "GraphStats",
+      "tsName": "semanticGraphStats",
+      "lane": "fast",
+      "httpPath": "/api/v1/workbench/{assetId}/semantic-graph/stats",
+      "requestType": "GraphStatsRequest",
+      "responseType": "GraphStatsResponse",
+      "doc": "Returns Unified Semantic Graph statistics and cache-reuse telemetry."
+    },
+    {
+      "rpcMethod": "engine.impact",
+      "name": "SemanticImpact",
+      "tsName": "semanticGraphImpact",
+      "lane": "fast",
+      "httpPath": "/api/v1/workbench/{assetId}/semantic-graph/impact",
+      "requestType": "SemanticImpactRequest",
+      "responseType": "SemanticImpactResponse",
+      "doc": "Computes transitive FK, view, routine, and script impact for a target entity."
+    },
+    {
+      "rpcMethod": "engine.summarize_entity",
+      "name": "SummarizeEntity",
+      "tsName": "semanticGraphSummarize",
+      "lane": "fast",
+      "httpPath": "/api/v1/workbench/{assetId}/semantic-graph/summarize",
+      "requestType": "SummarizeEntityRequest",
+      "responseType": "SummarizeEntityResponse",
+      "doc": "Returns node metadata, storage/PII aspects, upstream/dependent edges, and view column origins."
+    }
+  ]
+}

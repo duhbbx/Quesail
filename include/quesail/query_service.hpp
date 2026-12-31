@@ -170,6 +170,7 @@ signals:
     void objectDetailsCompleted(QString requestId, quesail::CatalogObjectDetails);
     void objectDependenciesCompleted(QString requestId, quesail::CatalogDependencyResult);
     void objectDependenciesCaptured(QString profileId, quesail::DatabaseKind driver, quesail::CatalogDependencyResult);
+    void objectDefinitionCaptured(QString profileId, quesail::DatabaseKind driver, QString database, QString schema, QString kind, QString name, QString sql);
     void objectChangeCompleted(QString requestId, quesail::CatalogObjectChangeResult);
     void innoDbTransportInspected(QString requestId, quesail::InnoDbTransportState);
     void innoDbTransportCompleted(QString requestId, quesail::InnoDbTransportResult);
