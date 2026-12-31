@@ -10,12 +10,18 @@ class QThread;
 
 namespace quesail {
 
+class SemanticGraph;
+
 class AiAgent final : public QObject {
     Q_OBJECT
 public:
     using SqlCompletion = std::function<void(const AgentToolResult &, bool dispatched)>;
     using SqlExecution = std::function<void(const QString &, SqlCompletion)>;
     static constexpr auto executeSqlTool = "quesail_execute_sql";
+    static constexpr auto verifyChangePlanTool = "quesail_verify_change_plan";
+
+    void setSemanticGraph(const SemanticGraph *graph) { semanticGraph_ = graph; }
+    void setProductionConnection(bool isProduction) { isProduction_ = isProduction; }
 
     explicit AiAgent(QObject *parent = nullptr);
     ~AiAgent() override;
@@ -75,6 +81,14 @@ private:
     bool active_ = false;
     bool requestWriteReview_ = false;
     bool reviewSubmitted_ = false;
+    const SemanticGraph *semanticGraph_ = nullptr;
+    bool isProduction_ = false;
 };
+
+AgentToolResult runAgentChangePlanTool(const AgentScope &scope,
+                                       const QJsonObject &arguments,
+                                       const ConnectionProfile *runtime = nullptr,
+                                       const SemanticGraph *semanticGraph = nullptr,
+                                       bool isProduction = false);
 
 }

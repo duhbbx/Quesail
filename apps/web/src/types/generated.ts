@@ -120,3 +120,48 @@ export interface DatabaseStorageSnapshotResponse {
   cancelled: boolean;
   partial: boolean;
 }
+
+/** Request payload for worker.rollback_plan. */
+export interface RollbackPlanRequest {
+  driver: string;
+  sql: string;
+  schema?: string;
+}
+
+/** Generated pre-change rollback plan returned by worker.rollback_plan. */
+export interface RollbackPlanResponse {
+  supported: boolean;
+  reversible: boolean;
+  operation: string;
+  targetTable?: string;
+  snapshotBackupSql?: string;
+  affectedPreviewSql?: string;
+  rollbackSql?: string;
+  warnings?: string[];
+}
+
+/** Single policy rule violation emitted by worker.policy_check. */
+export interface SqlPolicyViolationDto {
+  statementIndex: number;
+  line: number;
+  ruleId: string;
+  statementPreview: string;
+  reason: string;
+  action: string;
+}
+
+/** Request payload for worker.policy_check. */
+export interface PolicyCheckRequest {
+  driver: string;
+  sql: string;
+  environment?: string;
+}
+
+/** Policy check evaluation result returned by worker.policy_check. */
+export interface PolicyCheckResponse {
+  allowed: boolean;
+  requiresRollbackPlan: boolean;
+  effectiveAction: string;
+  summary?: string;
+  violations?: SqlPolicyViolationDto[];
+}

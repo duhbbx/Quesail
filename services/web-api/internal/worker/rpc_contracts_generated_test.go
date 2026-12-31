@@ -92,6 +92,38 @@ func TestGeneratedRpcContractsRoundTrip(t *testing.T) {
 							b, _ := json.Marshal(res)
 							resp.Result = b
 						}
+					case MethodRollbackPlanContract:
+						var p RollbackPlanRequest
+						if err := json.Unmarshal(req.Params, &p); err != nil || p.SQL == "" {
+							resp.Error = &RPCError{Code: ErrCodeInvalidParams, Message: "bad rollback plan params"}
+						} else {
+							res := RollbackPlanResponse{
+								Supported:   true,
+								Reversible:  true,
+								Operation:   "DELETE",
+								TargetTable: "orders",
+								RollbackSQL: "INSERT INTO orders VALUES (42);",
+							}
+							b, _ := json.Marshal(res)
+							resp.Result = b
+						}
+					case MethodPolicyCheckContract:
+						var p PolicyCheckRequest
+						if err := json.Unmarshal(req.Params, &p); err != nil || p.SQL == "" {
+							resp.Error = &RPCError{Code: ErrCodeInvalidParams, Message: "bad policy check params"}
+						} else {
+							res := PolicyCheckResponse{
+								Allowed:              false,
+								RequiresRollbackPlan: true,
+								EffectiveAction:      "block",
+								Summary:              "blocked in production",
+								Violations: []SqlPolicyViolationDto{
+									{StatementIndex: 0, Line: 1, RuleID: "no_drop_prod", Reason: "DROP disallowed", Action: "block"},
+								},
+							}
+							b, _ := json.Marshal(res)
+							resp.Result = b
+						}
 					default:
 						resp.Error = &RPCError{Code: ErrCodeMethodNotFound, Message: "unknown method"}
 					}
@@ -136,5 +168,29 @@ func TestGeneratedRpcContractsRoundTrip(t *testing.T) {
 	}
 	if plan.Verdict != "needs_approval" || !plan.RollbackReversible || plan.Impact.ViewCount != 1 {
 		t.Fatalf("unexpected change plan response: %+v", plan)
+	}
+
+	rb, err := client.RollbackPlanContract(ctx, RollbackPlanRequest{
+		Driver: "postgresql",
+		Schema: "public",
+		SQL:    "DELETE FROM orders WHERE id = 42;",
+	})
+	if err != nil {
+		t.Fatalf("RollbackPlan failed: %v", err)
+	}
+	if !rb.Supported || !rb.Reversible || rb.TargetTable != "orders" {
+		t.Fatalf("unexpected rollback plan response: %+v", rb)
+	}
+
+	pol, err := client.PolicyCheckContract(ctx, PolicyCheckRequest{
+		Driver:      "postgresql",
+		Environment: "production",
+		SQL:         "DROP TABLE orders;",
+	})
+	if err != nil {
+		t.Fatalf("PolicyCheck failed: %v", err)
+	}
+	if pol.Allowed || !pol.RequiresRollbackPlan || len(pol.Violations) != 1 || pol.Violations[0].RuleID != "no_drop_prod" {
+		t.Fatalf("unexpected policy check response: %+v", pol)
 	}
 }

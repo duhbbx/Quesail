@@ -1,0 +1,84 @@
+{
+  "schemaVersion": 1,
+  "module": "sql_safety",
+  "doc": "Schema-first RPC contracts for SQL policy checks and pre-change rollback plans (migrated from hand-written worker_protocol.cpp handlers).",
+  "types": [
+    {
+      "name": "RollbackPlanRequest",
+      "doc": "Request payload for worker.rollback_plan.",
+      "fields": [
+        { "name": "driver", "type": "string" },
+        { "name": "sql", "type": "string", "goName": "SQL" },
+        { "name": "schema", "type": "string", "optional": true }
+      ]
+    },
+    {
+      "name": "RollbackPlanResponse",
+      "doc": "Generated pre-change rollback plan returned by worker.rollback_plan.",
+      "fields": [
+        { "name": "supported", "type": "bool", "default": false },
+        { "name": "reversible", "type": "bool", "default": false },
+        { "name": "operation", "type": "string" },
+        { "name": "targetTable", "type": "string", "optional": true },
+        { "name": "snapshotBackupSql", "type": "string", "optional": true, "goName": "SnapshotBackupSQL" },
+        { "name": "affectedPreviewSql", "type": "string", "optional": true, "goName": "AffectedPreviewSQL" },
+        { "name": "rollbackSql", "type": "string", "optional": true, "goName": "RollbackSQL" },
+        { "name": "warnings", "type": "string[]", "optional": true }
+      ]
+    },
+    {
+      "name": "SqlPolicyViolationDto",
+      "doc": "Single policy rule violation emitted by worker.policy_check.",
+      "fields": [
+        { "name": "statementIndex", "type": "int32", "default": 0 },
+        { "name": "line", "type": "int32", "default": 0 },
+        { "name": "ruleId", "type": "string", "goName": "RuleID" },
+        { "name": "statementPreview", "type": "string" },
+        { "name": "reason", "type": "string" },
+        { "name": "action", "type": "string" }
+      ]
+    },
+    {
+      "name": "PolicyCheckRequest",
+      "doc": "Request payload for worker.policy_check.",
+      "fields": [
+        { "name": "driver", "type": "string" },
+        { "name": "sql", "type": "string", "goName": "SQL" },
+        { "name": "environment", "type": "string", "optional": true }
+      ]
+    },
+    {
+      "name": "PolicyCheckResponse",
+      "doc": "Policy check evaluation result returned by worker.policy_check.",
+      "fields": [
+        { "name": "allowed", "type": "bool", "default": false },
+        { "name": "requiresRollbackPlan", "type": "bool", "default": false },
+        { "name": "effectiveAction", "type": "string" },
+        { "name": "summary", "type": "string", "optional": true },
+        { "name": "violations", "type": "SqlPolicyViolationDto[]", "optional": true }
+      ]
+    }
+  ],
+  "methods": [
+    {
+      "rpcMethod": "worker.rollback_plan",
+      "name": "RollbackPlanContract",
+      "tsName": "rollbackPlanContract",
+      "lane": "fast",
+      "httpPath": "/api/v1/workbench/{assetId}/rollback-plan",
+      "requestType": "RollbackPlanRequest",
+      "responseType": "RollbackPlanResponse",
+      "doc": "Generates a pre-change backup and rollback SQL plan for a DML/DDL statement."
+    },
+    {
+      "rpcMethod": "worker.policy_check",
+      "name": "PolicyCheckContract",
+      "tsName": "policyCheckContract",
+      "lane": "fast",
+      "httpPath": "/api/v1/workbench/{assetId}/policy-check",
+      "requestType": "PolicyCheckRequest",
+      "responseType": "PolicyCheckResponse",
+      "doc": "Evaluates a SQL batch against enterprise safety policy rules."
+    }
+  ]
+}

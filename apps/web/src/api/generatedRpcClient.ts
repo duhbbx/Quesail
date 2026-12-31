@@ -4,13 +4,19 @@ import { getAccessToken } from './client';
 import type {
   DatabaseStorageSnapshotRequest,
   DatabaseStorageSnapshotResponse,
+  PolicyCheckRequest,
+  PolicyCheckResponse,
+  RollbackPlanRequest,
+  RollbackPlanResponse,
   VerifyChangePlanRequest,
   VerifyChangePlanResponse
 } from '../types/generated';
 
 export const GENERATED_RPC_METHODS = {
   verifyChangePlan: 'worker.verify_change_plan',
-  databaseStorageSnapshot: 'worker.database_storage_snapshot'
+  databaseStorageSnapshot: 'worker.database_storage_snapshot',
+  rollbackPlanContract: 'worker.rollback_plan',
+  policyCheckContract: 'worker.policy_check'
 } as const;
 
 async function generatedRpcPost<T>(url: string, body: unknown): Promise<T> {
@@ -44,5 +50,9 @@ export const generatedRpcApi = {
   verifyChangePlan: (assetId: string, payload: VerifyChangePlanRequest) =>
     generatedRpcPost<VerifyChangePlanResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/change-plan/verify`, payload),
   databaseStorageSnapshot: (assetId: string, payload: DatabaseStorageSnapshotRequest) =>
-    generatedRpcPost<DatabaseStorageSnapshotResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/storage-usage`, payload)
+    generatedRpcPost<DatabaseStorageSnapshotResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/storage-usage`, payload),
+  rollbackPlanContract: (assetId: string, payload: RollbackPlanRequest) =>
+    generatedRpcPost<RollbackPlanResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/rollback-plan`, payload),
+  policyCheckContract: (assetId: string, payload: PolicyCheckRequest) =>
+    generatedRpcPost<PolicyCheckResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/policy-check`, payload)
 };

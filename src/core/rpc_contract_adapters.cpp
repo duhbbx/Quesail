@@ -6,6 +6,7 @@
 #include "quesail/capability_catalog.hpp"
 #include "quesail/database_types.hpp"
 
+#include <QJsonArray>
 #include <QStringList>
 
 namespace quesail::rpc {
@@ -305,6 +306,103 @@ QJsonObject dispatchVerifyChangePlanJsonRpc(const QJsonObject &params,
                                             const SemanticGraph *graph) {
     const VerifyChangePlanRequest req = VerifyChangePlanRequest::fromJson(params);
     return executeVerifyChangePlanRpc(req, graph).toJson();
+}
+
+RollbackPlanResponse toRpcDto(const PreChangeRollbackPlan &plan) {
+    RollbackPlanResponse out;
+    out.supported = plan.supported;
+    out.reversible = plan.reversible;
+    out.operation = plan.operation;
+    out.targetTable = plan.targetTable;
+    out.snapshotBackupSql = plan.snapshotBackupSql;
+    out.affectedPreviewSql = plan.affectedPreviewSql;
+    out.rollbackSql = plan.rollbackSql;
+    out.warnings = plan.warnings;
+    return out;
+}
+
+PolicyCheckResponse toRpcDto(const SqlPolicyEvaluation &eval) {
+    PolicyCheckResponse out;
+    out.allowed = eval.allowed;
+    out.requiresRollbackPlan = eval.requiresRollbackPlan;
+    out.effectiveAction = sqlPolicyActionKey(eval.effectiveAction);
+    out.summary = eval.summary;
+    out.violations.reserve(int(eval.violations.size()));
+    for (int i = 0; i < int(eval.violations.size()); ++i) {
+        const auto &v = eval.violations.at(i);
+        SqlPolicyViolationDto dto;
+        dto.statementIndex = static_cast<qint32>(v.statementIndex);
+        dto.line = static_cast<qint32>(v.line);
+        dto.ruleId = v.ruleId;
+        dto.statementPreview = v.statementPreview;
+        dto.reason = v.reason;
+        dto.action = sqlPolicyActionKey(v.action);
+        out.violations.append(dto);
+    }
+    return out;
+}
+
+QJsonObject dispatchRollbackPlanJsonRpc(const QJsonObject &params,
+                                        DatabaseKind (*parseDriver)(const QString &),
+                                        QString *errorOut) {
+    const RollbackPlanRequest req = RollbackPlanRequest::fromJson(params);
+    const DatabaseKind kind = parseDriver ? parseDriver(req.driver) : parseDriverKeyNormalized(req.driver);
+    if (kind == DatabaseKind::Unknown) {
+        if (errorOut) *errorOut = QStringLiteral("unsupported or missing driver");
+        return {};
+    }
+    if (req.sql.trimmed().isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("empty sql statement");
+        return {};
+    }
+    const PreChangeRollbackPlan plan = buildPreChangeRollbackPlan(kind, req.schema.trimmed(), req.sql);
+    return toRpcDto(plan).toJson();
+}
+
+QJsonObject dispatchPolicyCheckJsonRpc(const QJsonObject &params,
+                                       DatabaseKind (*parseDriver)(const QString &),
+                                       QString *errorOut) {
+    const PolicyCheckRequest req = PolicyCheckRequest::fromJson(params);
+    const DatabaseKind kind = parseDriver ? parseDriver(req.driver) : parseDriverKeyNormalized(req.driver);
+    if (kind == DatabaseKind::Unknown) {
+        if (errorOut) *errorOut = QStringLiteral("unsupported or missing driver");
+        return {};
+    }
+    if (req.sql.trimmed().isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("empty sql statement");
+        return {};
+    }
+    const ConnectionEnvironment env = connectionEnvironmentFromKey(req.environment);
+    SqlPolicyRuleSet ruleSet = defaultEnterpriseSqlPolicyRuleSet();
+    if (params.contains(QStringLiteral("ruleSet")) && !params.value(QStringLiteral("ruleSet")).isNull()) {
+        if (!params.value(QStringLiteral("ruleSet")).isObject()) {
+            if (errorOut) *errorOut = QStringLiteral("ruleSet must be an object");
+            return {};
+        }
+        const QJsonObject rsObj = params.value(QStringLiteral("ruleSet")).toObject();
+        const QJsonArray rulesArr = rsObj.value(QStringLiteral("rules")).toArray();
+        if (rsObj.contains(QStringLiteral("rules")) && !rsObj.value(QStringLiteral("rules")).isArray()) {
+            if (errorOut) *errorOut = QStringLiteral("ruleSet.rules must be an array");
+            return {};
+        }
+        if (!rulesArr.isEmpty()) {
+            QString parseErr;
+            ruleSet = parseSqlPolicyRuleSet(rsObj, &parseErr);
+            if (!parseErr.isEmpty()) {
+                if (errorOut) *errorOut = parseErr;
+                return {};
+            }
+        } else if (rsObj.contains(QStringLiteral("maxWriteStatementsPerRun"))) {
+            const int maxWrites = rsObj.value(QStringLiteral("maxWriteStatementsPerRun")).toInt(-1);
+            if (maxWrites <= 0 || maxWrites > 10000) {
+                if (errorOut) *errorOut = QStringLiteral("invalid maxWriteStatementsPerRun");
+                return {};
+            }
+            ruleSet.maxWriteStatementsPerRun = maxWrites;
+        }
+    }
+    const SqlPolicyEvaluation eval = evaluateSqlPolicy(kind, env, req.sql, ruleSet);
+    return toRpcDto(eval).toJson();
 }
 
 } // namespace quesail::rpc

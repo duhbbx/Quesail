@@ -5,6 +5,7 @@
 #include "quesail/change_plan.hpp"
 #include "quesail/database_storage_usage.hpp"
 #include "quesail/rpc_contracts_generated.hpp"
+#include "quesail/sql_policy_guard.hpp"
 
 #include <QJsonObject>
 
@@ -24,5 +25,15 @@ VerifyChangePlanResponse executeVerifyChangePlanRpc(const VerifyChangePlanReques
                                                     const SemanticGraph *graph = nullptr);
 QJsonObject dispatchVerifyChangePlanJsonRpc(const QJsonObject &params,
                                             const SemanticGraph *graph = nullptr);
+
+RollbackPlanResponse toRpcDto(const PreChangeRollbackPlan &plan);
+PolicyCheckResponse toRpcDto(const SqlPolicyEvaluation &eval);
+
+QJsonObject dispatchRollbackPlanJsonRpc(const QJsonObject &params,
+                                        DatabaseKind (*parseDriver)(const QString &) = nullptr,
+                                        QString *errorOut = nullptr);
+QJsonObject dispatchPolicyCheckJsonRpc(const QJsonObject &params,
+                                       DatabaseKind (*parseDriver)(const QString &) = nullptr,
+                                       QString *errorOut = nullptr);
 
 } // namespace quesail::rpc

@@ -7,6 +7,8 @@ import "context"
 const (
 	MethodVerifyChangePlan        = "worker.verify_change_plan"
 	MethodDatabaseStorageSnapshot = "worker.database_storage_snapshot"
+	MethodRollbackPlanContract    = "worker.rollback_plan"
+	MethodPolicyCheckContract     = "worker.policy_check"
 )
 
 // ChangePlanDiagnosticDto — Structured diagnostic emitted by a ChangePlan verification stage.
@@ -130,6 +132,51 @@ type DatabaseStorageSnapshotResponse struct {
 	Partial              bool                  `json:"partial"`
 }
 
+// RollbackPlanRequest — Request payload for worker.rollback_plan.
+type RollbackPlanRequest struct {
+	Driver string `json:"driver"`
+	SQL    string `json:"sql"`
+	Schema string `json:"schema,omitempty"`
+}
+
+// RollbackPlanResponse — Generated pre-change rollback plan returned by worker.rollback_plan.
+type RollbackPlanResponse struct {
+	Supported          bool     `json:"supported"`
+	Reversible         bool     `json:"reversible"`
+	Operation          string   `json:"operation"`
+	TargetTable        string   `json:"targetTable,omitempty"`
+	SnapshotBackupSQL  string   `json:"snapshotBackupSql,omitempty"`
+	AffectedPreviewSQL string   `json:"affectedPreviewSql,omitempty"`
+	RollbackSQL        string   `json:"rollbackSql,omitempty"`
+	Warnings           []string `json:"warnings,omitempty"`
+}
+
+// SqlPolicyViolationDto — Single policy rule violation emitted by worker.policy_check.
+type SqlPolicyViolationDto struct {
+	StatementIndex   int32  `json:"statementIndex"`
+	Line             int32  `json:"line"`
+	RuleID           string `json:"ruleId"`
+	StatementPreview string `json:"statementPreview"`
+	Reason           string `json:"reason"`
+	Action           string `json:"action"`
+}
+
+// PolicyCheckRequest — Request payload for worker.policy_check.
+type PolicyCheckRequest struct {
+	Driver      string `json:"driver"`
+	SQL         string `json:"sql"`
+	Environment string `json:"environment,omitempty"`
+}
+
+// PolicyCheckResponse — Policy check evaluation result returned by worker.policy_check.
+type PolicyCheckResponse struct {
+	Allowed              bool                    `json:"allowed"`
+	RequiresRollbackPlan bool                    `json:"requiresRollbackPlan"`
+	EffectiveAction      string                  `json:"effectiveAction"`
+	Summary              string                  `json:"summary,omitempty"`
+	Violations           []SqlPolicyViolationDto `json:"violations,omitempty"`
+}
+
 // VerifyChangePlan — Runs the 4-stage verifiable ChangePlan pipeline against SQL/DDL proposals.
 func (c *UDSClient) VerifyChangePlan(ctx context.Context, p VerifyChangePlanRequest) (VerifyChangePlanResponse, error) {
 	var res VerifyChangePlanResponse
@@ -141,5 +188,19 @@ func (c *UDSClient) VerifyChangePlan(ctx context.Context, p VerifyChangePlanRequ
 func (c *UDSClient) DatabaseStorageSnapshot(ctx context.Context, p DatabaseStorageSnapshotRequest) (DatabaseStorageSnapshotResponse, error) {
 	var res DatabaseStorageSnapshotResponse
 	err := c.call(ctx, MethodDatabaseStorageSnapshot, p, &res, "")
+	return res, err
+}
+
+// RollbackPlanContract — Generates a pre-change backup and rollback SQL plan for a DML/DDL statement.
+func (c *UDSClient) RollbackPlanContract(ctx context.Context, p RollbackPlanRequest) (RollbackPlanResponse, error) {
+	var res RollbackPlanResponse
+	err := c.call(ctx, MethodRollbackPlanContract, p, &res, "")
+	return res, err
+}
+
+// PolicyCheckContract — Evaluates a SQL batch against enterprise safety policy rules.
+func (c *UDSClient) PolicyCheckContract(ctx context.Context, p PolicyCheckRequest) (PolicyCheckResponse, error) {
+	var res PolicyCheckResponse
+	err := c.call(ctx, MethodPolicyCheckContract, p, &res, "")
 	return res, err
 }

@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 #include "quesail/agent_management.hpp"
 #include "quesail/agent_review.hpp"
+#include "quesail/change_plan.hpp"
 #include "quesail/sql/compiler/worker_stack.hpp"
 #include <QElapsedTimer>
 
@@ -45,6 +46,18 @@ QJsonObject sqlExecutionTool(const QString &workspace) {
              "the execution receipt has canRetry=true. Use its error detail to fix the batch, then make one corrected attempt."},
             {"inputSchema", QJsonObject{{"type", "object"}, {"properties", QJsonObject{{"sql", sql}}},
                 {"required", QJsonArray{"sql"}}, {"additionalProperties", false}}}};
+}
+
+QJsonObject changePlanVerificationTool() {
+    return {{"name", AiAgent::verifyChangePlanTool},
+            {"description", "Run deterministic ChangePlan preflight verification (SQL syntax, semantics, "
+             "SemanticGraph impact, PII/large-table safety, policy, and rollback SQL) without touching the database. "
+             "Call before proposing or executing DDL/DML."},
+            {"inputSchema", QJsonObject{
+                {"type", "object"},
+                {"properties", QJsonObject{{"sql", QJsonObject{{"type", "string"}, {"minLength", 1}, {"maxLength", 65536}}}}},
+                {"required", QJsonArray{"sql"}},
+                {"additionalProperties", false}}}};
 }
 
 QJsonArray skillTools() {
@@ -109,7 +122,9 @@ QJsonObject summarizeToolResult(const QString &name, const QJsonObject &result) 
     }
     for (const QString key : {"attemptedStatements", "executedStatements", "failedStatement",
                               "affectedRows", "committed", "rolledBack", "executionUnknown",
-                              "truncated", "truncatedForModel", "canRetry"}) {
+                              "truncated", "truncatedForModel", "canRetry",
+                              "verdict", "riskTier", "compilerPassed", "errorCount", "warningCount",
+                              "rollbackReversible", "touchesSensitiveData", "largeTableLockRisk"}) {
         if (result.contains(key))
             summary.insert(key, result.value(key));
     }
@@ -136,6 +151,29 @@ QJsonObject summarizeToolResult(const QString &name, const QJsonObject &result) 
     }
     return summary;
 }
+}
+
+AgentToolResult runAgentChangePlanTool(const AgentScope &scope,
+                                       const QJsonObject &arguments,
+                                       const ConnectionProfile *runtime,
+                                       const SemanticGraph *semanticGraph,
+                                       bool isProduction) {
+    const QString sql = arguments.value(QStringLiteral("sql")).toString();
+    if (sql.trimmed().isEmpty() || sql.contains(QChar::Null))
+        return {{}, QStringLiteral("INVALID_ARGUMENTS"), QStringLiteral("Pass a non-empty sql string.")};
+    ChangePlanRequest req;
+    req.profileId = scope.connection;
+    req.driver = runtime ? runtime->driver : DatabaseKind::PostgreSQL;
+    req.database = scope.database;
+    req.schema = scope.schema;
+    req.sql = sql;
+    req.permission = AgentPermission::FullAccess;
+    req.isProduction = isProduction;
+    req.requireWriteConfirmation = true;
+    req.semanticGraph = semanticGraph;
+    req.verifyObjectsExistInGraph = (semanticGraph != nullptr);
+    const ChangePlan plan = verifyChangePlan(req);
+    return {plan.toJson(), {}, {}};
 }
 
 AiAgent::AiAgent(QObject *parent) : QObject(parent), client_(new AiCompletion(this)) {
@@ -181,6 +219,8 @@ void AiAgent::start(const QString &workspace, const AgentScope &scope, const AiM
         tools_.append(scopedAgentReviewTool(workspace));
     if (executeSql_)
         tools_.append(sqlExecutionTool(workspace));
+    if (requestWriteReview_ || executeSql_)
+        tools_.append(changePlanVerificationTool());
     skills_ = skills;
     runtime_ = std::move(runtime);
     loadedSkills_.clear();
@@ -468,7 +508,8 @@ void AiAgent::receive(const QJsonObject &message) {
     const auto loaded = std::make_shared<QSet<QString>>(loadedSkills_);
     const auto reviewSubmitted = std::make_shared<bool>(reviewSubmitted_);
     worker_ = QThread::create([work, output, workspace = workspace_, scope = scope_, token = cancellation_,
-                               skills = skills_, runtime = runtime_, loaded, requestWriteReview = requestWriteReview_, reviewSubmitted] {
+                               skills = skills_, runtime = runtime_, loaded, requestWriteReview = requestWriteReview_,
+                               reviewSubmitted, semanticGraph = semanticGraph_, isProduction = isProduction_] {
         const auto count = std::min<qsizetype>(work.size(), toolCallsPerRound);
         for (qsizetype index = 0; index < count; ++index) {
             if (token->load())
@@ -503,12 +544,21 @@ void AiAgent::receive(const QJsonObject &message) {
                 QElapsedTimer elapsed;
                 elapsed.start();
                 AgentToolResult result;
-                if (requestWriteReview && call.name == "quesail_propose_sql") {
+                if (call.name == AiAgent::verifyChangePlanTool) {
+                    result = runAgentChangePlanTool(scope, call.arguments, runtime ? &*runtime : nullptr,
+                                                    semanticGraph, isProduction);
+                } else if (requestWriteReview && call.name == "quesail_propose_sql") {
                     if (*reviewSubmitted) {
                         result = {{}, "REVIEW_ALREADY_SUBMITTED", "This request has already submitted a SQL review."};
                     } else {
                         result = submitScopedAgentReview(workspace, scope, call.arguments);
                         *reviewSubmitted = bool(result);
+                        if (*reviewSubmitted && call.arguments.value(QStringLiteral("sql")).isString()) {
+                            const auto planRes = runAgentChangePlanTool(
+                                scope, call.arguments, runtime ? &*runtime : nullptr, semanticGraph, isProduction);
+                            if (planRes)
+                                result.data.insert(QStringLiteral("changePlan"), planRes.data);
+                        }
                     }
                 } else {
                     result = runScopedAgentTool(workspace, scope, call.name, call.arguments, token, nullptr,

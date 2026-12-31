@@ -16,13 +16,17 @@ class RpcContractsTest final : public QObject {
 private slots:
     void methodCatalogAndLanes() {
         const auto methods = allGeneratedRpcMethods();
-        QCOMPARE(int(methods.size()), 2);
+        QCOMPARE(int(methods.size()), 4);
 
         QVERIFY(isGeneratedFastLaneMethod(QString::fromLatin1(kMethodVerifyChangePlan)));
+        QVERIFY(isGeneratedFastLaneMethod(QString::fromLatin1(kMethodRollbackPlanContract)));
+        QVERIFY(isGeneratedFastLaneMethod(QString::fromLatin1(kMethodPolicyCheckContract)));
         QVERIFY(!isGeneratedFastLaneMethod(QString::fromLatin1(kMethodDatabaseStorageSnapshot)));
 
         QVERIFY(isGeneratedQueryLaneMethod(QString::fromLatin1(kMethodDatabaseStorageSnapshot)));
         QVERIFY(!isGeneratedQueryLaneMethod(QString::fromLatin1(kMethodVerifyChangePlan)));
+        QVERIFY(!isGeneratedQueryLaneMethod(QString::fromLatin1(kMethodRollbackPlanContract)));
+        QVERIFY(!isGeneratedQueryLaneMethod(QString::fromLatin1(kMethodPolicyCheckContract)));
 
         QVERIFY(!isGeneratedFastLaneMethod(QStringLiteral("worker.unknown")));
         QVERIFY(!isGeneratedQueryLaneMethod(QStringLiteral("worker.unknown")));
@@ -153,6 +157,39 @@ private slots:
         QVERIFY(createResp.rollbackReversible);
         QVERIFY(createResp.rollbackSql.contains(QStringLiteral("DROP TABLE IF EXISTS audit_events"),
                                                 Qt::CaseInsensitive));
+    }
+
+    void sqlSafetyRpcDispatchAndRoundTrip() {
+        RollbackPlanRequest rbReq;
+        rbReq.driver = QStringLiteral("postgresql");
+        rbReq.schema = QStringLiteral("public");
+        rbReq.sql = QStringLiteral("DELETE FROM orders WHERE id = 42;");
+
+        QString err;
+        const QJsonObject rbJson = dispatchRollbackPlanJsonRpc(rbReq.toJson(), nullptr, &err);
+        QVERIFY(err.isEmpty());
+        const RollbackPlanResponse rbResp = RollbackPlanResponse::fromJson(rbJson);
+        QVERIFY(rbResp.supported);
+        QVERIFY(rbResp.targetTable.contains(QStringLiteral("orders"), Qt::CaseInsensitive));
+
+        // Invalid driver returns error
+        RollbackPlanRequest badRb = rbReq;
+        badRb.driver = QStringLiteral("unknown_driver_xyz");
+        err.clear();
+        dispatchRollbackPlanJsonRpc(badRb.toJson(), nullptr, &err);
+        QVERIFY(!err.isEmpty());
+
+        // Policy check
+        PolicyCheckRequest polReq;
+        polReq.driver = QStringLiteral("postgresql");
+        polReq.environment = QStringLiteral("production");
+        polReq.sql = QStringLiteral("DROP TABLE orders;");
+        err.clear();
+        const QJsonObject polJson = dispatchPolicyCheckJsonRpc(polReq.toJson(), nullptr, &err);
+        QVERIFY(err.isEmpty());
+        const PolicyCheckResponse polResp = PolicyCheckResponse::fromJson(polJson);
+        QVERIFY(!polResp.allowed);
+        QVERIFY(!polResp.violations.isEmpty());
     }
 };
 

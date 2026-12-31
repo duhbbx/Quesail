@@ -25,17 +25,21 @@ struct RpcMethodDescriptor {
 
 inline constexpr const char *kMethodVerifyChangePlan = "worker.verify_change_plan";
 inline constexpr const char *kMethodDatabaseStorageSnapshot = "worker.database_storage_snapshot";
+inline constexpr const char *kMethodRollbackPlanContract = "worker.rollback_plan";
+inline constexpr const char *kMethodPolicyCheckContract = "worker.policy_check";
 
 inline QVector<RpcMethodDescriptor> allGeneratedRpcMethods() {
     QVector<RpcMethodDescriptor> out;
-    out.reserve(2);
+    out.reserve(4);
     out.append(RpcMethodDescriptor{kMethodVerifyChangePlan, "fast", "/api/v1/workbench/{assetId}/change-plan/verify", "VerifyChangePlanRequest", "VerifyChangePlanResponse"});
     out.append(RpcMethodDescriptor{kMethodDatabaseStorageSnapshot, "query", "/api/v1/workbench/{assetId}/storage-usage", "DatabaseStorageSnapshotRequest", "DatabaseStorageSnapshotResponse"});
+    out.append(RpcMethodDescriptor{kMethodRollbackPlanContract, "fast", "/api/v1/workbench/{assetId}/rollback-plan", "RollbackPlanRequest", "RollbackPlanResponse"});
+    out.append(RpcMethodDescriptor{kMethodPolicyCheckContract, "fast", "/api/v1/workbench/{assetId}/policy-check", "PolicyCheckRequest", "PolicyCheckResponse"});
     return out;
 }
 
 inline bool isGeneratedFastLaneMethod(const QString &method) {
-    return method == QLatin1String(kMethodVerifyChangePlan);
+    return method == QLatin1String(kMethodVerifyChangePlan) || method == QLatin1String(kMethodRollbackPlanContract) || method == QLatin1String(kMethodPolicyCheckContract);
 }
 
 inline bool isGeneratedQueryLaneMethod(const QString &method) {
@@ -545,6 +549,185 @@ struct DatabaseStorageSnapshotResponse {
         out.error = obj.value(QStringLiteral("error")).toString(out.error);
         out.cancelled = obj.value(QStringLiteral("cancelled")).toBool(out.cancelled);
         out.partial = obj.value(QStringLiteral("partial")).toBool(out.partial);
+        return out;
+    }
+};
+
+/** Request payload for worker.rollback_plan. */
+struct RollbackPlanRequest {
+    QString driver;
+    QString sql;
+    QString schema;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("driver"), driver);
+        obj.insert(QStringLiteral("sql"), sql);
+        if (!schema.isEmpty()) {
+            obj.insert(QStringLiteral("schema"), schema);
+        }
+        return obj;
+    }
+
+    static RollbackPlanRequest fromJson(const QJsonObject &obj) {
+        RollbackPlanRequest out;
+        out.driver = obj.value(QStringLiteral("driver")).toString(out.driver);
+        out.sql = obj.value(QStringLiteral("sql")).toString(out.sql);
+        out.schema = obj.value(QStringLiteral("schema")).toString(out.schema);
+        return out;
+    }
+};
+
+/** Generated pre-change rollback plan returned by worker.rollback_plan. */
+struct RollbackPlanResponse {
+    bool supported = false;
+    bool reversible = false;
+    QString operation;
+    QString targetTable;
+    QString snapshotBackupSql;
+    QString affectedPreviewSql;
+    QString rollbackSql;
+    QStringList warnings;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("supported"), supported);
+        obj.insert(QStringLiteral("reversible"), reversible);
+        obj.insert(QStringLiteral("operation"), operation);
+        if (!targetTable.isEmpty()) {
+            obj.insert(QStringLiteral("targetTable"), targetTable);
+        }
+        if (!snapshotBackupSql.isEmpty()) {
+            obj.insert(QStringLiteral("snapshotBackupSql"), snapshotBackupSql);
+        }
+        if (!affectedPreviewSql.isEmpty()) {
+            obj.insert(QStringLiteral("affectedPreviewSql"), affectedPreviewSql);
+        }
+        if (!rollbackSql.isEmpty()) {
+            obj.insert(QStringLiteral("rollbackSql"), rollbackSql);
+        }
+        if (!warnings.isEmpty()) {
+            obj.insert(QStringLiteral("warnings"), QJsonArray::fromStringList(warnings));
+        }
+        return obj;
+    }
+
+    static RollbackPlanResponse fromJson(const QJsonObject &obj) {
+        RollbackPlanResponse out;
+        out.supported = obj.value(QStringLiteral("supported")).toBool(out.supported);
+        out.reversible = obj.value(QStringLiteral("reversible")).toBool(out.reversible);
+        out.operation = obj.value(QStringLiteral("operation")).toString(out.operation);
+        out.targetTable = obj.value(QStringLiteral("targetTable")).toString(out.targetTable);
+        out.snapshotBackupSql = obj.value(QStringLiteral("snapshotBackupSql")).toString(out.snapshotBackupSql);
+        out.affectedPreviewSql = obj.value(QStringLiteral("affectedPreviewSql")).toString(out.affectedPreviewSql);
+        out.rollbackSql = obj.value(QStringLiteral("rollbackSql")).toString(out.rollbackSql);
+        if (obj.value(QStringLiteral("warnings")).isArray()) {
+            const QJsonArray arr = obj.value(QStringLiteral("warnings")).toArray();
+            out.warnings.reserve(int(arr.size()));
+            for (int i = 0; i < int(arr.size()); ++i) {
+                out.warnings.append(arr.at(i).toString());
+            }
+        }
+        return out;
+    }
+};
+
+/** Single policy rule violation emitted by worker.policy_check. */
+struct SqlPolicyViolationDto {
+    qint32 statementIndex = 0;
+    qint32 line = 0;
+    QString ruleId;
+    QString statementPreview;
+    QString reason;
+    QString action;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("statementIndex"), static_cast<qint64>(statementIndex));
+        obj.insert(QStringLiteral("line"), static_cast<qint64>(line));
+        obj.insert(QStringLiteral("ruleId"), ruleId);
+        obj.insert(QStringLiteral("statementPreview"), statementPreview);
+        obj.insert(QStringLiteral("reason"), reason);
+        obj.insert(QStringLiteral("action"), action);
+        return obj;
+    }
+
+    static SqlPolicyViolationDto fromJson(const QJsonObject &obj) {
+        SqlPolicyViolationDto out;
+        out.statementIndex = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("statementIndex")), out.statementIndex));
+        out.line = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("line")), out.line));
+        out.ruleId = obj.value(QStringLiteral("ruleId")).toString(out.ruleId);
+        out.statementPreview = obj.value(QStringLiteral("statementPreview")).toString(out.statementPreview);
+        out.reason = obj.value(QStringLiteral("reason")).toString(out.reason);
+        out.action = obj.value(QStringLiteral("action")).toString(out.action);
+        return out;
+    }
+};
+
+/** Request payload for worker.policy_check. */
+struct PolicyCheckRequest {
+    QString driver;
+    QString sql;
+    QString environment;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("driver"), driver);
+        obj.insert(QStringLiteral("sql"), sql);
+        if (!environment.isEmpty()) {
+            obj.insert(QStringLiteral("environment"), environment);
+        }
+        return obj;
+    }
+
+    static PolicyCheckRequest fromJson(const QJsonObject &obj) {
+        PolicyCheckRequest out;
+        out.driver = obj.value(QStringLiteral("driver")).toString(out.driver);
+        out.sql = obj.value(QStringLiteral("sql")).toString(out.sql);
+        out.environment = obj.value(QStringLiteral("environment")).toString(out.environment);
+        return out;
+    }
+};
+
+/** Policy check evaluation result returned by worker.policy_check. */
+struct PolicyCheckResponse {
+    bool allowed = false;
+    bool requiresRollbackPlan = false;
+    QString effectiveAction;
+    QString summary;
+    QVector<SqlPolicyViolationDto> violations;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("allowed"), allowed);
+        obj.insert(QStringLiteral("requiresRollbackPlan"), requiresRollbackPlan);
+        obj.insert(QStringLiteral("effectiveAction"), effectiveAction);
+        if (!summary.isEmpty()) {
+            obj.insert(QStringLiteral("summary"), summary);
+        }
+        if (!violations.isEmpty()) {
+            QJsonArray arr;
+            for (int i = 0; i < int(violations.size()); ++i) {
+                arr.append(violations.at(i).toJson());
+            }
+            obj.insert(QStringLiteral("violations"), arr);
+        }
+        return obj;
+    }
+
+    static PolicyCheckResponse fromJson(const QJsonObject &obj) {
+        PolicyCheckResponse out;
+        out.allowed = obj.value(QStringLiteral("allowed")).toBool(out.allowed);
+        out.requiresRollbackPlan = obj.value(QStringLiteral("requiresRollbackPlan")).toBool(out.requiresRollbackPlan);
+        out.effectiveAction = obj.value(QStringLiteral("effectiveAction")).toString(out.effectiveAction);
+        out.summary = obj.value(QStringLiteral("summary")).toString(out.summary);
+        if (obj.value(QStringLiteral("violations")).isArray()) {
+            const QJsonArray arr = obj.value(QStringLiteral("violations")).toArray();
+            out.violations.reserve(int(arr.size()));
+            for (int i = 0; i < int(arr.size()); ++i) {
+                out.violations.append(SqlPolicyViolationDto::fromJson(arr.at(i).toObject()));
+            }
+        }
         return out;
     }
 };

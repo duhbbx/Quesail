@@ -4656,6 +4656,7 @@ void AiAssistant::send() {
                 }
             };
         }
+        agent_->setSemanticGraph(semanticGraph_); agent_->setProductionConnection(isProduction_ && isProduction_(scope.connection));
         agent_->start(workspace, scope, model, request, profile.rounds, catalog, std::move(runtime),
                       requestWriteReview, std::move(executeSql));
     } else {

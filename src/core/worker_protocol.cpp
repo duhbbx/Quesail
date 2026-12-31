@@ -1,4 +1,5 @@
 #include "quesail/worker_protocol.hpp"
+#include "quesail/rpc_contract_adapters.hpp"
 #include "quesail/worker_migration_hooks.hpp"
 #include "worker_web_sync_rpc.hpp"
 #include "worker_protocol_ext.hpp"
@@ -2973,111 +2974,19 @@ QJsonObject WorkerRpcServer::Impl::handleSchema(const QJsonValue &id,
 }
 
 QJsonObject WorkerRpcServer::Impl::handlePolicyCheck(const QJsonValue &id, const QJsonObject &params) {
-    const DatabaseKind kind = parseWorkerDriverKind(params.value(QStringLiteral("driver")).toString());
-    if (kind == DatabaseKind::Unknown) {
-        return makeRpcErrorObject(id,
-                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
-                                  QStringLiteral("unsupported or missing driver"));
-    }
-
-    const QString sql = params.value(QStringLiteral("sql")).toString();
-    if (sql.trimmed().isEmpty()) {
-        return makeRpcErrorObject(id,
-                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
-                                  QStringLiteral("empty sql statement"));
-    }
-
-    const ConnectionEnvironment env = connectionEnvironmentFromKey(
-        params.value(QStringLiteral("environment")).toString());
-
-    SqlPolicyRuleSet ruleSet = defaultEnterpriseSqlPolicyRuleSet();
-    if (params.contains(QStringLiteral("ruleSet")) && !params.value(QStringLiteral("ruleSet")).isNull()) {
-        if (!params.value(QStringLiteral("ruleSet")).isObject()) {
-            return makeRpcErrorObject(id,
-                                      static_cast<int>(WorkerRpcErrorCode::InvalidParams),
-                                      QStringLiteral("ruleSet must be an object"));
-        }
-        const QJsonObject rsObj = params.value(QStringLiteral("ruleSet")).toObject();
-        const QJsonArray rulesArr = rsObj.value(QStringLiteral("rules")).toArray();
-        if (rsObj.contains(QStringLiteral("rules")) && !rsObj.value(QStringLiteral("rules")).isArray()) {
-            return makeRpcErrorObject(id,
-                                      static_cast<int>(WorkerRpcErrorCode::InvalidParams),
-                                      QStringLiteral("ruleSet.rules must be an array"));
-        }
-        if (!rulesArr.isEmpty()) {
-            QString parseErr;
-            ruleSet = parseSqlPolicyRuleSet(rsObj, &parseErr);
-            if (!parseErr.isEmpty()) {
-                return makeRpcErrorObject(id,
-                                          static_cast<int>(WorkerRpcErrorCode::InvalidParams),
-                                          parseErr);
-            }
-        } else if (rsObj.contains(QStringLiteral("maxWriteStatementsPerRun"))) {
-            const int maxWrites = rsObj.value(QStringLiteral("maxWriteStatementsPerRun")).toInt(-1);
-            if (maxWrites <= 0 || maxWrites > 10000) {
-                return makeRpcErrorObject(id,
-                                          static_cast<int>(WorkerRpcErrorCode::InvalidParams),
-                                          QStringLiteral("invalid maxWriteStatementsPerRun"));
-            }
-            ruleSet.maxWriteStatementsPerRun = maxWrites;
-        }
-    }
-
-    const SqlPolicyEvaluation eval = evaluateSqlPolicy(kind, env, sql, ruleSet);
-
-    QJsonArray violationsJson;
-    for (const auto &v : eval.violations) {
-        violationsJson.append(QJsonObject{
-            {QStringLiteral("statementIndex"), v.statementIndex},
-            {QStringLiteral("line"), v.line},
-            {QStringLiteral("ruleId"), v.ruleId},
-            {QStringLiteral("statementPreview"), v.statementPreview},
-            {QStringLiteral("reason"), v.reason},
-            {QStringLiteral("action"), sqlPolicyActionKey(v.action)},
-        });
-    }
-
-    return makeRpcSuccessObject(
-        id,
-        QJsonObject{
-            {QStringLiteral("allowed"), eval.allowed},
-            {QStringLiteral("requiresRollbackPlan"), eval.requiresRollbackPlan},
-            {QStringLiteral("effectiveAction"), sqlPolicyActionKey(eval.effectiveAction)},
-            {QStringLiteral("summary"), eval.summary},
-            {QStringLiteral("violations"), violationsJson},
-        });
+    QString err;
+    const QJsonObject res = rpc::dispatchPolicyCheckJsonRpc(params, &parseWorkerDriverKind, &err);
+    if (!err.isEmpty())
+        return makeRpcErrorObject(id, static_cast<int>(WorkerRpcErrorCode::InvalidParams), err);
+    return makeRpcSuccessObject(id, res);
 }
 
 QJsonObject WorkerRpcServer::Impl::handleRollbackPlan(const QJsonValue &id, const QJsonObject &params) {
-    const DatabaseKind kind = parseWorkerDriverKind(params.value(QStringLiteral("driver")).toString());
-    if (kind == DatabaseKind::Unknown) {
-        return makeRpcErrorObject(id,
-                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
-                                  QStringLiteral("unsupported or missing driver"));
-    }
-
-    const QString sql = params.value(QStringLiteral("sql")).toString();
-    if (sql.trimmed().isEmpty()) {
-        return makeRpcErrorObject(id,
-                                  static_cast<int>(WorkerRpcErrorCode::InvalidParams),
-                                  QStringLiteral("empty sql statement"));
-    }
-
-    const QString schema = params.value(QStringLiteral("schema")).toString().trimmed();
-    const PreChangeRollbackPlan plan = buildPreChangeRollbackPlan(kind, schema, sql);
-
-    return makeRpcSuccessObject(
-        id,
-        QJsonObject{
-            {QStringLiteral("supported"), plan.supported},
-            {QStringLiteral("reversible"), plan.reversible},
-            {QStringLiteral("operation"), plan.operation},
-            {QStringLiteral("targetTable"), plan.targetTable},
-            {QStringLiteral("snapshotBackupSql"), plan.snapshotBackupSql},
-            {QStringLiteral("affectedPreviewSql"), plan.affectedPreviewSql},
-            {QStringLiteral("rollbackSql"), plan.rollbackSql},
-            {QStringLiteral("warnings"), QJsonArray::fromStringList(plan.warnings)},
-        });
+    QString err;
+    const QJsonObject res = rpc::dispatchRollbackPlanJsonRpc(params, &parseWorkerDriverKind, &err);
+    if (!err.isEmpty())
+        return makeRpcErrorObject(id, static_cast<int>(WorkerRpcErrorCode::InvalidParams), err);
+    return makeRpcSuccessObject(id, res);
 }
 
 QJsonObject WorkerRpcServer::Impl::handleFormatSql(const QJsonValue &id, const QJsonObject &params) {

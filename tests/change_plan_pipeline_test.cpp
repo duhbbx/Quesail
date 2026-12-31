@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include <QtTest>
 
+#include "quesail/ai_agent.hpp"
 #include "quesail/change_plan.hpp"
 #include "quesail/database_storage_usage.hpp"
 #include "quesail/metadata_cache.hpp"
@@ -224,6 +225,58 @@ private slots:
         const ChangePlan alterPlan = verifyChangePlan(alterReq);
         QVERIFY(alterPlan.rollbackReversible);
         QVERIFY(alterPlan.rollbackSql.contains(QStringLiteral("ALTER TABLE users DROP COLUMN nickname;")));
+    }
+
+    void aiAgentChangePlanToolVerifiesSafetyImpactAndRollback() {
+        SemanticGraph graph;
+        populateSampleGraph(graph);
+
+        AgentScope scope;
+        scope.connection = QStringLiteral("p1");
+        scope.database = QStringLiteral("app_db");
+        scope.schema = QStringLiteral("public");
+
+        ConnectionProfile runtime;
+        runtime.id = QStringLiteral("p1");
+        runtime.driver = DatabaseKind::PostgreSQL;
+
+        // Empty SQL rejected
+        const auto bad = runAgentChangePlanTool(scope, QJsonObject{{QStringLiteral("sql"), QStringLiteral("   ")}},
+                                                &runtime, &graph, false);
+        QVERIFY(!bad);
+        QCOMPARE(bad.code, QStringLiteral("INVALID_ARGUMENTS"));
+
+        // Destructive DDL surfaces impact, PII, large-table lock, and rollback status
+        const auto drop = runAgentChangePlanTool(scope,
+                                                 QJsonObject{{QStringLiteral("sql"), QStringLiteral("DROP TABLE users")}},
+                                                 &runtime, &graph, false);
+        QVERIFY(drop);
+        QCOMPARE(drop.data.value(QStringLiteral("verdict")).toString(), QStringLiteral("needs_approval"));
+        QVERIFY(drop.data.value(QStringLiteral("safety")).toObject().value(QStringLiteral("touchesSensitiveData")).toBool());
+        QVERIFY(drop.data.value(QStringLiteral("safety")).toObject().value(QStringLiteral("largeTableLockRisk")).toBool());
+        QVERIFY(drop.data.value(QStringLiteral("impact")).toObject().value(QStringLiteral("totalAffected")).toInt() >= 3);
+
+        // Production destructive DDL requires explicit approval (never silently Ready)
+        const auto prodDrop = runAgentChangePlanTool(scope,
+                                                     QJsonObject{{QStringLiteral("sql"), QStringLiteral("DROP TABLE users")}},
+                                                     &runtime, &graph, true);
+        QVERIFY(prodDrop);
+        QVERIFY(prodDrop.data.value(QStringLiteral("verdict")).toString() != QStringLiteral("ready"));
+
+        // Syntax error blocked
+        const auto syntaxErr = runAgentChangePlanTool(scope,
+                                                      QJsonObject{{QStringLiteral("sql"), QStringLiteral("SELECT FROM WHERE;")}},
+                                                      &runtime, &graph, false);
+        QVERIFY(syntaxErr);
+        QCOMPARE(syntaxErr.data.value(QStringLiteral("verdict")).toString(), QStringLiteral("blocked"));
+        QVERIFY(!syntaxErr.data.value(QStringLiteral("compilerPassed")).toBool());
+
+        // Safe SELECT ready
+        const auto safe = runAgentChangePlanTool(scope,
+                                                 QJsonObject{{QStringLiteral("sql"), QStringLiteral("SELECT 1;")}},
+                                                 &runtime, &graph, false);
+        QVERIFY(safe);
+        QCOMPARE(safe.data.value(QStringLiteral("verdict")).toString(), QStringLiteral("ready"));
     }
 };
 
