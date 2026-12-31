@@ -84,10 +84,13 @@ UpdateCenterAppTab::UpdateCenterAppTab(quesail::UpdateService *service,
     topRow->setSpacing(10);
     statusBadge_ = new QLabel(versionCard_);
     statusBadge_->setObjectName(QStringLiteral("updateAppStatusBadge"));
+    statusBadge_->setAlignment(Qt::AlignCenter);
+    statusBadge_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    statusBadge_->setContentsMargins(0, 0, 0, 0);
     hostInfoLabel_ = new QLabel(versionCard_);
     hostInfoLabel_->setObjectName(QStringLiteral("updateAppHostInfo"));
     hostInfoLabel_->setProperty("i18nSkip", true);
-    topRow->addWidget(statusBadge_);
+    topRow->addWidget(statusBadge_, 0, Qt::AlignVCenter);
     topRow->addWidget(hostInfoLabel_, 1);
     primaryBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("立即更新")), versionCard_);
     primaryBtn_->setObjectName(QStringLiteral("updateAppPrimaryBtn"));
@@ -283,15 +286,25 @@ void UpdateCenterAppTab::applyTheme() {
     }
 
     const bool isError = progressLabel_->property("isError").toBool();
-    setStyleSheet(QStringLiteral(
+    const QString tabCss = QStringLiteral(
         "QLabel#updateAppTitle { font-size: 15px; font-weight: 700; color: %1; }"
-        "QLabel#updateAppSubtitle, QLabel#updateAppHostInfo, QLabel#updateAppArtifact { font-size: 12px; color: %6; }"
+        "QLabel#updateAppSubtitle, QLabel#updateAppHostInfo, QLabel#updateAppArtifact { font-size: 12px; color: %4; }"
         "QFrame#updateAppVersionCard, QFrame#updateAppPrefsCard { background: %2; border: 1px solid %3; border-radius: 3px; }"
-        "QLabel#updateAppStatusBadge { background: %4; color: %5; border-radius: 2px; padding: 3px 10px; font-size: 12px; font-weight: 600; }"
-        "QLabel#updateAppProgressLabel { color: %9; font-size: 12px; }"
-        "QProgressBar#updateAppProgressBar { background: %7; border: none; border-radius: 2px; min-height: 4px; max-height: 4px; }"
-        "QProgressBar#updateAppProgressBar::chunk { background: %8; border-radius: 2px; }")
-                      .arg(c.textPrimary, c.bgSurface, c.borderSubtle,
-                           badgeBg, badgeFg, c.textSecondary, c.bgSubtle, c.accent,
-                           isError ? c.danger : c.textSecondary));
+        "QLabel#updateAppProgressLabel { color: %7; font-size: 12px; }"
+        "QProgressBar#updateAppProgressBar { background: %5; border: none; border-radius: 2px; min-height: 4px; max-height: 4px; }"
+        "QProgressBar#updateAppProgressBar::chunk { background: %6; border-radius: 2px; }")
+                               .arg(c.textPrimary, c.bgSurface, c.borderSubtle,
+                                    c.textSecondary, c.bgSubtle, c.accent,
+                                    isError ? c.danger : c.textSecondary);
+    if (styleSheet() != tabCss)
+        setStyleSheet(tabCss);
+
+    const QString badgeCss = QStringLiteral(
+        "QLabel#updateAppStatusBadge { background: %1; color: %2; border: none; "
+        "border-radius: 2px; padding: 3px 10px; font-size: 12px; font-weight: 600; }")
+                                 .arg(badgeBg, badgeFg);
+    if (statusBadge_->styleSheet() != badgeCss)
+        statusBadge_->setStyleSheet(badgeCss);
+    statusBadge_->adjustSize();
+    statusBadge_->updateGeometry();
 }

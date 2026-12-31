@@ -334,6 +334,41 @@ private slots:
         dlg.applyTheme();
     }
 
+    void updateCenterBadgesHaveConsistentGeometryAndPadding() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        quesail::UpdateService svc(QStringLiteral("0.67.0"));
+        svc.setCacheDirectoryForTest(dir.path());
+        svc.setAutoSilentDownload(false);
+
+        UpdateCenterDialog dlg(&svc, 0, 0, UpdateCenterDialog::AppTab);
+        dlg.show();
+        QTest::qWait(30);
+
+        auto *headerBadge = dlg.findChild<QLabel *>(QStringLiteral("updateCenterHeaderBadge"));
+        auto *appBadge = dlg.findChild<QLabel *>(QStringLiteral("updateAppStatusBadge"));
+        QVERIFY(headerBadge != nullptr && headerBadge->isVisible());
+        QVERIFY(appBadge != nullptr && appBadge->isVisible());
+        QCOMPARE(headerBadge->text(), appBadge->text());
+        const QSize initialSize = appBadge->size();
+        QCOMPARE(headerBadge->size(), initialSize);
+        QVERIFY2(appBadge->width() >= appBadge->fontMetrics().horizontalAdvance(appBadge->text()) + 16,
+                 qPrintable(QStringLiteral("appBadge width=%1 textWidth=%2")
+                                .arg(appBadge->width())
+                                .arg(appBadge->fontMetrics().horizontalAdvance(appBadge->text()))));
+        QVERIFY2(appBadge->height() <= 28,
+                 qPrintable(QStringLiteral("appBadge height=%1").arg(appBadge->height())));
+
+        dlg.refreshAll();
+        QTest::qWait(20);
+        dlg.setCurrentTab(1);
+        QTest::qWait(10);
+        dlg.setCurrentTab(0);
+        QTest::qWait(20);
+        QCOMPARE(headerBadge->size(), appBadge->size());
+        QCOMPARE(appBadge->size(), initialSize);
+    }
+
     void changelogMarkdownTypographyAndAutoHeight() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

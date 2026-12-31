@@ -57,8 +57,11 @@ UpdateCenterDialog::UpdateCenterDialog(quesail::UpdateService *service,
     headerTitle_->setObjectName(QStringLiteral("updateCenterTitle"));
     headerBadge_ = new QLabel(headerBar_);
     headerBadge_->setObjectName(QStringLiteral("updateCenterHeaderBadge"));
+    headerBadge_->setAlignment(Qt::AlignCenter);
+    headerBadge_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    headerBadge_->setContentsMargins(0, 0, 0, 0);
     header->addWidget(headerTitle_);
-    header->addWidget(headerBadge_);
+    header->addWidget(headerBadge_, 0, Qt::AlignVCenter);
     header->addStretch(1);
 
     updateAllBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("更新全部")), headerBar_);
@@ -310,17 +313,24 @@ void UpdateCenterDialog::applyTheme() {
         "QDialog#updateCenterDialog { background: %1; }"
         "QFrame#updateCenterHeaderBar { background: %2; border: none; border-bottom: 1px solid %3; }"
         "QLabel#updateCenterTitle { font-size: 18px; font-weight: 700; color: %4; }"
-        "QLabel#updateCenterHeaderBadge { background: %5; color: %6; border-radius: 2px; padding: 3px 10px; font-size: 12px; font-weight: 600; }"
         "QFrame#updateCenterContentCard { background: transparent; border: none; }"
-        "QPushButton#updateCenterUpdateAllBtn { background: %7; color: %8; border: none; border-radius: 3px; padding: 6px 14px; font-weight: 600; }"
-        "QPushButton#updateCenterUpdateAllBtn:hover { background: %9; }"
-        "QPushButton#updateCenterUpdateAllBtn:disabled { background: %10; color: %11; }")
+        "QPushButton#updateCenterUpdateAllBtn { background: %5; color: %6; border: none; border-radius: 3px; padding: 6px 14px; font-weight: 600; }"
+        "QPushButton#updateCenterUpdateAllBtn:hover { background: %7; }"
+        "QPushButton#updateCenterUpdateAllBtn:disabled { background: %8; color: %9; }")
                                   .arg(c.bgCanvas, c.bgSurface, c.borderSubtle, c.textPrimary,
-                                       badgeBg, badgeFg,
                                        c.accent, c.menuPopupSelectedFg, c.accentHover,
                                        c.accentDisabledBg, c.accentDisabledFg);
     if (styleSheet() != dialogCss)
         setStyleSheet(dialogCss);
+
+    const QString badgeCss = QStringLiteral(
+        "QLabel#updateCenterHeaderBadge { background: %1; color: %2; border: none; "
+        "border-radius: 2px; padding: 3px 10px; font-size: 12px; font-weight: 600; }")
+                                 .arg(badgeBg, badgeFg);
+    if (headerBadge_->styleSheet() != badgeCss)
+        headerBadge_->setStyleSheet(badgeCss);
+    headerBadge_->adjustSize();
+    headerBadge_->updateGeometry();
 
     updateAllBtn_->setIcon(quesail::ui::quickActionIcon(
         quesail::ui::QuickActionIcon::Refresh, false,
