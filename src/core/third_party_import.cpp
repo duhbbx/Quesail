@@ -1,4 +1,5 @@
 #include "quesail/third_party_import.hpp"
+#include "quesail/engine_registry.hpp"
 #include "quesail/i18n.hpp"
 
 #include "quesail/database.hpp"
@@ -63,10 +64,8 @@ int defaultPortFor(DatabaseKind kind) {
     if (isFileDatabase(kind))
         return 0;
     const auto drivers = driverRegistry();
-    for (const auto &info : drivers) {
-        if (info.id == kind)
-            return info.defaultPort;
-    }
+    for (const auto &info : drivers) { if (info.id == kind) return info.defaultPort; }
+    if (const int regPort = EngineRegistry::instance().defaultPortFor(kind, 0); regPort > 0) return regPort;
     static constexpr struct { DatabaseKind kind; int port; } kFallbackPorts[] = {
         {DatabaseKind::MySQL, 3306}, {DatabaseKind::MariaDB, 3306},
         {DatabaseKind::CustomMySql, 3306}, {DatabaseKind::PolarDbMySql, 3306},

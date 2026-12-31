@@ -817,14 +817,14 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         }
     } else if (parent.kind == "connection" && usesPostgresDatabaseCatalogJdbc(profile.driver)) {
         const PostgresCatalogNames names(profile.driver);
-        const auto databases = db.execute("SELECT datname,oid::text FROM "+names.object("database")+
+        const auto databases = db.execute("SELECT datname,oid::text,"+names.builtin("shobj_description")+"(oid,'pg_database') FROM "+names.object("database")+
             " WHERE datallowconn AND NOT datistemplate AND "+names.builtin("has_database_privilege")+"(datname,'CONNECT') ORDER BY datname",
             {1000,1048576,2048}, cancel);
         out.error=databases.error; out.cancelled=databases.cancelled; out.truncated=databases.truncated || databases.cellTruncated;
         for (const auto& row:databases.rows) {
             const auto name=row.value(0).toString();
             if (name.isEmpty()) continue;
-            add("database",name); out.nodes.last().database=name; out.nodes.last().key=row.value(1).toString();
+            add("database",name,{},true,row.value(2).toString()); out.nodes.last().database=name; out.nodes.last().key=row.value(1).toString();
         }
         if (usesGaussJdbc(profile.driver) && out.error.isEmpty() && !out.cancelled)
             jdbc_gauss_detail::ensureGaussJdbcConfiguredDatabase(profile, parent, out.nodes);
@@ -1114,7 +1114,7 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         }
         for (const auto& object : table.objects) {
             if (object.kind != kind || object.name.isEmpty()) continue;
-            add(tableObjectKindKey(kind), object.name, object.expression, false);
+            add(tableObjectKindKey(kind), object.name, object.expression, false, object.comment);
             if (profile.driver==DatabaseKind::Snowflake && !object.protectedReason.isEmpty())
                 out.nodes.last().tableProperties["snowflakeProtectedReason"]=object.protectedReason;
             const auto matching = db2Indexes.value(object.name);
@@ -1541,11 +1541,9 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
     }
     if (scopedPostgres) {
         if (usesGaussJdbc(p.driver)) jdbc_gauss_detail::supplementGaussJdbcMetadataRelations(db, scope, out, relations, cancel);
-        const auto views=db.executeBound(
-            "SELECT n.nspname,c.relname FROM " +
+        const auto views=db.executeBound("SELECT n.nspname,c.relname," + names.builtin("obj_description") + "(c.oid,'pg_class') FROM " +
             (usesGaussJdbc(p.driver) ? "pg_catalog.gs_matview m JOIN pg_catalog.pg_class c ON c.oid=m.matviewid" : names.object("class") + " c") +
-            " JOIN " + names.object("namespace") + " n ON n.oid=c.relnamespace WHERE c.relkind='m'" +
-            QString(scope.isEmpty() ? "" : " AND n.nspname=?")+" ORDER BY n.nspname,c.relname",
+            " JOIN " + names.object("namespace") + " n ON n.oid=c.relnamespace WHERE c.relkind='m'" + QString(scope.isEmpty() ? "" : " AND n.nspname=?")+" ORDER BY n.nspname,c.relname",
             scope.isEmpty() ? QVector<QVariant>{} : QVector<QVariant>{scope},{2000,2097152,2048},cancel);
         if (!views.error.isEmpty() || views.truncated || views.cellTruncated) out.tablesComplete=false;
         for (const auto& row:views.rows) {
@@ -1557,6 +1555,7 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
                 auto& object=out.objects[*existing];
                 object.kind="materializedView";
                 object.key=metadataObjectFingerprint(object.kind,owner,name);
+                if (object.comments.isEmpty()) object.comments=row.value(2).toString();
                 continue;
             }
             MetadataObject object;
@@ -1564,6 +1563,7 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
             object.kind="materializedView";
             object.schema=owner;
             object.name=name;
+            object.comments=row.value(2).toString();
             object.key=metadataObjectFingerprint(object.kind,owner,name);
             relations.insert({owner,name},out.objects.size());
             out.objects<<std::move(object);
@@ -1624,7 +1624,7 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
     if (scopedPostgres) {
         const QString baseSql =
             "SELECT n.nspname,p.proname,p.prokind::text,p.oid::text,p.pronargs,p.pronargdefaults,"
-            "CASE WHEN p.provariadic<>0 THEN 1 ELSE 0 END FROM " + names.object("proc") + " p "
+            "CASE WHEN p.provariadic<>0 THEN 1 ELSE 0 END," + names.builtin("obj_description") + "(p.oid,'pg_proc')," + names.builtin("format_type") + "(p.prorettype,NULL) FROM " + names.object("proc") + " p "
             "JOIN " + names.object("namespace") + " n ON n.oid=p.pronamespace "
             "WHERE p.prokind IN ('f','p') ";
         const QString packageClause =
@@ -1650,7 +1650,7 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
             object.key=metadataObjectFingerprint(object.kind,object.schema,row.value(3).toString());
             object.maxArgs=row.value(4).toInt();
             object.minArgs=qMax(0,object.maxArgs-row.value(5).toInt());
-            object.variadic=row.value(6).toBool();
+            object.variadic=row.value(6).toBool(); object.comments=row.value(7).toString(); object.type=row.value(8).toString();
             out.objects<<std::move(object);
         }
     } else if (p.driver!=DatabaseKind::Kylin) for (auto kind : {JdbcMetadata::Functions, JdbcMetadata::Procedures}) {
@@ -1669,6 +1669,7 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
                 routineKeys.insert(object.key);
                 object.variadic = true;
                 object.maxArgs = 2147483647;
+                object.comments = rows.get(row, "REMARKS").toString();
                 out.objects << std::move(object);
             }
         } catch (const std::exception&) {

@@ -881,10 +881,9 @@ void Lowering::bindName(ModelSelect &m, ModelExpression &e, const Visible &visib
         e.extraMut().qualifierDeclaration = found.qualifierDeclaration;
       // ROWID belongs to a row source. ROWNUM belongs to the query block.
       // Never manufacture either column in the catalog or expand it in SELECT *.
-      if (oracleImplicit && !qualified && e.name.back() == "ROWNUM" && found.bindings.empty()) {
-        e.value = "ORACLE_ROWNUM";
-        e.type = ValueType::Integer;
-        return;
+      if ((oracleImplicit || (dialectSemanticTraits(activeProfile()).supportsOpenGaussOracleCompat && !e.nameQuoted.empty() && !e.nameQuoted.front())) &&
+          !qualified && asciiUpper(e.name.back()) == "ROWNUM" && found.bindings.empty()) {
+        e.value = "ORACLE_ROWNUM"; e.type = ValueType::Integer; return;
       }
       if (rowLocator && found.bindings.empty()) {
         std::size_t sources = 0;

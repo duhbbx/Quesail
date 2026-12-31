@@ -88,6 +88,7 @@ ModelStatement Parser::merge() {
   const bool trino = dialectParserTraits(context_.dialect).hasTrinoParserRules;
   const bool googleSql = dialectParserTraits(context_.dialect).hasGoogleSqlParserRules;
   const bool nativeOracle = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isNativeOracle;
+  const bool openGaussMerge = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).supportsOracleStyleMergeConditions;
   const bool derby = syntaxDialectTraits(context_.dialect).isDerby;
   const bool postgresModern = grammar.postgres && usesCoreSqlGrammar(context_.options.extension);
   const bool h2MergeWhere = grammar.h2 && supportsH2ModeFeature(context_.options.extension, H2ModeFeature::MergeWhere);
@@ -256,17 +257,19 @@ ModelStatement Parser::merge() {
         CstSpanGuard setGuard(*this, cst::SyntaxKind::SetClause, previous().range.begin);
         if (spark && eat("*")) {
         } else {
-          assignments(clause.assignments, !grammar.postgres && !db2, &*s.target);
+          assignments(clause.assignments, (!grammar.postgres || openGaussMerge) && !db2, &*s.target);
         }
       }
       if (derby && std::any_of(clause.assignments.begin(), clause.assignments.end(),
                               [](const auto &a) { return a.targets.size() != 1; }))
         fail("Derby MERGE UPDATE requires one target column per SET assignment");
-      if (grammar.oracle) {
-        for (const auto &a : clause.assignments)
-          if (a.targets.size() != 1)
-            fail("Oracle MERGE tuple assignments are not covered",
-                 DiagnosticCode::UnsupportedSyntax);
+      if (grammar.oracle || openGaussMerge) {
+        if (grammar.oracle) {
+          for (const auto &a : clause.assignments)
+            if (a.targets.size() != 1)
+              fail("Oracle MERGE tuple assignments are not covered",
+                   DiagnosticCode::UnsupportedSyntax);
+        }
         offer({"WHERE"});
         if (eat("WHERE")) {
           CstSpanGuard whereGuard(*this, cst::SyntaxKind::WhereClause, previous().range.begin);
@@ -358,7 +361,7 @@ ModelStatement Parser::merge() {
           fail("MERGE INSERT column/value counts differ");
       }
       if (nativeOracle) offer({"WHERE"});
-      if (grammar.oracle && eat("WHERE")) {
+      if ((grammar.oracle || openGaussMerge) && eat("WHERE")) {
         CstSpanGuard whereGuard(*this, cst::SyntaxKind::WhereClause, previous().range.begin);
         clause.condition = expression();
         requireScalar(clause.condition);

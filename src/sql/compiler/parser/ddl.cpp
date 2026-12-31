@@ -1049,6 +1049,13 @@ void Parser::createDdl(ModelStatement &s, ModelDdl &d) {
     d.object = ObjectKind::MaterializedView;
     if (d.mysqlViewOptions) fail("MySQL view options are not available on a StarRocks materialized view");
   } else {
+    if (syn.supportsOpenGaussLargeSequence && at("LARGE") && at("SEQUENCE", 1)) {
+      take();
+      d.openGaussLargeSequence = true;
+    }
+    if (syn.supportsIncrementalMaterializedView &&
+        at("INCREMENTAL") && at("MATERIALIZED", 1) && at("VIEW", 2))
+      take();
     d.object = objectKind();
   }
   if (bitmap) {
@@ -1338,10 +1345,33 @@ void Parser::createDdl(ModelStatement &s, ModelDdl &d) {
       return;
     }
     if (d.mysqlSpecialIndex) { BasicMySqlSpecialIndex<NamePart> sp{d.mysqlSpecialIndex->kind, {}, d.mysqlSpecialIndex->origin}; mysqlSpecialIndexOptions(sp); if (sp.parser) d.mysqlSpecialIndex->parser = canon(*sp.parser); }
-    if ((g.oceanbase || context_.options.extension == SqlExtension::OpenGauss) && (at("LOCAL") || at("GLOBAL"))) {
-      d.indexScope = eat("LOCAL") ? IndexScope::Local : IndexScope::Global;
-      if (d.indexScope == IndexScope::Global) expect("GLOBAL");
-    }
+    const auto parseOpenGaussIndexScope = [&]() {
+      if (d.indexScope != IndexScope::Unspecified || (!at("LOCAL") && !at("GLOBAL"))) return;
+      if (eat("LOCAL")) {
+        d.indexScope = IndexScope::Local;
+        if (syn.supportsOpenGaussIndexPartitionScope && eat("(")) {
+          do {
+            expect("PARTITION");
+            (void)namePart();
+            if (eat("TABLESPACE")) (void)namePart();
+            if (eat("(")) {
+              do {
+                expect("SUBPARTITION");
+                (void)namePart();
+                if (eat("TABLESPACE")) (void)namePart();
+              } while (eat(","));
+              expect(")");
+            }
+          } while (eat(","));
+          expect(")");
+        }
+      } else {
+        expect("GLOBAL");
+        d.indexScope = IndexScope::Global;
+      }
+    };
+    if (g.oceanbase || syn.supportsOpenGaussIndexPartitionScope)
+      parseOpenGaussIndexScope();
     if (g.mysql && !g.tidb && !nativeKey && !isOlapExtension(context_.options.extension))
       d.mysqlIndexVisibility = mysqlIndexVisibility(false, !d.mysqlSpecialIndex);
     if (g.oceanbase && !d.mysqlIndexVisibility && d.indexScope == IndexScope::Unspecified && completionNameAhead()) {
@@ -1365,6 +1395,8 @@ void Parser::createDdl(ModelStatement &s, ModelDdl &d) {
         auto tablespace = namePart();
         d.tablespace = canonicalIdentifier(context_.dialect, tablespace.text, tablespace.quoted);
       }
+      if (syn.supportsOpenGaussIndexPartitionScope)
+        parseOpenGaussIndexScope();
     }
     if (yugabyteTabletOption(d) && at("SPLIT"))
       fail("duplicate SPLIT clause");

@@ -1460,6 +1460,101 @@ private slots:
 
         server.stop();
     }
+
+    void verifyChangePlanRoutesThroughQuesailEngineAndUsesWarmedGraph() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = dir.filePath(QStringLiteral("engine_plan.sqlite"));
+        QVERIFY(createSampleSqliteDb(dbPath));
+        QTemporaryDir sockDir(QStringLiteral("/tmp/qwp-XXXXXX"));
+        QVERIFY(sockDir.isValid());
+        const QString sockPath = sockDir.filePath(QStringLiteral("w.sock"));
+
+        WorkerServerConfig cfg;
+        cfg.socketPath = sockPath;
+        WorkerRpcServer server(cfg);
+        QString startErr;
+        QVERIFY2(server.start(&startErr), qPrintable(startErr));
+
+        QLocalSocket socket;
+        socket.connectToServer(sockPath);
+        QVERIFY(socket.waitForConnected(3000));
+
+        // 1. Warm metadata so QuesailEngine's live SemanticGraph ingests SQLite tables
+        const QJsonObject warmResp = sendRpcOverSocket(
+            socket,
+            QJsonObject{
+                {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                {QStringLiteral("id"), QStringLiteral("warm-1")},
+                {QStringLiteral("method"), QStringLiteral("worker.warm_metadata")},
+                {QStringLiteral("params"), QJsonObject{
+                    {QStringLiteral("profile"), sqliteProfileJson(dbPath, true)},
+                    {QStringLiteral("database"), dbPath},
+                }},
+            });
+        QVERIFY2(!warmResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(warmResp).toJson(QJsonDocument::Compact))));
+
+        // 2. Verify safe SELECT -> ready
+        const QJsonObject selectResp = sendRpcOverSocket(
+            socket,
+            QJsonObject{
+                {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                {QStringLiteral("id"), QStringLiteral("cp-1")},
+                {QStringLiteral("method"), QStringLiteral("worker.verify_change_plan")},
+                {QStringLiteral("params"), QJsonObject{
+                    {QStringLiteral("profileId"), QStringLiteral("conn-sqlite-1")},
+                    {QStringLiteral("driver"), QStringLiteral("sqlite")},
+                    {QStringLiteral("database"), dbPath},
+                    {QStringLiteral("sql"), QStringLiteral("SELECT id FROM users;")},
+                    {QStringLiteral("permission"), QStringLiteral("read_only")},
+                }},
+            });
+        QVERIFY2(!selectResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(selectResp).toJson(QJsonDocument::Compact))));
+        QCOMPARE(selectResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("verdict")).toString(),
+                 QStringLiteral("ready"));
+
+        // 3. Verify syntax error -> blocked
+        const QJsonObject badResp = sendRpcOverSocket(
+            socket,
+            QJsonObject{
+                {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                {QStringLiteral("id"), QStringLiteral("cp-2")},
+                {QStringLiteral("method"), QStringLiteral("worker.verify_change_plan")},
+                {QStringLiteral("params"), QJsonObject{
+                    {QStringLiteral("profileId"), QStringLiteral("conn-sqlite-1")},
+                    {QStringLiteral("driver"), QStringLiteral("sqlite")},
+                    {QStringLiteral("database"), dbPath},
+                    {QStringLiteral("sql"), QStringLiteral("SELECT FROM WHERE;")},
+                    {QStringLiteral("permission"), QStringLiteral("full_access")},
+                }},
+            });
+        QCOMPARE(badResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("verdict")).toString(),
+                 QStringLiteral("blocked"));
+
+        // 4. Verify CREATE TABLE -> needs_approval with rollback SQL
+        const QJsonObject createResp = sendRpcOverSocket(
+            socket,
+            QJsonObject{
+                {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                {QStringLiteral("id"), QStringLiteral("cp-3")},
+                {QStringLiteral("method"), QStringLiteral("worker.verify_change_plan")},
+                {QStringLiteral("params"), QJsonObject{
+                    {QStringLiteral("profileId"), QStringLiteral("conn-sqlite-1")},
+                    {QStringLiteral("driver"), QStringLiteral("sqlite")},
+                    {QStringLiteral("database"), dbPath},
+                    {QStringLiteral("sql"), QStringLiteral("CREATE TABLE audit_log (id INT);")},
+                    {QStringLiteral("permission"), QStringLiteral("full_access")},
+                    {QStringLiteral("requireWriteConfirmation"), false},
+                }},
+            });
+        const QJsonObject createResult = createResp.value(QStringLiteral("result")).toObject();
+        QCOMPARE(createResult.value(QStringLiteral("verdict")).toString(), QStringLiteral("needs_approval"));
+        QVERIFY(createResult.value(QStringLiteral("rollbackReversible")).toBool());
+
+        server.stop();
+    }
 };
 
 QTEST_MAIN(WorkerProtocolTest)

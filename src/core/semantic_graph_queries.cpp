@@ -171,7 +171,33 @@ SemanticImpactReport computeSemanticDropImpact(const SemanticGraph &graph,
                                                  const EntityId &target,
                                                  int maxDepth,
                                                  int maxNodes) {
+    graph.recordImpactQuery();
     SemanticImpactReport report;
+    if (const auto targetNode = graph.findNode(target)) {
+        report.targetStorage = targetNode->storage;
+        report.targetGovernance = targetNode->governance;
+    }
+    if (target.kind == EntityKind::Column &&
+        (!report.targetStorage.present || !report.targetGovernance.present)) {
+        EntityId parentId = target;
+        parentId.column.clear();
+        EntityKind parentKinds[] = {
+            EntityKind::Table,
+            EntityKind::View,
+            EntityKind::MaterializedView,
+        };
+        for (int i = 0; i < 3; ++i) {
+            parentId.kind = parentKinds[i];
+            if (const auto pNode = graph.findNode(parentId)) {
+                if (!report.targetStorage.present && pNode->storage.present)
+                    report.targetStorage = pNode->storage;
+                if (!report.targetGovernance.present && pNode->governance.present)
+                    report.targetGovernance = pNode->governance;
+                break;
+            }
+        }
+    }
+
     const ImpactSubgraph sub = graph.collectImpactSubgraph(target, maxDepth, maxNodes);
     report.graphRevision = sub.graphRevision;
     report.truncated = sub.truncated;
@@ -210,17 +236,53 @@ SemanticImpactReport computeSemanticDropImpact(const SemanticGraph &graph,
     while (!queue.isEmpty()) {
         const QString curKey = queue.dequeue();
         const int curDepth = depths.value(curKey);
+        const auto curNodeIt = nodeMap.constFind(curKey);
+        const bool curIsDependentCol = (curKey != targetKey &&
+                                        curNodeIt != nodeMap.constEnd() &&
+                                        curNodeIt.value().id.kind == EntityKind::Column);
         const auto inIt = incoming.constFind(curKey);
         if (inIt == incoming.constEnd())
             continue;
         const auto &inEdges = inIt.value();
         for (int i = 0; i < int(inEdges.size()); ++i) {
             const SemanticEdge &e = inEdges.at(i);
+            if (e.kind == SemanticEdgeKind::Contains) {
+                if (!curIsDependentCol)
+                    continue;
+                if (!depths.contains(e.fromKey)) {
+                    SemanticEdge lifted = viaEdge.value(curKey);
+                    lifted.fromKey = e.fromKey;
+                    lifted.toKey = curKey;
+                    if (lifted.label.isEmpty() && curNodeIt != nodeMap.constEnd())
+                        lifted.label = curNodeIt.value().id.column;
+                    depths.insert(e.fromKey, curDepth);
+                    viaEdge.insert(e.fromKey, lifted);
+                    queue.enqueue(e.fromKey);
+                }
+                continue;
+            }
             if (!depths.contains(e.fromKey)) {
                 depths.insert(e.fromKey, curDepth + 1);
                 viaEdge.insert(e.fromKey, e);
                 queue.enqueue(e.fromKey);
             }
+        }
+    }
+
+    QSet<QString> presentRelKeys;
+    for (auto it = depths.constBegin(); it != depths.constEnd(); ++it) {
+        if (it.value() <= 0)
+            continue;
+        const auto nIt = nodeMap.constFind(it.key());
+        if (nIt == nodeMap.constEnd())
+            continue;
+        const EntityId &id = nIt.value().id;
+        if (id.kind == EntityKind::Table || id.kind == EntityKind::View ||
+            id.kind == EntityKind::MaterializedView) {
+            presentRelKeys.insert(id.profileId.trimmed() + QChar(0x1f) +
+                                  id.database.trimmed().toLower() + QChar(0x1f) +
+                                  id.schema.trimmed().toLower() + QChar(0x1f) +
+                                  id.name.trimmed().toLower());
         }
     }
 
@@ -237,14 +299,25 @@ SemanticImpactReport computeSemanticDropImpact(const SemanticGraph &graph,
         entry.depth = it.value();
         entry.label = edge.label;
 
-        if (entry.relationKind == SemanticEdgeKind::ForeignKey)
-            ++report.foreignKeyCount;
-        else if (entry.relationKind == SemanticEdgeKind::ScriptReference || entry.entity.kind == EntityKind::Script)
-            ++report.scriptCount;
-        else if (entry.entity.kind == EntityKind::View || entry.entity.kind == EntityKind::MaterializedView)
-            ++report.viewCount;
-        else if (entry.entity.kind == EntityKind::Routine || entry.entity.kind == EntityKind::Trigger)
-            ++report.routineCount;
+        bool skipCountForOwnedColumn = false;
+        if (entry.entity.kind == EntityKind::Column) {
+            const QString ownerKey = entry.entity.profileId.trimmed() + QChar(0x1f) +
+                                     entry.entity.database.trimmed().toLower() + QChar(0x1f) +
+                                     entry.entity.schema.trimmed().toLower() + QChar(0x1f) +
+                                     entry.entity.name.trimmed().toLower();
+            skipCountForOwnedColumn = presentRelKeys.contains(ownerKey);
+        }
+
+        if (!skipCountForOwnedColumn) {
+            if (entry.relationKind == SemanticEdgeKind::ForeignKey)
+                ++report.foreignKeyCount;
+            else if (entry.relationKind == SemanticEdgeKind::ScriptReference || entry.entity.kind == EntityKind::Script)
+                ++report.scriptCount;
+            else if (entry.entity.kind == EntityKind::View || entry.entity.kind == EntityKind::MaterializedView)
+                ++report.viewCount;
+            else if (entry.entity.kind == EntityKind::Routine || entry.entity.kind == EntityKind::Trigger)
+                ++report.routineCount;
+        }
 
         report.affected.append(std::move(entry));
     }
@@ -268,6 +341,7 @@ SemanticRagContext buildSemanticRagContextForSql(const SemanticGraph &graph,
                                                  const QString &sql,
                                                  int maxHops,
                                                  int maxNodes) {
+    graph.recordRagQuery();
     SemanticRagContext ctx;
     ctx.graphRevision = graph.revision();
     const QString pid = profileId.trimmed();

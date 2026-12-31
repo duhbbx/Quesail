@@ -9,12 +9,25 @@
 #include <optional>
 namespace quesail {
 enum class WorkspaceTabKind { Query, Preview, Definition, CreateTable, AlterTable, TableData, ErModel, DriverManager, Ssh, RedisBrowser, RedisConsole };
+struct TableColumnCompositeField {
+    QString name;
+    QString type;
+    bool nullable = true;
+    QString resolvedBaseType;
+    QStringList enumValues;
+};
 struct TableColumn {
     QString originalName, name, type, defaultExpression, attributes, protectedReason;
     QString comment, generatedExpression, generation, collation, defaultConstraint;
     bool autoIncrement=false;
     bool nullable=true;
     int primaryKey=0;
+    // Read-only catalog metadata for data generation (excluded from DDL diff equality).
+    QString resolvedBaseType;
+    QStringList enumValues;
+    QString domainCheckExpression;
+    QVector<TableColumnCompositeField> compositeFields;
+    QString catalogTypeCastName;
     bool operator==(const TableColumn& c)const{return std::tie(originalName,name,type,defaultExpression,attributes,protectedReason,comment,generatedExpression,generation,collation,defaultConstraint,autoIncrement,nullable,primaryKey)==std::tie(c.originalName,c.name,c.type,c.defaultExpression,c.attributes,c.protectedReason,c.comment,c.generatedExpression,c.generation,c.collation,c.defaultConstraint,c.autoIncrement,c.nullable,c.primaryKey);}
     bool operator!=(const TableColumn& c)const{return !(*this==c);}
 };

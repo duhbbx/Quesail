@@ -16,6 +16,11 @@ constexpr unsigned kPgAttrParallel = 1u << 1;
 constexpr unsigned kPgAttrCost = 1u << 2;
 constexpr unsigned kPgAttrRows = 1u << 3;
 constexpr unsigned kPgAttrSupport = 1u << 4;
+constexpr unsigned kPgAttrFenced = 1u << 5;
+constexpr unsigned kPgAttrShippable = 1u << 6;
+constexpr unsigned kPgAttrPackage = 1u << 7;
+constexpr unsigned kPgAttrPipelined = 1u << 8;
+constexpr unsigned kPgAttrResultCache = 1u << 9;
 
 class RoutineAttrCursor {
 public:
@@ -103,10 +108,73 @@ private:
 bool tryParsePostgresCorpusAttribute(const std::vector<Token> &tokens,
                                      std::size_t &at,
                                      bool isFunction,
+                                     bool supportsOpenGaussAttrs,
                                      std::optional<Diagnostic> &diagnosticOut,
                                      unsigned &seenMask) {
   RoutineAttrCursor p(tokens, at);
   const auto &first = p.token();
+
+  if (supportsOpenGaussAttrs) {
+    if (p.is("FENCED") || (p.is("NOT") && p.is("FENCED", 1))) {
+      if (seenMask & kPgAttrFenced) {
+        diagnosticOut = p.error(DiagnosticCode::InvalidQueryShape, first.range,
+                                "duplicate or conflicting FENCED attribute");
+        return true;
+      }
+      p.eat("NOT");
+      p.eat("FENCED");
+      seenMask |= kPgAttrFenced;
+      return true;
+    }
+    if (p.is("SHIPPABLE") || (p.is("NOT") && p.is("SHIPPABLE", 1))) {
+      if (seenMask & kPgAttrShippable) {
+        diagnosticOut = p.error(DiagnosticCode::InvalidQueryShape, first.range,
+                                "duplicate or conflicting SHIPPABLE attribute");
+        return true;
+      }
+      p.eat("NOT");
+      p.eat("SHIPPABLE");
+      seenMask |= kPgAttrShippable;
+      return true;
+    }
+    if (p.eat("PACKAGE")) {
+      if (seenMask & kPgAttrPackage) {
+        diagnosticOut = p.error(DiagnosticCode::InvalidQueryShape, first.range,
+                                "duplicate PACKAGE attribute");
+        return true;
+      }
+      seenMask |= kPgAttrPackage;
+      return true;
+    }
+    if (p.eat("PIPELINED")) {
+      if (!isFunction) {
+        diagnosticOut = p.error(DiagnosticCode::InvalidQueryShape, first.range,
+                                "PIPELINED applies only to functions");
+        return true;
+      }
+      if (seenMask & kPgAttrPipelined) {
+        diagnosticOut = p.error(DiagnosticCode::InvalidQueryShape, first.range,
+                                "duplicate PIPELINED attribute");
+        return true;
+      }
+      seenMask |= kPgAttrPipelined;
+      return true;
+    }
+    if (p.eat("RESULT_CACHE")) {
+      if (!isFunction) {
+        diagnosticOut = p.error(DiagnosticCode::InvalidQueryShape, first.range,
+                                "RESULT_CACHE applies only to functions");
+        return true;
+      }
+      if (seenMask & kPgAttrResultCache) {
+        diagnosticOut = p.error(DiagnosticCode::InvalidQueryShape, first.range,
+                                "duplicate RESULT_CACHE attribute");
+        return true;
+      }
+      seenMask |= kPgAttrResultCache;
+      return true;
+    }
+  }
 
   if (p.is("LEAKPROOF") || (p.is("NOT") && p.is("LEAKPROOF", 1))) {
     if (!isFunction) {

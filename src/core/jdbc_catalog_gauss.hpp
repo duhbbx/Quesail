@@ -51,7 +51,7 @@ inline bool tryLoadGaussJdbcSchemas(Database &db,
     try {
         const auto rows = db.execute(
             QStringLiteral(
-                "SELECT nspname FROM pg_catalog.pg_namespace "
+                "SELECT nspname, pg_catalog.obj_description(oid,'pg_namespace') FROM pg_catalog.pg_namespace "
                 "WHERE nspname NOT LIKE 'pg_temp_%' AND nspname NOT LIKE 'pg_toast_temp_%' "
                 "ORDER BY nspname"),
             {10000, 4 * 1024 * 1024, 4096}, cancel);
@@ -73,7 +73,7 @@ inline bool tryLoadGaussJdbcSchemas(Database &db,
             node.schema = name;
             node.object.clear();
             node.detail.clear();
-            node.comment.clear();
+            node.comment = row.value(1).toString();
             node.expandable = true;
             out.nodes.push_back(std::move(node));
         }
@@ -187,8 +187,17 @@ inline void supplementGaussJdbcMetadataRelations(Database &db,
         for (const auto &row : rows.rows) {
             const QString owner = row.value(0).toString();
             const QString name = row.value(1).toString();
-            if (owner.isEmpty() || name.isEmpty() || relations.contains({owner, name}))
+            if (owner.isEmpty() || name.isEmpty())
                 continue;
+            if (const auto existing = relations.constFind({owner, name}); existing != relations.cend()) {
+                auto &existingObj = out.objects[*existing];
+                if (existingObj.comments.isEmpty()) {
+                    const QString fetched = row.value(3).toString();
+                    if (!fetched.isEmpty())
+                        existingObj.comments = fetched;
+                }
+                continue;
+            }
             MetadataObject object;
             object.database = out.database;
             object.schema = owner;

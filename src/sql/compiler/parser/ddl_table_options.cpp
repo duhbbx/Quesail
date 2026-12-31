@@ -792,13 +792,13 @@ void Parser::defaultSequenceOptions(ModelDdl &d, bool alter) {
     } else if ((compactOptions || g.h2 || db2 || syn.isTiDb) && eat("NOCACHE")) {
       kind = SequenceOptionKind::NoCache;
       value = false;
-    } else if ((compactOptions || g.h2 || db2 || syn.isTiDb) && eat("NOCYCLE")) {
+    } else if ((compactOptions || g.h2 || db2 || syn.isTiDb || syn.supportsOpenGaussLargeSequence) && eat("NOCYCLE")) {
       kind = SequenceOptionKind::NoCycle;
       value = false;
-    } else if ((compactOptions || g.h2 || db2 || syn.isTiDb) && eat("NOMINVALUE")) {
+    } else if ((compactOptions || g.h2 || db2 || syn.isTiDb || syn.supportsOpenGaussLargeSequence) && eat("NOMINVALUE")) {
       kind = SequenceOptionKind::NoMinimum;
       value = false;
-    } else if ((compactOptions || g.h2 || db2 || syn.isTiDb) && eat("NOMAXVALUE")) {
+    } else if ((compactOptions || g.h2 || db2 || syn.isTiDb || syn.supportsOpenGaussLargeSequence) && eat("NOMAXVALUE")) {
       kind = SequenceOptionKind::NoMaximum;
       value = false;
     } else if ((oceanBaseOracle || g.oracle || db2) && (at("ORDER") || at("NOORDER"))) {
@@ -824,6 +824,8 @@ void Parser::defaultSequenceOptions(ModelDdl &d, bool alter) {
       if (at("WITH")) fail("OceanBase Oracle uses RESTART START WITH to set a value");
       kind = Option::Restart;
       value = false;
+    } else if (syn.supportsOpenGaussLargeSequence && (eat("GLOBAL") || eat("SESSION"))) {
+      continue;
     } else if (g.postgres && eat("OWNED")) {
       expect("BY");
       if (!eat("NONE")) (void)qualifiedName();

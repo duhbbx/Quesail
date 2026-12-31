@@ -153,6 +153,8 @@ struct MetadataSnapshot {
 };
 using MetadataSnapshotPtr = std::shared_ptr<const MetadataSnapshot>;
 QString effectiveCompletionSchema(const MetadataSnapshot &snapshot);
+bool metadataSnapshotCoversSchema(const MetadataSnapshot &snapshot, const QString &schema);
+QString defaultMetadataSchemaForDriver(DatabaseKind driver);
 // Database and collation facts are scoped to the selected database and a
 // verified snapshot. Explicit compiler overrides retain precedence.
 sql::compiler::ServerVersionOptions compilerVersionsWithMetadata(

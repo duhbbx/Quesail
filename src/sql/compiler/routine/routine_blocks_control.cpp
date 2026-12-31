@@ -786,10 +786,10 @@ void RoutineParser::oracleCursorStatement(ProceduralAstNode &n) {
       }
     }
     if (n.kind == ProceduralKind::CursorFetch) {
-      if (lexed.options.extension == SqlExtension::None || lexed.options.extension == SqlExtension::Dameng)
+      if (routineTraits().supportsOracleCompatCollections)
         completionKeywords({"INTO", "BULK COLLECT INTO"});
       if (eat("BULK")) {
-        if (lexed.options.extension != SqlExtension::None && lexed.options.extension != SqlExtension::Dameng)
+        if (!routineTraits().supportsOracleCompatCollections)
           fail("FETCH BULK COLLECT requires native Oracle PL/SQL", DiagnosticCode::UnsupportedSyntax);
         oracleBulkFetchTargets(n.cursor->oracleBulkFetch.emplace());
       } else {
@@ -943,6 +943,7 @@ void RoutineParser::postgresCursorStatement(ProceduralAstNode &statement) {
       const bool countPossible = !move || move->direction == PgCursorDirection::Forward ||
                                         move->direction == PgCursorDirection::Backward;
       const auto cursorSpelling = token(1).kind == TokenKind::End || is("INTO", 1) ||
+                                  (routineTraits().supportsOpenGaussPlSqlCompat && is("BULK", 1)) ||
                                   is(";", 1) || is(".", 1);
       if (move && !move->all && countPossible && eat("ALL")) move->all = true;
       if (countRequired || ((!move || !move->all) && countPossible &&
@@ -963,8 +964,12 @@ void RoutineParser::postgresCursorStatement(ProceduralAstNode &statement) {
       postgresCursorVariable(statement);
       statement.cursor->movement = move;
       if (fetch) {
-        need("INTO");
-        dynamicDestinationList(statement.cursor->destinations, "FETCH INTO");
+        if (routineTraits().supportsOpenGaussPlSqlCompat && eat("BULK")) {
+          oracleBulkFetchTargets(statement.cursor->oracleBulkFetch.emplace());
+        } else {
+          need("INTO");
+          dynamicDestinationList(statement.cursor->destinations, "FETCH INTO");
+        }
       }
     }
     need(";");
@@ -1132,8 +1137,7 @@ void RoutineParser::selectTargets(ProceduralAstNode &n, std::size_t begin, std::
       if (firebird()) fail("Firebird PSQL SELECT requires INTO destinations");
       return;
     }
-    if (dialectRoutineTraits(lexed.dialect).isOracleEngine &&
-        (lexed.options.extension == SqlExtension::None || lexed.options.extension == SqlExtension::Dameng) &&
+    if (routineTraits().supportsOracleCompatBulkSelect &&
         into > select + 2 && structuralSpelling(tokens[into - 2]) == "BULK" &&
         structuralSpelling(tokens[into - 1]) == "COLLECT") {
       n.oracleBulkSelect = true;

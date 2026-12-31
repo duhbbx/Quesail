@@ -77,12 +77,13 @@ TableDefinition readFirebirdTable(Database& db, const CatalogNode& node,
         firebirdFieldTypeSql() + ", COALESCE(r.RDB$NULL_FLAG,f.RDB$NULL_FLAG,0), "
         "r.RDB$DEFAULT_SOURCE,r.RDB$DESCRIPTION,r.RDB$IDENTITY_TYPE,f.RDB$COMPUTED_SOURCE,"
         "COALESCE(f.RDB$SYSTEM_FLAG,0),TRIM(TRAILING FROM r.RDB$FIELD_SOURCE), "
-        "r.RDB$COLLATION_ID,TRIM(TRAILING FROM cs.RDB$CHARACTER_SET_NAME) "
+        "r.RDB$COLLATION_ID,TRIM(TRAILING FROM cs.RDB$CHARACTER_SET_NAME),f.RDB$VALIDATION_SOURCE "
         "FROM RDB$RELATION_FIELDS r JOIN RDB$FIELDS f ON f.RDB$FIELD_NAME=r.RDB$FIELD_SOURCE "
         "LEFT JOIN RDB$TYPES t ON t.RDB$TYPE=f.RDB$FIELD_TYPE AND t.RDB$FIELD_NAME='RDB$FIELD_TYPE' "
         "LEFT JOIN RDB$CHARACTER_SETS cs ON cs.RDB$CHARACTER_SET_ID=f.RDB$CHARACTER_SET_ID "
         "WHERE r.RDB$RELATION_NAME=" + name + " ORDER BY r.RDB$FIELD_POSITION", cancel);
     static const QRegularExpression defaultPrefix(R"(^\s*DEFAULT\b\s*)", QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression checkPrefix(R"(^\s*CHECK\b\s*)", QRegularExpression::CaseInsensitiveOption);
     for (const auto& row : rows.rows) {
         TableColumn column;
         column.name = column.originalName = row[0].toString();
@@ -96,6 +97,8 @@ TableDefinition readFirebirdTable(Database& db, const CatalogNode& node,
         const auto domain = row[8].toString();
         // System-created implicit domains have RDB$ names and may have flag 0.
         if (row[7].toInt() == 0 && !QRegularExpression(R"(^RDB\$[0-9]+$)").match(domain).hasMatch()) {
+            column.resolvedBaseType = row[1].toString();
+            column.domainCheckExpression = row[11].toString().remove(checkPrefix).trimmed();
             column.type = quoteIdentifier(domain, K::Firebird);
         }
         if (column.type == "ARRAY" || column.autoIncrement || !column.generatedExpression.isEmpty())

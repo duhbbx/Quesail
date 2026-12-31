@@ -524,6 +524,27 @@ class SequenceTest final : public QObject {
         QCOMPARE(
             sequenceChangeSql(p, before, n, "CREATE SEQUENCE \"order.id\";"),
             "CREATE SEQUENCE \"sales\".\"order.id\";");
+        {
+            auto og = profile(DatabaseKind::OpenGauss);
+            auto ogNode = node();
+            ogNode.schema = "public";
+            ogNode.object = "seq_order_id";
+            SourceDefinition ogBefore;
+            ogBefore.node = ogNode;
+            const QString largeSql =
+                "CREATE LARGE SEQUENCE IF NOT EXISTS public.seq_order_id "
+                "INCREMENT BY 1 MINVALUE 100000 MAXVALUE 999999999 "
+                "START WITH 100000 CACHE 20 CYCLE;";
+            QCOMPARE(sequenceChangeSql(og, ogBefore, ogNode, largeSql),
+                     "CREATE LARGE SEQUENCE IF NOT EXISTS \"public\".\"seq_order_id\" "
+                     "INCREMENT BY 1 MINVALUE 100000 MAXVALUE 999999999 "
+                     "START WITH 100000 CACHE 20 CYCLE;");
+            const QString alterLarge =
+                "ALTER LARGE SEQUENCE IF EXISTS public.seq_order_id CACHE 50;";
+            ogBefore.exists = true;
+            QCOMPARE(sequenceChangeSql(og, ogBefore, ogNode, alterLarge),
+                     "ALTER LARGE SEQUENCE IF EXISTS \"public\".\"seq_order_id\" CACHE 50;");
+        }
         for (const auto &bad : QStringList{
                  "CREATE SEQUENCE sales.other",
                  "CREATE SEQUENCE other.\"order.id\"",

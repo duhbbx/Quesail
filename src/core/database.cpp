@@ -199,11 +199,9 @@ QString normalizeSqliteDatabasePath(const QString &rawPath) {
         throw std::runtime_error("WSL SQLite 路径缺少有效的目标文件路径");
 
 #ifdef Q_OS_WIN
-    return QStringLiteral("\\\\wsl.localhost\\") + distro + QLatin1Char('\\') +
-           cleanSegments.join(QLatin1Char('\\'));
+    return QStringLiteral("\\\\wsl.localhost\\") + distro + QLatin1Char('\\') + cleanSegments.join(QLatin1Char('\\'));
 #else
-    return QStringLiteral("/wsl.localhost/") + distro + QLatin1Char('/') +
-           cleanSegments.join(QLatin1Char('/'));
+    return QStringLiteral("/wsl.localhost/") + distro + QLatin1Char('/') + cleanSegments.join(QLatin1Char('/'));
 #endif
 }
 
@@ -251,7 +249,7 @@ void validate(const QString& query, sql::Dialect dialect,bool definitionMode=fal
     if (definitionMode && sql::isCompoundDefinition(std::string_view(bytes.constData(),bytes.size()),dialect)) return;
     if (!sql::isSingleStatement(std::string_view(bytes.constData(), bytes.size()), dialect, error)) fail(QString::fromStdString(error));
 }
-class SQLiteDatabase final : public Database, private IStorageInspector {
+class SQLiteDatabase final : public Database, private IStorageInspector, private ITableDesigner {
     sqlite3* db_ = nullptr;
     bool agentRead_ = false;
 
@@ -332,7 +330,7 @@ public:
         });
         return executeBound(query, parameters, limits, cancel);
     }
-    void *queryTrait(DriverTraitId id) override { return id == DriverTraitId::StorageInspector ? static_cast<IStorageInspector *>(this) : nullptr; }
+    void *queryTrait(DriverTraitId id) override { if (id == DriverTraitId::StorageInspector) return static_cast<IStorageInspector *>(this); if (id == DriverTraitId::TableDesigner) return static_cast<ITableDesigner *>(this); return nullptr; } bool supportsTransactionalDdl() const override { return true; } QString quoteIdentifier(const QString &name) const override { QString s = name; s.replace(QLatin1Char('"'), QStringLiteral("\"\"")); return QLatin1Char('"') + s + QLatin1Char('"'); }
     bool inspectStorageUsage(const StorageInspectionRequest &req, const Cancellation &cancel, DatabaseStorageSnapshot &out) override { detail::collectFileDbStorageSnapshot(*this, req.profile, cancel, out); return true; }
     QueryResult executeBound(const QString& query,const QVector<QVariant>& parameters,QueryLimits limits,const Cancellation& cancel) override {
         validate(query, sql::Dialect::SQLite,definitionMode_); Collector c(limits); c.preview = &preview_;
@@ -414,7 +412,7 @@ QString postgresResultType(Oid oid,int modifier) {
     default:return QString("OID %1").arg(oid);
     }
 }
-class PostgresDatabase final : public Database {
+class PostgresDatabase final : public Database, private ITableDesigner {
     const DatabaseKind driver_;
     const bool streamingReadOnly_;
     PGconn* db_ = nullptr;
@@ -433,6 +431,7 @@ class PostgresDatabase final : public Database {
         if (auto* request = PQgetCancel(db_)) { char error[256]; PQcancel(request, error, sizeof error); PQfreeCancel(request); }
     }
 public:
+    void *queryTrait(DriverTraitId id) override { return id == DriverTraitId::TableDesigner ? static_cast<ITableDesigner *>(this) : nullptr; } bool supportsTransactionalDdl() const override { return true; } QString quoteIdentifier(const QString &name) const override { QString s = name; s.replace(QLatin1Char('"'), QStringLiteral("\"\"")); return QLatin1Char('"') + s + QLatin1Char('"'); }
     explicit PostgresDatabase(const ConnectionProfile& p):driver_(p.driver),streamingReadOnly_(isStreamingSql(p.driver) && p.readOnly),codec_(connectionCharset(p).compare("LATIN1",Qt::CaseInsensitive)==0?"ISO-8859-1":connectionCharset(p)),readTimeout_(p.advanced.readTimeout),writeTimeout_(p.advanced.writeTimeout) {
         const auto hasControlChars = [](const QString &value) {
             for (const QChar ch : value) {
@@ -802,7 +801,7 @@ void ensureBuiltinMySqlNativePasswordPluginRegistered() noexcept {
 }
 #endif
 
-class MySqlDatabase final : public Database {
+class MySqlDatabase final : public Database, private ITableDesigner {
     MYSQL* db_ = nullptr;
     ClientCodec codec_;
     DatabaseKind kind_;
@@ -821,6 +820,7 @@ class MySqlDatabase final : public Database {
     }
     void interrupted(){broken_=true;abortConnectionSocket();}
 public:
+    void *queryTrait(DriverTraitId id) override { return id == DriverTraitId::TableDesigner ? static_cast<ITableDesigner *>(this) : nullptr; } bool supportsTransactionalDdl() const override { return false; } QString quoteIdentifier(const QString &name) const override { QString s = name; s.replace(QLatin1Char('`'), QStringLiteral("``")); return QLatin1Char('`') + s + QLatin1Char('`'); }
     explicit MySqlDatabase(const ConnectionProfile& p):codec_(effectiveMySqlTextCodecName(p)),kind_(p.driver),
         manticoreReadOnly_(p.driver==DatabaseKind::ManticoreSearch && p.readOnly),readTimeout_(p.advanced.readTimeout) {
         static std::once_flag init;

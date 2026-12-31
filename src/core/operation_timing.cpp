@@ -4,12 +4,14 @@
 #include <QDateTime>
 #include <QMutex>
 #include <QQueue>
+#include <QStringList>
 #include <QThread>
 #include <utility>
 
 namespace quesail {
 namespace {
 constexpr auto header = "time_utc\tthread\toperation\telapsed_ms";
+constexpr int metadataTraceMaxEntries = 256;
 
 const char* operationName(TimedOperation operation) {
     switch (operation) {
@@ -57,7 +59,27 @@ OperationLog& operationLog() {
     static OperationLog log;
     return log;
 }
+
+struct MetadataTraceLog {
+    QMutex mutex;
+    QQueue<QString> entries;
+};
+
+MetadataTraceLog& metadataTraceLog() {
+    static MetadataTraceLog log;
+    return log;
 }
+
+QString sanitizeTraceField(QString text, int maxLen) {
+    text.replace(QLatin1Char('\r'), QLatin1Char(' '));
+    text.replace(QLatin1Char('\n'), QLatin1Char(' '));
+    text.replace(QLatin1Char('\t'), QLatin1Char(' '));
+    text = text.trimmed();
+    if (text.size() > maxLen)
+        text = text.left(maxLen - 3) + QStringLiteral("...");
+    return text;
+}
+} // namespace
 
 void recordOperationTiming(TimedOperation operation, qint64 elapsedMs) {
     if (elapsedMs < operationLogThresholdMs)
@@ -100,4 +122,35 @@ void restoreOperationLog(const QByteArray& report) {
             log.entries.prepend(row);
     }
 }
+
+void recordMetadataTraceEvent(const QString& event, const QString& detail) {
+    const QString time = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+    const QString line = time + QLatin1Char('\t') + sanitizeTraceField(event, 48) +
+                         QLatin1Char('\t') + sanitizeTraceField(detail, 240);
+    auto& log = metadataTraceLog();
+    QMutexLocker lock(&log.mutex);
+    if (log.entries.size() >= metadataTraceMaxEntries)
+        log.entries.dequeue();
+    log.entries.enqueue(line);
 }
+
+QStringList recentMetadataTraceEvents(int maxEntries) {
+    if (maxEntries <= 0)
+        return {};
+    auto& log = metadataTraceLog();
+    QMutexLocker lock(&log.mutex);
+    QStringList out;
+    const int count = int(log.entries.size());
+    const int start = qMax(0, count - maxEntries);
+    out.reserve(count - start);
+    for (int i = start; i < count; ++i)
+        out.push_back(log.entries.at(i));
+    return out;
+}
+
+void clearMetadataTraceEvents() {
+    auto& log = metadataTraceLog();
+    QMutexLocker lock(&log.mutex);
+    log.entries.clear();
+}
+} // namespace quesail

@@ -1,5 +1,6 @@
 #include "routine_internal.hpp"
 #include "quesail/sql/compiler/dialect_routine_traits.hpp"
+#include <cstdint>
 
 namespace quesail::sql::compiler::routine_detail {
 
@@ -323,7 +324,7 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
     } else if (eat("CASE")) {
       caseStatement(n);
     } else if (eat("FOR")) { CstSpanGuard loopGuard(*this, cst::SyntaxKind::LoopStatement, begin); if (queryForAhead()) queryFor(n); else numericFor(n);
-    } else if (dialectRoutineTraits(lexed.dialect).isOracleEngine && is("FORALL") && !is(":=", 1) && !is("=", 1)) {
+    } else if (routineTraits().supportsOracleCompatForall && is("FORALL") && !is(":=", 1) && !is("=", 1)) {
       CstSpanGuard loopGuard(*this, cst::SyntaxKind::LoopStatement, begin);
       n.origin.end = take().range.end;
       oracleForall(n);
@@ -758,12 +759,11 @@ auto RoutineParser::sqlRoutineBlock(bool atomic) -> std::uint32_t {
     return node(std::move(block));
   }
 
-bool tryParsePostgresCorpusAttribute(const std::vector<Token> &, std::size_t &, bool, std::optional<Diagnostic> &, unsigned &);
+bool tryParsePostgresCorpusAttribute(const std::vector<Token> &, std::size_t &, bool, bool, std::optional<Diagnostic> &, unsigned &);
 bool tryParseOracleResultCacheAttribute(const std::vector<Token> &, std::size_t &, std::optional<Diagnostic> &, bool &);
 void RoutineParser::attributes(bool offerDamengEncryption) {
     const bool nativePg = dialectRoutineTraits({lexed.dialect, lexed.options.extension}).isExactPostgresProfile;
     const bool pgCorpusAttrs = dialectRoutineTraits({lexed.dialect, lexed.options.extension}).supportsPostgresCorpusAttributes;
-    unsigned pgCorpusAttrMask = 0;
     bool oracleResultCacheWritten = false;
     std::optional<SourceRange> incompatibleOracleAttribute;
     while (token().kind != TokenKind::End) {
@@ -791,7 +791,8 @@ void RoutineParser::attributes(bool offerDamengEncryption) {
         choices.clear();
         if (!postgresBodyWritten) {
           choices.emplace_back("AS");
-          if (gaussProcedureProfile() && !postgresLanguageWritten) choices.emplace_back("IS");
+          if ((gaussProcedureProfile() || routineTraits().supportsOpenGaussPlSqlCompat) && !postgresLanguageWritten)
+            choices.emplace_back("IS");
         }
         if (!postgresLanguageWritten) choices.emplace_back("LANGUAGE");
         if (!securityModeWritten) choices.emplace_back("SECURITY");
@@ -800,6 +801,10 @@ void RoutineParser::attributes(bool offerDamengEncryption) {
         if (out.model.function && !out.model.postgresStrict) {
           auto &words = completionSite->keywords;
           words.insert(words.end(), {"STRICT", "CALLED ON NULL INPUT", "RETURNS NULL ON NULL INPUT"});
+        }
+        if (routineTraits().supportsOpenGaussRoutineAttributes) {
+          choices.insert(choices.end(), {"FENCED", "NOT FENCED", "SHIPPABLE", "NOT SHIPPABLE", "PACKAGE"});
+          if (out.model.function) choices.emplace_back("PIPELINED");
         }
       }
       const auto &attribute = token();
@@ -838,7 +843,7 @@ void RoutineParser::attributes(bool offerDamengEncryption) {
       }
       if (pgCorpusAttrs) {
         std::optional<Diagnostic> extError;
-        if (tryParsePostgresCorpusAttribute(tokens, at, out.model.function, extError, pgCorpusAttrMask)) {
+        if (tryParsePostgresCorpusAttribute(tokens, at, out.model.function, routineTraits().supportsOpenGaussRoutineAttributes, extError, pgCorpusAttrMask)) {
           if (extError) failAt(extError->range, extError->message, extError->code);
           if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {attribute.range.begin, tokens[at - 1].range.end});
           continue;

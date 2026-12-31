@@ -1,0 +1,394 @@
+case open-gauss-trigger-function-not-fenced-not-shippable routine-valid version=5.0.3 <<SQL
+CREATE OR REPLACE FUNCTION public.audit_customers_trigger()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ NOT FENCED NOT SHIPPABLE
+AS $function$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        INSERT INTO public.audit_log(table_name, operation, record_id, new_data)
+        VALUES (TG_TABLE_NAME, TG_OP, NEW.customer_id, to_json(NEW));
+        RETURN NEW;
+    ELSIF TG_OP = 'UPDATE' THEN
+        INSERT INTO public.audit_log(table_name, operation, record_id, old_data, new_data)
+        VALUES (TG_TABLE_NAME, TG_OP, NEW.customer_id, to_json(OLD), to_json(NEW));
+        RETURN NEW;
+    ELSIF TG_OP = 'DELETE' THEN
+        INSERT INTO public.audit_log(table_name, operation, record_id, old_data)
+        VALUES (TG_TABLE_NAME, TG_OP, OLD.customer_id, to_json(OLD));
+        RETURN OLD;
+    END IF;
+    RETURN NULL;
+END;
+$function$;
+SQL
+
+case open-gauss-function-fenced-shippable-package-pipelined-result-cache routine-valid version=5.0.3 <<SQL
+CREATE OR REPLACE FUNCTION public.og_calc(p_in integer)
+ RETURNS integer
+ LANGUAGE plpgsql
+ FENCED SHIPPABLE PACKAGE PIPELINED RESULT_CACHE
+AS $$
+BEGIN
+    RETURN p_in + 1;
+END;
+$$;
+SQL
+
+case open-gauss-function-duplicate-fenced routine-error InvalidQueryShape version=5.0.3 <<SQL
+CREATE OR REPLACE FUNCTION public.og_dup(p_in integer)
+ RETURNS integer
+ LANGUAGE plpgsql
+ NOT FENCED FENCED
+AS $$
+BEGIN
+    RETURN p_in;
+END;
+$$;
+SQL
+
+case open-gauss-function-duplicate-shippable routine-error InvalidQueryShape version=5.0.3 <<SQL
+CREATE OR REPLACE FUNCTION public.og_dup_ship(p_in integer)
+ RETURNS integer
+ LANGUAGE plpgsql
+ SHIPPABLE NOT SHIPPABLE
+AS $$
+BEGIN
+    RETURN p_in;
+END;
+$$;
+SQL
+
+case open-gauss-procedure-rejects-pipelined routine-error InvalidQueryShape version=5.0.3 <<SQL
+CREATE OR REPLACE PROCEDURE public.og_proc_pipe()
+ LANGUAGE plpgsql
+ PIPELINED
+AS $$
+BEGIN
+    NULL;
+END;
+$$;
+SQL
+
+case open-gauss-procedure-rejects-result-cache routine-error InvalidQueryShape version=5.0.3 <<SQL
+CREATE OR REPLACE PROCEDURE public.og_proc_rc()
+ LANGUAGE plpgsql
+ RESULT_CACHE
+AS $$
+BEGIN
+    NULL;
+END;
+$$;
+SQL
+
+case open-gauss-function-oracle-return-and-is-body routine-valid version=5.0.3 <<SQL
+CREATE OR REPLACE FUNCTION public.og_oracle_fn(p_in integer)
+ RETURN integer
+IS
+    v_res integer;
+BEGIN
+    v_res := p_in * 2;
+    RETURN v_res;
+END;
+SQL
+
+case open-gauss-function-autonomous-transaction-quoted routine-valid version=5.0.3 <<SQL
+CREATE OR REPLACE FUNCTION public.og_auto_tx()
+ RETURNS void
+ LANGUAGE plpgsql
+ NOT FENCED NOT SHIPPABLE
+AS $$
+DECLARE
+    PRAGMA AUTONOMOUS_TRANSACTION;
+    v_id integer := 1;
+BEGIN
+    INSERT INTO public.audit_log(record_id) VALUES (v_id);
+END;
+$$;
+SQL
+
+case open-gauss-procedure-autonomous-transaction-unquoted routine-valid version=5.0.3 <<SQL
+CREATE OR REPLACE PROCEDURE public.og_proc_auto_tx()
+AS
+DECLARE
+    v_id integer := 1;
+    PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+    INSERT INTO public.audit_log(record_id) VALUES (v_id);
+END;
+SQL
+
+case open-gauss-autonomous-transaction-duplicate routine-error InvalidQueryShape version=5.0.3 <<SQL
+CREATE OR REPLACE FUNCTION public.og_auto_dup()
+ RETURNS void
+ LANGUAGE plpgsql
+AS $$
+DECLARE
+    PRAGMA AUTONOMOUS_TRANSACTION;
+    PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+    RETURN;
+END;
+$$;
+SQL
+
+case open-gauss-create-or-replace-trigger valid version=5.0.3 <<SQL
+CREATE OR REPLACE TRIGGER trg_audit_customers
+AFTER INSERT OR UPDATE OR DELETE ON public.customers
+FOR EACH ROW
+EXECUTE PROCEDURE public.audit_customers_trigger();
+SQL
+
+case open-gauss-create-table-enable-row-movement valid version=5.0.3 <<SQL
+CREATE TABLE public.og_part_orders (
+    order_id bigint NOT NULL,
+    order_date date NOT NULL
+)
+PARTITION BY RANGE (order_date) (
+    PARTITION p_2025 VALUES LESS THAN ('2026-01-01'),
+    PARTITION p_max VALUES LESS THAN (MAXVALUE)
+)
+ENABLE ROW MOVEMENT;
+SQL
+
+case open-gauss-create-table-with-disable-row-movement valid version=5.0.3 <<SQL
+CREATE TABLE public.og_row_mv_with (
+    id bigint NOT NULL
+) WITH (orientation = row) DISABLE ROW MOVEMENT;
+SQL
+
+case open-gauss-alter-table-enable-row-movement valid version=5.0.3 <<SQL
+ALTER TABLE public.og_part_orders ENABLE ROW MOVEMENT;
+SQL
+
+case open-gauss-alter-table-disable-row-movement valid version=5.0.3 <<SQL
+ALTER TABLE public.og_part_orders DISABLE ROW MOVEMENT;
+SQL
+
+case open-gauss-create-index-local-partitions valid version=5.0.3 <<SQL
+CREATE INDEX idx_og_part_date ON public.og_part_orders (order_date) LOCAL (
+    PARTITION p_2025 TABLESPACE ts1,
+    PARTITION p_max
+);
+SQL
+
+case open-gauss-create-index-local-subpartitions valid version=5.0.3 <<SQL
+CREATE INDEX idx_og_subpart ON public.og_part_orders (order_date) LOCAL (
+    PARTITION p_2025 (
+        SUBPARTITION sp_1 TABLESPACE ts1,
+        SUBPARTITION sp_2
+    )
+);
+SQL
+
+case open-gauss-create-index-global valid version=5.0.3 <<SQL
+CREATE INDEX idx_og_part_global ON public.og_part_orders (order_id) GLOBAL;
+SQL
+
+case open-gauss-create-index-tablespace-then-local valid version=5.0.3 <<SQL
+CREATE INDEX idx_og_ts_local ON public.og_part_orders (order_date) TABLESPACE pg_default LOCAL (
+    PARTITION p_2025,
+    PARTITION p_max
+);
+SQL
+
+case open-gauss-create-incremental-materialized-view valid version=5.0.3 <<SQL
+CREATE INCREMENTAL MATERIALIZED VIEW public.mv_order_summary WITH (orientation = row) AS
+SELECT order_id, order_date FROM public.og_part_orders;
+SQL
+
+case open-gauss-refresh-incremental-materialized-view valid version=5.0.3 <<SQL
+REFRESH INCREMENTAL MATERIALIZED VIEW public.mv_order_summary;
+SQL
+
+case open-gauss-synonym-create-comment-drop valid version=5.0.3 <<SQL
+CREATE OR REPLACE PUBLIC SYNONYM syn_orders FOR public.orders;
+COMMENT ON SYNONYM syn_orders IS '订单表同义词';
+DROP PUBLIC SYNONYM IF EXISTS syn_orders CASCADE;
+SQL
+
+case open-gauss-directory-create-comment-drop valid version=5.0.3 <<SQL
+CREATE OR REPLACE DIRECTORY export_dir AS '/var/lib/opengauss/export';
+COMMENT ON DIRECTORY export_dir IS '导出目录';
+DROP DIRECTORY IF EXISTS export_dir;
+SQL
+
+case open-gauss-comment-on-package valid version=5.0.3 <<SQL
+COMMENT ON PACKAGE public.pkg_sales IS '销售包';
+SQL
+
+case open-gauss-builtin-oracle-compat-functions valid version=5.0.3 <<SQL
+SELECT
+    NVL(dummy, 'x'),
+    NVL2(dummy, 1, 2),
+    SYSDATE,
+    SYSTIMESTAMP,
+    ADD_MONTHS(CURRENT_DATE, 3),
+    MONTHS_BETWEEN(CURRENT_DATE, DATE '2025-01-01'),
+    LAST_DAY(CURRENT_DATE),
+    NEXT_DAY(CURRENT_DATE, 'MONDAY'),
+    TO_DATE('2025-01-02', 'YYYY-MM-DD'),
+    TO_NUMBER('123.45'),
+    TO_CLOB('hello'),
+    SUBSTRB('abcdef', 1, 3),
+    LENGTHB('abc'),
+    RAWTOHEX(HEXTORAW('0A0B')),
+    REGEXP_SUBSTR('abc123', '[0-9]+'),
+    REGEXP_INSTR('abc123', '[0-9]+'),
+    REGEXP_COUNT('a1b2', '[0-9]'),
+    BITAND(6, 3),
+    EMPTY_BLOB(),
+    EMPTY_CLOB(),
+    SYS_GUID(),
+    NUMTODSINTERVAL(5, 'DAY'),
+    NUMTOYMINTERVAL(2, 'YEAR'),
+    PG_GET_VIEWDEF('public.v_demo'),
+    PG_GET_INDEXDEF('public.idx_demo'),
+    PG_PARTITION_SIZE('public.og_part_orders', 'p_2025'),
+    PG_PARTITION_INDEXES_SIZE('public.og_part_orders', 'p_2025'),
+    GS_PASSWORD_DEADLINE(),
+    GET_HOSTNAME()
+FROM DUAL
+WHERE REGEXP_LIKE('abc123', '^[a-z]+[0-9]+$');
+SQL
+
+case open-gauss-listagg-and-wm-concat valid version=5.0.3 <<SQL
+SELECT LISTAGG(name, ',') WITHIN GROUP (ORDER BY id), WM_CONCAT(name)
+FROM emp;
+SQL
+
+catalog open_gauss_emp <<SQL
+CREATE TABLE emp (id integer, name text, parent_id integer);
+CREATE TABLE emp_archive (id integer);
+SQL
+
+case open-gauss-dual-and-rownum valid version=5.0.3 catalog=open_gauss_emp <<SQL
+SELECT SYSDATE, dummy FROM DUAL;
+SELECT id, name, ROWNUM AS rn FROM emp WHERE ROWNUM <= 10;
+SQL
+
+case open-gauss-merge-oracle-style-where-and-delete valid version=5.0.3 <<SQL
+MERGE INTO target_tbl t
+USING source_tbl s
+ON (t.id = s.id)
+WHEN MATCHED THEN
+    UPDATE SET t.name = s.name, t.amount = s.amount
+    WHERE s.amount > 0
+    DELETE WHERE t.status = 'OBSOLETE'
+WHEN NOT MATCHED THEN
+    INSERT (id, name, amount)
+    VALUES (s.id, s.name, s.amount)
+    WHERE s.amount >= 0;
+SQL
+
+case open-gauss-hierarchical-start-with-connect-by valid version=5.0.3 <<SQL
+SELECT
+    id,
+    name,
+    LEVEL,
+    CONNECT_BY_ROOT name AS root_name,
+    CONNECT_BY_ISLEAF,
+    CONNECT_BY_ISCYCLE,
+    SYS_CONNECT_BY_PATH(name, '/') AS path
+FROM emp
+START WITH parent_id IS NULL
+CONNECT BY NOCYCLE PRIOR id = parent_id
+ORDER SIBLINGS BY name;
+SQL
+
+case open-gauss-hierarchical-connect-by-before-start-with valid version=5.0.3 <<SQL
+SELECT id, LEVEL
+FROM emp
+CONNECT BY PRIOR id = parent_id
+START WITH id = 1;
+SQL
+
+case open-gauss-hierarchical-iscycle-requires-nocycle semantic-error InvalidQueryShape version=5.0.3 catalog=open_gauss_emp <<SQL
+SELECT id, CONNECT_BY_ISCYCLE
+FROM emp
+START WITH parent_id IS NULL
+CONNECT BY PRIOR id = parent_id;
+SQL
+
+case open-gauss-hierarchical-prior-requires-connect-by semantic-error InvalidQueryShape version=5.0.3 catalog=open_gauss_emp <<SQL
+SELECT id, PRIOR name
+FROM emp;
+SQL
+
+case open-gauss-partition-targeted-dml valid version=5.0.3 <<SQL
+SELECT * FROM public.og_part_orders PARTITION (p_2025);
+SELECT * FROM public.og_part_orders PARTITION FOR ('2025-06-01');
+SELECT * FROM public.og_part_orders SUBPARTITION (sp_1);
+INSERT INTO public.og_part_orders PARTITION (p_2025) (order_id, order_date) VALUES (1, DATE '2025-06-01');
+UPDATE public.og_part_orders PARTITION (p_2025) SET order_date = DATE '2025-06-02' WHERE order_id = 1;
+DELETE FROM public.og_part_orders PARTITION (p_2025) WHERE order_id = 1;
+SQL
+
+case open-gauss-routine-pragma-exception-init-and-bulk-collect routine-valid version=5.0.3 <<SQL
+CREATE OR REPLACE PROCEDURE public.og_bulk_demo()
+AS
+DECLARE
+    PRAGMA EXCEPTION_INIT(e_custom, -20001);
+    TYPE t_ids IS TABLE OF integer INDEX BY integer;
+    v_ids t_ids;
+    cur refcursor;
+BEGIN
+    SELECT id BULK COLLECT INTO v_ids FROM emp;
+    OPEN cur FOR SELECT id FROM emp;
+    FETCH cur BULK COLLECT INTO v_ids LIMIT 100;
+    CLOSE cur;
+    FORALL i IN 1..v_ids.COUNT
+        INSERT INTO emp_archive(id) VALUES (v_ids(i));
+END;
+SQL
+
+case open-gauss-routine-varray-and-record-types routine-valid version=5.0.3 <<SQL
+CREATE OR REPLACE FUNCTION public.og_types_demo()
+ RETURN integer
+IS
+    TYPE t_arr IS VARRAY(10) OF integer;
+    TYPE t_rec IS RECORD (id integer, label text);
+    v_arr t_arr;
+    v_rec t_rec;
+BEGIN
+    RETURN 1;
+END;
+SQL
+
+catalog open_gauss_shadow <<SQL
+CREATE TABLE metrics (id integer, level integer, rownum integer);
+SQL
+
+case open-gauss-real-level-and-rownum-columns-not-shadowed valid version=5.0.3 catalog=open_gauss_shadow <<SQL
+SELECT level, rownum FROM metrics WHERE level > 1 AND rownum <= 5;
+SQL
+
+case open-gauss-order-siblings-requires-connect-by semantic-error InvalidQueryShape version=5.0.3 catalog=open_gauss_emp <<SQL
+SELECT id FROM emp ORDER SIBLINGS BY id;
+SQL
+
+case open-gauss-string-indexed-associative-arrays routine-valid version=5.0.3 <<SQL
+CREATE OR REPLACE FUNCTION public.og_str_assoc()
+ RETURN integer
+IS
+    TYPE t_map IS TABLE OF text INDEX BY text;
+    TYPE t_vmap IS TABLE OF integer INDEX BY varchar2(32);
+    v_map t_map;
+    v_vmap t_vmap;
+BEGIN
+    RETURN 1;
+END;
+SQL
+
+case open-gauss-forall-indices-of-save-exceptions routine-valid version=5.0.3 <<SQL
+CREATE OR REPLACE PROCEDURE public.og_forall_variants()
+AS
+DECLARE
+    TYPE t_ids IS TABLE OF integer INDEX BY integer;
+    v_ids t_ids;
+BEGIN
+    SELECT id BULK COLLECT INTO v_ids FROM emp;
+    FORALL i IN INDICES OF v_ids SAVE EXCEPTIONS
+        INSERT INTO emp_archive(id) VALUES (v_ids(i));
+END;
+SQL

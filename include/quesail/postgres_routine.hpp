@@ -5,6 +5,7 @@
 #include "jdbc_routine_call.hpp"
 
 namespace quesail {
+void resolvePostgresRoutineOidIfNeeded(Database&, const ConnectionProfile&, CatalogNode&, const Cancellation&);
 void readPostgresRoutineCall(Database&, const ConnectionProfile&, SourceDefinition&, const Cancellation&,
                              bool genericJdbc = false);
 QString postgresRoutineCallSql(const SourceDefinition&, const QHash<int,JdbcRoutineArgument>& = {});

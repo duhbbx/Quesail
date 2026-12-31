@@ -49,9 +49,17 @@ private slots:
         QVERIFY(db != nullptr);
         QVERIFY(db->hasTrait(DriverTraitId::StorageInspector));
         QVERIFY(!db->hasTrait(DriverTraitId::CatalogProvider));
-        QVERIFY(!db->hasTrait(DriverTraitId::TableDesigner));
+        QVERIFY(db->hasTrait(DriverTraitId::TableDesigner));
         QVERIFY(db->asTrait<ICatalogProvider>() == nullptr);
-        QVERIFY(db->asTrait<ITableDesigner>() == nullptr);
+
+        auto *designer = db->asTrait<ITableDesigner>();
+        QVERIFY(designer != nullptr);
+        QVERIFY(designer->supportsTransactionalDdl());
+        QCOMPARE(designer->quoteIdentifier(QStringLiteral("a\"b")), QStringLiteral("\"a\"\"b\""));
+
+        // Verify EngineRegistry drives supportsDatabaseStorageUsage
+        QVERIFY(supportsDatabaseStorageUsage(DatabaseKind::PostgreSQL));
+        QVERIFY(supportsDatabaseStorageUsage(DatabaseKind::OpenGauss));
 
         auto *inspector = db->asTrait<IStorageInspector>();
         QVERIFY(inspector != nullptr);

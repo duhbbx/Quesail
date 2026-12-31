@@ -1,4 +1,5 @@
 #include "quesail/worker_protocol.hpp"
+#include "quesail/quesail_engine.hpp"
 #include "quesail/rpc_contract_adapters.hpp"
 #include "quesail/worker_migration_hooks.hpp"
 #include "worker_web_sync_rpc.hpp"
@@ -286,7 +287,7 @@ bool isFastLaneMethod(const QString &method) {
            method == QLatin1String("worker.convert_sql") || method == QLatin1String("worker.warm_metadata") ||
            method == QLatin1String("worker.invalidate_metadata") || method == QLatin1String("worker.policy_check") ||
            method == QLatin1String("worker.rollback_plan") || method == QLatin1String("worker.format_sql") ||
-           method == QLatin1String("worker.outline_sql") ||
+           method == QLatin1String("worker.outline_sql") || method == QLatin1String(rpc::kMethodVerifyChangePlan) ||
            method == QLatin1String("worker.export_result") || method == QLatin1String("worker.server_ops_parse") ||
            method == QLatin1String("worker.cancel") || (workerMigrationRpcHook().isFastLane && workerMigrationRpcHook().isFastLane(method)) || isWebSyncFastLaneMethod(method);
 }
@@ -1704,6 +1705,7 @@ struct WorkerRpcServer::Impl {
     std::unique_ptr<LanePool> fastPool;
     std::unique_ptr<LanePool> queryPool;
     std::unique_ptr<DatabaseSessionPool> sessionPool;
+    QuesailEngine engine_{EngineConfig{EngineDeploymentMode::InProcess, true, 64}};
 
     std::mutex metadataCacheMutex;
     QHash<QString, CachedMetadataEntry> metadataCache;
@@ -2413,6 +2415,8 @@ QJsonObject WorkerRpcServer::Impl::executeMethod(const QString &method,
         return handleKillSession(id, params, cancel);
     if (method == QLatin1String("worker.server_ops_parse"))
         return handleServerOpsParse(id, params);
+    if (method == QLatin1String(rpc::kMethodVerifyChangePlan))
+        return engine_.dispatchJsonRpc(QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), id}, {QStringLiteral("method"), method}, {QStringLiteral("params"), params}});
     if (method == QLatin1String("worker.cancel"))
         return handleCancel(id, params);
 
@@ -2974,19 +2978,12 @@ QJsonObject WorkerRpcServer::Impl::handleSchema(const QJsonValue &id,
 }
 
 QJsonObject WorkerRpcServer::Impl::handlePolicyCheck(const QJsonValue &id, const QJsonObject &params) {
-    QString err;
-    const QJsonObject res = rpc::dispatchPolicyCheckJsonRpc(params, &parseWorkerDriverKind, &err);
-    if (!err.isEmpty())
-        return makeRpcErrorObject(id, static_cast<int>(WorkerRpcErrorCode::InvalidParams), err);
-    return makeRpcSuccessObject(id, res);
+    QString err; const QJsonObject res = rpc::dispatchPolicyCheckJsonRpc(params, &parseWorkerDriverKind, &err);
+    return err.isEmpty() ? makeRpcSuccessObject(id, res) : makeRpcErrorObject(id, static_cast<int>(WorkerRpcErrorCode::InvalidParams), err);
 }
-
 QJsonObject WorkerRpcServer::Impl::handleRollbackPlan(const QJsonValue &id, const QJsonObject &params) {
-    QString err;
-    const QJsonObject res = rpc::dispatchRollbackPlanJsonRpc(params, &parseWorkerDriverKind, &err);
-    if (!err.isEmpty())
-        return makeRpcErrorObject(id, static_cast<int>(WorkerRpcErrorCode::InvalidParams), err);
-    return makeRpcSuccessObject(id, res);
+    QString err; const QJsonObject res = rpc::dispatchRollbackPlanJsonRpc(params, &parseWorkerDriverKind, &err);
+    return err.isEmpty() ? makeRpcSuccessObject(id, res) : makeRpcErrorObject(id, static_cast<int>(WorkerRpcErrorCode::InvalidParams), err);
 }
 
 QJsonObject WorkerRpcServer::Impl::handleFormatSql(const QJsonValue &id, const QJsonObject &params) {
@@ -4558,6 +4555,7 @@ QJsonObject WorkerRpcServer::Impl::handleWarmMetadata(const QJsonValue &id,
             metaErr.isEmpty() ? QStringLiteral("failed to collect metadata") : metaErr);
     }
 
+    engine_.ingestMetadataSnapshot(*snapshot);
     int tableCount = 0;
     int routineCount = 0;
     const QJsonObject tablesJson = buildMetadataTablesSummary(*snapshot, &tableCount, &routineCount, schema);

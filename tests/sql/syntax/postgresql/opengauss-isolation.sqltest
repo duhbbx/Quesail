@@ -1,0 +1,63 @@
+case pg-rejects-opengauss-not-fenced routine-error ExpectedToken version=16 <<SQL
+CREATE OR REPLACE FUNCTION public.pg_no_fenced(p_in integer)
+ RETURNS integer
+ LANGUAGE plpgsql
+ NOT FENCED
+AS $$
+BEGIN
+    RETURN p_in;
+END;
+$$;
+SQL
+
+case pg-rejects-opengauss-not-shippable routine-error ExpectedToken version=16 <<SQL
+CREATE OR REPLACE FUNCTION public.pg_no_shippable(p_in integer)
+ RETURNS integer
+ LANGUAGE plpgsql
+ NOT SHIPPABLE
+AS $$
+BEGIN
+    RETURN p_in;
+END;
+$$;
+SQL
+
+case pg-rejects-opengauss-create-incremental-mv unsupported version=16 <<SQL
+CREATE INCREMENTAL MATERIALIZED VIEW public.mv_inc AS SELECT 1;
+SQL
+
+case pg-rejects-opengauss-refresh-incremental-mv syntax-error ExpectedToken version=16 <<SQL
+REFRESH INCREMENTAL MATERIALIZED VIEW public.mv_inc;
+SQL
+
+# Pre-existing PL/pgSQL quirk: DECLARE treats "PRAGMA AUTONOMOUS_TRANSACTION" as a variable/type pair.
+case pg-pragma-autonomous-tx-existing-decl-behavior routine-valid version=16 <<SQL
+CREATE OR REPLACE FUNCTION public.pg_no_auto()
+ RETURNS void
+ LANGUAGE plpgsql
+AS $$
+DECLARE
+    PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+    RETURN;
+END;
+$$;
+SQL
+
+case pg-rejects-opengauss-forall routine-error UnknownColumn version=16 <<SQL
+CREATE OR REPLACE PROCEDURE public.pg_no_forall()
+ LANGUAGE plpgsql
+AS $$
+BEGIN
+    FORALL i IN 1..10
+        INSERT INTO public.t(id) VALUES (i);
+END;
+$$;
+SQL
+
+case pg13-rejects-create-or-replace-trigger syntax-error UnsupportedVersion version=13 <<SQL
+CREATE OR REPLACE TRIGGER trg_pg13
+AFTER INSERT ON public.customers
+FOR EACH ROW
+EXECUTE FUNCTION public.audit_customers_trigger();
+SQL

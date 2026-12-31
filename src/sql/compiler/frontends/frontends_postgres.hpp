@@ -409,6 +409,9 @@ public:
     hooks_.ddl.customConstraintColumns = +[](Parser &p, BasicConstraint<std::string, std::vector<std::string>> &a0) -> bool {
       return static_cast<OpenGaussParser &>(p).customConstraintColumns(a0);
     };
+    hooks_.query.hierarchyClause = +[](Parser &p, ModelStatement &a0) {
+      static_cast<OpenGaussParser &>(p).hierarchyClause(a0);
+    };
   }
 
 private:
@@ -421,6 +424,8 @@ private:
   bool customTableElement(ModelDdl &) override;
   bool customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &) override;
   std::pair<std::string, int> binaryOperator() const override;
+  bool customAliasBoundary() const override;
+  void hierarchyClause(ModelStatement &);
   ExprId specializedValue() override;
 };
 class VastbaseParser final : public PostgreSQLParser {

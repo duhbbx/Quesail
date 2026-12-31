@@ -1619,11 +1619,11 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
         sql = "SELECT procname FROM sysprocedures WHERE owner=" +
               lit(n.schema, p.driver) +
               " AND isproc='p' AND type=1 ORDER BY procname";
-    else
-        sql = "SELECT p.pkgname,p.oid FROM " + postgresPackageTable(p.driver) +
-              " p JOIN " + postgresNamespaceTable(p.driver) +
-              " n ON n.oid=p.pkgnamespace WHERE n.nspname=" +
-              lit(n.schema, p.driver) + " ORDER BY p.pkgname";
+    else {
+        const QString cat = p.driver == K::Kingbase ? "sys_catalog" : p.driver == K::UxDb ? "ux_catalog" : "pg_catalog";
+        const QString tbl = postgresPackageTable(p.driver).section('.', -1);
+        sql = "SELECT p.pkgname,p.oid," + cat + ".obj_description(p.oid,'" + tbl + "') FROM " + postgresPackageTable(p.driver) + " p JOIN " + postgresNamespaceTable(p.driver) + " n ON n.oid=p.pkgnamespace WHERE n.nspname=" + lit(n.schema, p.driver) + " ORDER BY p.pkgname";
+    }
     const auto r = read(db, sql, cancel, {1000, 4 * 1024 * 1024, 65536}, true);
     out.truncated = r.truncated;
     for (const auto &row : r.rows) {
@@ -1632,7 +1632,7 @@ CatalogResult loadPackageCatalog(Database &db, const ConnectionProfile &p,
         node.name = node.object =
             (p.driver == K::MariaDB ? value(r, row, "Name")
                                     : row.value(0).toString());
-        node.key.clear();
+        node.key.clear(); node.comment = postgresPackages(p.driver) && !highGo ? row.value(2).toString() : QString{};
         if (highGo) {
             node.tableProperties["highGoBarePackageSchema"] = row.value(1);
             node.tableProperties["highGoBarePackageName"] = row.value(2);

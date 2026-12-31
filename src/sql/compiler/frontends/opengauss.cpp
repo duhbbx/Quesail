@@ -318,6 +318,11 @@ ExprId OpenGaussParser::specializedValue() {
     const auto lit = take();
     return node(ExprKind::String, {begin, lit.range.end}, lit.value, {}, {});
   }
+  if ((at("SYSDATE") || at("SYSTIMESTAMP")) && !at("(", 1) && !at(".", 1)) {
+    const bool sysdate = at("SYSDATE");
+    const auto tok = take();
+    return node(ExprKind::Call, tok.range, {}, {{sysdate ? "sysdate" : "systimestamp", false, tok.range}}, {});
+  }
   return PostgreSQLParser::specializedValue();
 }
 
@@ -493,6 +498,35 @@ bool OpenGaussParser::customTableElement(ModelDdl &) {
     (void)namePart();
   }
   return true;
+}
+
+bool OpenGaussParser::customAliasBoundary() const {
+  return (at("START") && at("WITH", 1)) || (at("CONNECT") && at("BY", 1));
+}
+
+void OpenGaussParser::hierarchyClause(ModelStatement &select) {
+  if (!customAliasBoundary()) return;
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::OracleHierarchyClause, current().range.begin);
+  auto &tree = select.hierarchy.emplace();
+  const auto condition = [&](std::string_view keyword, ExprId &value, SourceRange &origin) {
+    const auto start = previous().range.begin;
+    expect(keyword);
+    if (keyword == "BY") {
+      tree.noCycle = eat("NOCYCLE");
+      if (tree.noCycle && at("NOCYCLE")) fail("duplicate NOCYCLE in CONNECT BY");
+    }
+    value = expression();
+    requireScalar(value);
+    origin = {start, previous().range.end};
+  };
+  for (int i = 0; i < 2; ++i) {
+    if (!tree.startWith && eat("START")) condition("WITH", tree.startWith, tree.startWithRange);
+    else if (!tree.connectBy && eat("CONNECT")) condition("BY", tree.connectBy, tree.connectByRange);
+    else break;
+  }
+  if (customAliasBoundary())
+    fail("openGauss hierarchical queries accept at most one START WITH and one CONNECT BY");
+  if (at("ORDER") && at("SIBLINGS", 1)) orderBy(select);
 }
 
 std::pair<std::string, int> OpenGaussParser::binaryOperator() const {

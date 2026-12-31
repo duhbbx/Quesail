@@ -19,7 +19,7 @@ void lower(RoutineCompilation &out, const std::string &source,
   for (const auto &directive : out.model.postgresDirectives)
     if (const auto *policy = std::get_if<LocalNamePolicy>(&directive.option))
       postgresLocalPolicy = *policy;
-  const bool dameng = opts.extension == SqlExtension::Dameng;
+  const bool dameng = opts.extension == SqlExtension::Dameng; const bool ogCompat = dialectSemanticTraits(DialectProfile{out.model.dialect, out.model.decl.extension}).supportsOpenGaussOracleCompat;
   std::vector<std::optional<bool>> damengResultSetScopes;
   if (dameng && !completionAt) {
     const auto allowsResults = [&](bool function, const auto &parameters) {
@@ -595,11 +595,11 @@ void lower(RoutineCompilation &out, const std::string &source,
         syntax.varrayLimit ? OracleCollectionKind::Varray : OracleCollectionKind::NestedTable;
     bound.elementRecord.reset();
     const auto binding = [&](const auto &type, auto source, const auto &fields) {
-      return type.anchor == TypeAnchor::None ? resolveDeclaredType(type, referenceEngineDialect(CoreReferenceEngine::Oracle)).type :
+      return type.anchor == TypeAnchor::None ? resolveDeclaredType(type, ogCompat ? out.model.dialect : referenceEngineDialect(CoreReferenceEngine::Oracle)).type :
                                               anchoredType(type, source, fields).first;
     };
     if (syntax.element.anchor == TypeAnchor::None) {
-      bound.element = resolveDeclaredType(syntax.element, referenceEngineDialect(CoreReferenceEngine::Oracle)).type;
+      bound.element = resolveDeclaredType(syntax.element, ogCompat ? out.model.dialect : referenceEngineDialect(CoreReferenceEngine::Oracle)).type;
     } else {
       auto [element, record] = anchoredType(syntax.element, syntax.elementSource, syntax.elementSourceFields);
       bound.element = std::move(element);
@@ -684,7 +684,7 @@ void lower(RoutineCompilation &out, const std::string &source,
   };
   const auto forallCollection = [&](const ModelExpression &value, const SqlType &type)
       -> std::shared_ptr<const OracleCollectionBinding> {
-    if (value.kind != ExprKind::Name || !value.localSymbol) return {};
+    if (value.kind != ExprKind::Name || !value.localSymbol || value.oracleOrEmpty().collectionMethod) return {};
     const auto &symbol = out.model.symbols.at(value.localSymbol);
     if (value.extraOrEmpty().localRecordMember) {
       const auto *field = oracleRecordField(symbol.oracleRecordType,
@@ -1663,7 +1663,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       context.edbAutonomous = out.model.scopes.at(node.scope).edbAutonomous;
       if (oracleIteratorCursorSupport && scalar && containsOracleIteratorClause(text))
         context.oracleIteratorCursors = oracleIteratorCursorContext(node.scope, node.expression.begin);
-      context.oracleBulkSelect = context.oraclePlSql && node.kind == ProceduralKind::Sql;
+      context.oracleBulkSelect = (context.oraclePlSql || ogCompat) && node.kind == ProceduralKind::Sql;
       context.mySqlTriggerRows = mySqlTriggerRows;
       context.sqlServerTriggerTable = sqlServerTrigger ? triggerRows : nullptr;
       context.damengTrigger = damengTrigger ? triggerCondition ? DamengTriggerContext::Condition
@@ -2582,7 +2582,7 @@ void lower(RoutineCompilation &out, const std::string &source,
           };
           return SourceRange{absolute(range.begin), absolute(range.end)};
         };
-        if (!completionAt && q.context.oraclePlSql && (!q.returningInto.empty() || !q.ext().oracleBulkSelectInto.empty())) {
+        if (!completionAt && (q.context.oraclePlSql || ogCompat) && (!q.returningInto.empty() || !q.ext().oracleBulkSelectInto.empty())) {
           const bool bulkSelect = !q.ext().oracleBulkSelectInto.empty();
           const auto &destinations = bulkSelect ? q.ext().oracleBulkSelectInto : q.returningInto;
           const auto expected = bulkSelect ? c->selectArity : std::optional<std::size_t>{q.returning.size()};

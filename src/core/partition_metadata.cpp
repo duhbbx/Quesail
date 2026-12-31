@@ -5,6 +5,7 @@
 #include "quesail/database.hpp"
 #include "quesail/i18n.hpp"
 
+#include <QHash>
 #include <QMap>
 #include <QRegularExpression>
 #include <stdexcept>
@@ -686,18 +687,53 @@ TablePartitionSpec readOpenGaussSpec(Database& db,
     if (parttype == QLatin1String("n") && relkind != QLatin1String("p"))
         return spec;
 
+    // Preload table column names once using PG 9.2-compatible SQL (openGauss
+    // lacks WITH ORDINALITY and LATERAL).
+    QHash<int, QString> attNames;
+    const QString attSql = QStringLiteral(
+                               "SELECT a.attnum, a.attname "
+                               "FROM pg_catalog.pg_attribute a "
+                               "WHERE a.attrelid = %1 AND a.attnum > 0 AND NOT a.attisdropped")
+                               .arg(oid);
+    const auto attRes = runMetaQuery(db, attSql, cancel, true);
+    if (attRes.cancelled)
+        return spec;
+    if (attRes.error.isEmpty()) {
+        for (int i = 0; i < int(attRes.rows.size()); ++i)
+            attNames.insert(attRes.rows.at(i).value(0).toInt(),
+                            attRes.rows.at(i).value(1).toString());
+    }
+    auto resolveAttNums = [&](const QString& raw, bool quote) -> QStringList {
+        QString cleaned = raw.trimmed();
+        if (cleaned.startsWith(QLatin1Char('{')) && cleaned.endsWith(QLatin1Char('}')))
+            cleaned = cleaned.mid(1, int(cleaned.size()) - 2).trimmed();
+        QStringList cols;
+        const auto parts = cleaned.split(QRegularExpression(QStringLiteral(R"([\s,]+)")),
+                                         Qt::SkipEmptyParts);
+        for (const auto& part : parts) {
+            bool ok = false;
+            const int num = part.toInt(&ok);
+            if (!ok || num <= 0)
+                continue;
+            const auto it = attNames.constFind(num);
+            if (it == attNames.constEnd() || it->isEmpty())
+                continue;
+            cols << (quote ? quoteIdentifier(*it, DatabaseKind::OpenGauss) : *it);
+        }
+        return cols;
+    };
+
     // Optional distributed clause via pg_catalog.pgxc_class.
     const QString distSql = QStringLiteral(
                                 "SELECT x.pclocatortype::text, "
-                                "(SELECT string_agg(quote_ident(a.attname), ', ' ORDER BY k.ord) "
-                                " FROM unnest(x.pcattnum::int2[]) WITH ORDINALITY AS k(attnum, ord) "
-                                " JOIN pg_catalog.pg_attribute a ON a.attrelid = x.pcrelid AND a.attnum = k.attnum) "
+                                "COALESCE(pg_catalog.array_to_string(x.pcattnum::int2[], ','), '') "
                                 "FROM pg_catalog.pgxc_class x WHERE x.pcrelid = %1")
                                 .arg(oid);
     const auto distRes = runMetaQuery(db, distSql, cancel, true);
     if (distRes.error.isEmpty() && distRes.rows.size() == 1) {
         const QString loc = distRes.rows.at(0).value(0).toString().toUpper();
-        const QString distCols = distRes.rows.at(0).value(1).toString().trimmed();
+        const QString distCols = resolveAttNums(distRes.rows.at(0).value(1).toString(), true)
+                                     .join(QStringLiteral(", "));
         if (loc == QLatin1String("R"))
             spec.rawPartitionClause = QStringLiteral("DISTRIBUTE BY REPLICATION");
         else if (loc == QLatin1String("N"))
@@ -711,9 +747,7 @@ TablePartitionSpec readOpenGaussSpec(Database& db,
     const QString metaSql = QStringLiteral(
                                 "SELECT p.partstrategy::text, "
                                 "COALESCE(p.interval::text, ''), "
-                                "(SELECT string_agg(a.attname, ',' ORDER BY k.ord) "
-                                " FROM unnest(p.partkey::int2[]) WITH ORDINALITY AS k(attnum, ord) "
-                                " JOIN pg_catalog.pg_attribute a ON a.attrelid = p.parentid AND a.attnum = k.attnum) "
+                                "COALESCE(pg_catalog.array_to_string(p.partkey::int2[], ','), '') "
                                 "FROM pg_catalog.pg_partition p "
                                 "WHERE p.parentid = %1 AND p.parttype = 'r'")
                                 .arg(oid);
@@ -728,11 +762,9 @@ TablePartitionSpec readOpenGaussSpec(Database& db,
     else if (rawStrat == QLatin1String("h")) spec.strategy = PartitionStrategy::Hash;
     else spec.strategy = PartitionStrategy::Range;
     spec.intervalExpression = meta.rows.at(0).value(1).toString().trimmed();
-    const QString keyCsv = meta.rows.at(0).value(2).toString().trimmed();
-    if (!keyCsv.isEmpty()) {
-        spec.keyColumns = keyCsv.split(QLatin1Char(','), Qt::SkipEmptyParts);
+    spec.keyColumns = resolveAttNums(meta.rows.at(0).value(2).toString(), false);
+    if (!spec.keyColumns.isEmpty())
         spec.keyExpression = spec.keyColumns.join(QStringLiteral(", "));
-    }
 
     QString targetParentOid = oid;
     QString targetPartType = QStringLiteral("p");

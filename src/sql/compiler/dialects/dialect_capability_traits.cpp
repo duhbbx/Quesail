@@ -685,7 +685,8 @@ void applyParserOverrides(DialectParserTraits &p, const DialectSpec &spec) noexc
   p.hasCubridParserRules = (d == Dialect::Cubrid);
   p.supportsMySqlOrMariaDbBinary = (p.supportsColonAssign || d == Dialect::MariaDB);
   p.supportsMySqlOrTiDbOption = (p.supportsColonAssign || d == Dialect::TiDB);
-  p.supportsPriorConnectByPrefix = (spec.isFamily(DialectFamily::Oracle) || d == Dialect::Exasol);
+  p.supportsPriorConnectByPrefix = (spec.isFamily(DialectFamily::Oracle) || d == Dialect::Exasol || ext == SqlExtension::EdbAdvancedServer || ext == SqlExtension::OpenGauss);
+  p.supportsOpenGaussConnectByPseudoColumns = (ext == SqlExtension::OpenGauss);
   p.hasGoogleSqlParserRules = (d == Dialect::GoogleSql);
   p.hasSparkSqlSignedLiterals = (d == Dialect::SparkSql);
   p.hasH2ParserRules = (d == Dialect::H2);

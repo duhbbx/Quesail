@@ -138,6 +138,84 @@ int SemanticGraph::edgeCount() const {
     return int(edges_.size());
 }
 
+QJsonObject SemanticGraphStats::toJson() const {
+    QJsonObject obj;
+    obj.insert(QStringLiteral("revision"), static_cast<double>(revision));
+    obj.insert(QStringLiteral("totalNodes"), totalNodes);
+    obj.insert(QStringLiteral("totalEdges"), totalEdges);
+    obj.insert(QStringLiteral("tableCount"), tableCount);
+    obj.insert(QStringLiteral("viewCount"), viewCount);
+    obj.insert(QStringLiteral("columnCount"), columnCount);
+    obj.insert(QStringLiteral("routineCount"), routineCount);
+    obj.insert(QStringLiteral("scriptCount"), scriptCount);
+    obj.insert(QStringLiteral("foreignKeyEdgeCount"), foreignKeyEdgeCount);
+    obj.insert(QStringLiteral("viewSourceEdgeCount"), viewSourceEdgeCount);
+    obj.insert(QStringLiteral("routineEdgeCount"), routineEdgeCount);
+    obj.insert(QStringLiteral("scriptEdgeCount"), scriptEdgeCount);
+    obj.insert(QStringLiteral("objectEdgeCount"), objectEdgeCount);
+    obj.insert(QStringLiteral("storageCoveredNodes"), storageCoveredNodes);
+    obj.insert(QStringLiteral("governanceCoveredNodes"), governanceCoveredNodes);
+    obj.insert(QStringLiteral("lookupCount"), static_cast<double>(lookupCount));
+    obj.insert(QStringLiteral("lookupHits"), static_cast<double>(lookupHits));
+    obj.insert(QStringLiteral("impactQueryCount"), static_cast<double>(impactQueryCount));
+    obj.insert(QStringLiteral("ragQueryCount"), static_cast<double>(ragQueryCount));
+    return obj;
+}
+
+SemanticGraphStats SemanticGraph::stats() const {
+    SemanticGraphStats s;
+    {
+        QReadLocker locker(&lock_);
+        s.revision = revision_;
+        s.totalNodes = int(nodes_.size());
+        s.totalEdges = int(edges_.size());
+        for (auto it = nodes_.constBegin(); it != nodes_.constEnd(); ++it) {
+            const SemanticNode &n = it.value();
+            const EntityKind k = n.id.kind;
+            if (k == EntityKind::Table)
+                ++s.tableCount;
+            else if (k == EntityKind::View || k == EntityKind::MaterializedView)
+                ++s.viewCount;
+            else if (k == EntityKind::Column)
+                ++s.columnCount;
+            else if (k == EntityKind::Routine || k == EntityKind::Trigger)
+                ++s.routineCount;
+            else if (k == EntityKind::Script)
+                ++s.scriptCount;
+            if (n.storage.present)
+                ++s.storageCoveredNodes;
+            if (n.governance.present)
+                ++s.governanceCoveredNodes;
+        }
+        for (int i = 0; i < int(edges_.size()); ++i) {
+            const SemanticEdgeKind ek = edges_.at(i).kind;
+            if (ek == SemanticEdgeKind::ForeignKey)
+                ++s.foreignKeyEdgeCount;
+            else if (ek == SemanticEdgeKind::ViewSource)
+                ++s.viewSourceEdgeCount;
+            else if (ek == SemanticEdgeKind::RoutineReference)
+                ++s.routineEdgeCount;
+            else if (ek == SemanticEdgeKind::ScriptReference)
+                ++s.scriptEdgeCount;
+            else if (ek == SemanticEdgeKind::ObjectReference)
+                ++s.objectEdgeCount;
+        }
+    }
+    s.lookupCount = lookupCount_.load(std::memory_order_relaxed);
+    s.lookupHits = lookupHits_.load(std::memory_order_relaxed);
+    s.impactQueryCount = impactQueryCount_.load(std::memory_order_relaxed);
+    s.ragQueryCount = ragQueryCount_.load(std::memory_order_relaxed);
+    return s;
+}
+
+void SemanticGraph::recordImpactQuery() const {
+    impactQueryCount_.fetch_add(1, std::memory_order_relaxed);
+}
+
+void SemanticGraph::recordRagQuery() const {
+    ragQueryCount_.fetch_add(1, std::memory_order_relaxed);
+}
+
 void SemanticGraph::removeScopeLocked(const QString &scopeKey) {
     QSet<QString> removedNodes;
     for (auto it = nodes_.begin(); it != nodes_.end();) {
@@ -228,29 +306,41 @@ quint64 SemanticGraph::ingestMetadataSnapshot(const MetadataSnapshot &snapshot) 
     if (snapshot.profileId.trimmed().isEmpty())
         return revision();
 
-    QWriteLocker locker(&lock_);
-    const QString scopeKey = deriveScopeKey(snapshot);
+    bool hasViewDefs = false;
+    bool hasRoutineDefs = false;
+    quint64 rev = 0;
+    {
+        QWriteLocker locker(&lock_);
+        const QString scopeKey = deriveScopeKey(snapshot);
 
-    QHash<QString, StorageAspect> preservedStorage;
-    QHash<QString, GovernanceAspect> preservedGovernance;
-    for (auto it = nodes_.constBegin(); it != nodes_.constEnd(); ++it) {
-        if (it.value().sourceScopeKey != scopeKey)
-            continue;
-        if (it.value().storage.present)
-            preservedStorage.insert(it.key(), it.value().storage);
-        if (it.value().governance.present)
-            preservedGovernance.insert(it.key(), it.value().governance);
-    }
+        QHash<QString, StorageAspect> preservedStorage;
+        QHash<QString, GovernanceAspect> preservedGovernance;
+        for (auto it = nodes_.constBegin(); it != nodes_.constEnd(); ++it) {
+            if (it.value().sourceScopeKey != scopeKey)
+                continue;
+            if (it.value().storage.present)
+                preservedStorage.insert(it.key(), it.value().storage);
+            if (it.value().governance.present)
+                preservedGovernance.insert(it.key(), it.value().governance);
+        }
 
-    removeScopeLocked(scopeKey);
-    rebuildAdjacencyLocked();
-    ++revision_;
+        removeScopeLocked(scopeKey);
+        rebuildAdjacencyLocked();
+        ++revision_;
 
-    for (int i = 0; i < int(snapshot.objects.size()); ++i) {
-        const MetadataObject &obj = snapshot.objects.at(i);
-        const EntityKind kind = entityKindFromMetadataString(obj.kind);
-        if (kind == EntityKind::Unknown)
-            continue;
+        for (int i = 0; i < int(snapshot.objects.size()); ++i) {
+            const MetadataObject &obj = snapshot.objects.at(i);
+            const EntityKind kind = entityKindFromMetadataString(obj.kind);
+            if (kind == EntityKind::Unknown)
+                continue;
+            if ((kind == EntityKind::View || kind == EntityKind::MaterializedView) &&
+                !obj.definition.trimmed().isEmpty()) {
+                hasViewDefs = true;
+            }
+            if ((kind == EntityKind::Routine || kind == EntityKind::Trigger) &&
+                !obj.definition.trimmed().isEmpty()) {
+                hasRoutineDefs = true;
+            }
 
         EntityId objId;
         objId.profileId = snapshot.profileId.trimmed();
@@ -368,7 +458,14 @@ quint64 SemanticGraph::ingestMetadataSnapshot(const MetadataSnapshot &snapshot) 
         }
     }
 
-    return revision_;
+        rev = revision_;
+    }
+
+    if (hasViewDefs)
+        rev = ingestSnapshotViewLineage(snapshot);
+    if (hasRoutineDefs)
+        rev = ingestSnapshotRoutineReferences(snapshot);
+    return rev;
 }
 
 quint64 SemanticGraph::attachStorageSnapshot(const DatabaseStorageSnapshot &snapshot) {
@@ -431,6 +528,38 @@ quint64 SemanticGraph::addEdge(const EntityId &from,
     return revision_;
 }
 
+quint64 SemanticGraph::evictScope(const QString &scopeKey) {
+    const QString target = scopeKey.trimmed();
+    if (target.isEmpty())
+        return revision();
+
+    QWriteLocker locker(&lock_);
+    const int beforeNodes = int(nodes_.size());
+    const int beforeEdges = int(edges_.size());
+    removeScopeLocked(target);
+    if (int(nodes_.size()) == beforeNodes && int(edges_.size()) == beforeEdges)
+        return revision_;
+    rebuildAdjacencyLocked();
+    ++revision_;
+    return revision_;
+}
+
+QStringList SemanticGraph::listScripts(const QString &profileId) const {
+    const QString pid = profileId.trimmed();
+    QStringList scripts;
+    QReadLocker locker(&lock_);
+    for (auto it = nodes_.constBegin(); it != nodes_.constEnd(); ++it) {
+        const SemanticNode &n = it.value();
+        if (n.id.kind != EntityKind::Script)
+            continue;
+        if (!pid.isEmpty() && n.id.profileId != pid)
+            continue;
+        scripts.append(n.id.name);
+    }
+    scripts.sort(Qt::CaseInsensitive);
+    return scripts;
+}
+
 quint64 SemanticGraph::evictProfile(const QString &profileId) {
     const QString target = profileId.trimmed();
     if (target.isEmpty())
@@ -477,10 +606,12 @@ std::optional<SemanticNode> SemanticGraph::findNode(const EntityId &id) const {
 }
 
 std::optional<SemanticNode> SemanticGraph::findByKey(const QString &canonicalKey) const {
+    lookupCount_.fetch_add(1, std::memory_order_relaxed);
     QReadLocker locker(&lock_);
     const auto it = nodes_.constFind(canonicalKey);
     if (it == nodes_.constEnd())
         return std::nullopt;
+    lookupHits_.fetch_add(1, std::memory_order_relaxed);
     return it.value();
 }
 
@@ -603,6 +734,38 @@ ImpactSubgraph SemanticGraph::collectImpactSubgraph(const EntityId &seed,
                     const SemanticEdge &ce = edges_.at(outIndices.at(i));
                     if (ce.kind == SemanticEdgeKind::Contains)
                         sourceKeys.append(ce.toKey);
+                }
+            }
+        }
+
+        // Lift impacted dependent columns up to their owning relation so transitive
+        // dependents on the owning view/table (views, routines, scripts) are found.
+        if (cur.key != seedKey && curNodeIt != nodes_.constEnd() &&
+            curNodeIt.value().id.kind == EntityKind::Column) {
+            const auto ownerInIt = incomingIdx_.constFind(cur.key);
+            if (ownerInIt != incomingIdx_.constEnd()) {
+                const auto &ownerInIndices = ownerInIt.value();
+                for (int i = 0; i < int(ownerInIndices.size()); ++i) {
+                    const int edgeIdx = ownerInIndices.at(i);
+                    const SemanticEdge &ce = edges_.at(edgeIdx);
+                    if (ce.kind != SemanticEdgeKind::Contains)
+                        continue;
+                    if (!collectedEdgeIdx.contains(edgeIdx)) {
+                        collectedEdgeIdx.insert(edgeIdx);
+                        result.edges.append(ce);
+                    }
+                    if (visited.contains(ce.fromKey))
+                        continue;
+                    if (int(result.nodes.size()) >= maxNodes) {
+                        result.truncated = true;
+                        return result;
+                    }
+                    const auto ownerNodeIt = nodes_.constFind(ce.fromKey);
+                    if (ownerNodeIt == nodes_.constEnd())
+                        continue;
+                    visited.insert(ce.fromKey);
+                    result.nodes.append(ownerNodeIt.value());
+                    queue.enqueue(QueueItem{ce.fromKey, cur.depth});
                 }
             }
         }

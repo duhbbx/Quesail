@@ -89,7 +89,8 @@ DialectSemanticTraits computeSemanticTraitsFromSpec(const DialectSpec &spec) noe
   t.validatesWarehouseQualify =
       isWarehouseSql(d) || t.isSnowflake || t.isDremio || t.isTeradata;
   t.validatesHierarchy =
-      t.isOracle || t.isExasol || ext == SqlExtension::EdbAdvancedServer;
+      t.isOracle || t.isExasol || ext == SqlExtension::EdbAdvancedServer ||
+      ext == SqlExtension::OpenGauss;
   t.validatesViewColumnNames =
       t.isSqlServer || t.isMySql || t.isMariaDb || t.isOceanBase;
   t.usesScriptContextNames =
@@ -124,6 +125,10 @@ DialectSemanticTraits computeSemanticTraitsFromSpec(const DialectSpec &spec) noe
       t.isH2 || ext == SqlExtension::SpannerPostgres ||
       isDorisGrammar(ext);
   t.usesPostgresOrderAliasRules = t.isPostgres;
+  t.supportsOpenGaussOracleCompat = (ext == SqlExtension::OpenGauss);
+  t.supportsOracleCompatDual = (ext == SqlExtension::EdbAdvancedServer || ext == SqlExtension::OpenGauss);
+  t.supportsOracleCompatCollections = (t.isNativeOracle || ext == SqlExtension::Dameng || ext == SqlExtension::OpenGauss);
+  t.supportsEdbOrOpenGaussHierarchy = (ext == SqlExtension::EdbAdvancedServer || ext == SqlExtension::OpenGauss);
   return t;
 }
 

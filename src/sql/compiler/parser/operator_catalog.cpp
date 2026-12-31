@@ -617,10 +617,52 @@ const std::unordered_map<std::string, Entries> &registry() {
                FunctionVolatility::Stable, text, false, {*text});
 
     addProfile(openGauss, "PG_GET_TABLEDEF", scalar, 1, 1, FunctionVolatility::Stable, text, true);
+    addProfile(openGauss, "PG_GET_VIEWDEF", scalar, 1, 2, FunctionVolatility::Stable, text, true);
+    addProfile(openGauss, "PG_GET_INDEXDEF", scalar, 1, 3, FunctionVolatility::Stable, text, true);
+    addProfile(openGauss, "PG_PARTITION_SIZE", scalar, 2, 2, volatileCall, integer, true);
+    addProfile(openGauss, "PG_PARTITION_INDEXES_SIZE", scalar, 2, 2, volatileCall, integer, true);
+    const auto intervalType = nativeType(TypeFamily::Interval);
+    const auto booleanType = nativeType(TypeFamily::Boolean);
+    addProfile(openGauss, "GS_PASSWORD_DEADLINE", scalar, 0, 0, FunctionVolatility::Stable, intervalType, false);
+    addProfile(openGauss, "GET_HOSTNAME", scalar, 0, 0, FunctionVolatility::Stable, text, false);
     addProfile(openGauss, "WORKING_VERSION_NUM", scalar, 0, 0, volatileCall, int32, true);
     addProfile(openGauss, "INSTR", scalar, 2, 4, FunctionVolatility::Immutable, int32, true,
                {*text, *text, *int32, *int32});
     addProfile(openGauss, "DECODE", scalar, 3, many, FunctionVolatility::Immutable, {}, false);
+    addProfile(openGauss, "NVL", scalar, 2, 2, FunctionVolatility::Immutable, {}, false);
+    addProfile(openGauss, "NVL2", scalar, 3, 3, FunctionVolatility::Immutable, {}, false);
+    SqlType openGaussSysDate;
+    openGaussSysDate.family = TypeFamily::Timestamp;
+    openGaussSysDate.precision = 0;
+    openGaussSysDate.timeZone = TimeZoneKind::Without;
+    openGaussSysDate.nullability = Nullability::NotNull;
+    addProfile(openGauss, "SYSDATE", scalar, 0, 0, FunctionVolatility::Stable,
+               std::make_shared<const SqlType>(openGaussSysDate), false);
+    addProfile(openGauss, "SYSTIMESTAMP", scalar, 0, 1, FunctionVolatility::Stable, timestamp, false);
+    addProfile(openGauss, "ADD_MONTHS", scalar, 2, 2, FunctionVolatility::Immutable, {}, false);
+    addProfile(openGauss, "MONTHS_BETWEEN", scalar, 2, 2, FunctionVolatility::Immutable, decimal, false);
+    addProfile(openGauss, "LAST_DAY", scalar, 1, 1, FunctionVolatility::Immutable, {}, false);
+    addProfile(openGauss, "NEXT_DAY", scalar, 2, 2, FunctionVolatility::Immutable, {}, false);
+    addProfile(openGauss, "TO_DATE", scalar, 1, 3, FunctionVolatility::Stable, {}, false);
+    addProfile(openGauss, "TO_NUMBER", scalar, 1, 3, FunctionVolatility::Immutable, decimal, false);
+    addProfile(openGauss, "TO_CLOB", scalar, 1, 1, FunctionVolatility::Immutable, text, false);
+    addProfile(openGauss, "LISTAGG", agg, 1, many, FunctionVolatility::Immutable, text, false);
+    addProfile(openGauss, "WM_CONCAT", agg, 1, 1, FunctionVolatility::Immutable, text, false);
+    addProfile(openGauss, "SUBSTRB", scalar, 2, 3, FunctionVolatility::Immutable, text, false);
+    addProfile(openGauss, "LENGTHB", scalar, 1, 1, FunctionVolatility::Immutable, int32, false);
+    addProfile(openGauss, "RAWTOHEX", scalar, 1, 1, FunctionVolatility::Immutable, text, false);
+    addProfile(openGauss, "HEXTORAW", scalar, 1, 1, FunctionVolatility::Immutable, binary, false);
+    addProfile(openGauss, "REGEXP_SUBSTR", scalar, 2, 6, FunctionVolatility::Immutable, text, false);
+    addProfile(openGauss, "REGEXP_INSTR", scalar, 2, 7, FunctionVolatility::Immutable, int32, false);
+    addProfile(openGauss, "REGEXP_COUNT", scalar, 2, 4, FunctionVolatility::Immutable, int32, false);
+    addProfile(openGauss, "REGEXP_LIKE", scalar, 2, 3, FunctionVolatility::Immutable, booleanType, false);
+    addProfile(openGauss, "BITAND", scalar, 2, 2, FunctionVolatility::Immutable, integer, false);
+    addProfile(openGauss, "EMPTY_BLOB", scalar, 0, 0, FunctionVolatility::Immutable, binary, false);
+    addProfile(openGauss, "EMPTY_CLOB", scalar, 0, 0, FunctionVolatility::Immutable, text, false);
+    addProfile(openGauss, "SYS_GUID", scalar, 0, 0, volatileCall, text, false);
+    addProfile(openGauss, "SYS_CONNECT_BY_PATH", scalar, 2, 2, FunctionVolatility::Immutable, text, false);
+    addProfile(openGauss, "NUMTODSINTERVAL", scalar, 2, 2, FunctionVolatility::Immutable, intervalType, false);
+    addProfile(openGauss, "NUMTOYMINTERVAL", scalar, 2, 2, FunctionVolatility::Immutable, intervalType, false);
 
     constexpr DialectProfile mariaOracle{Dialect::MariaDB, SqlExtension::MariaDbOracle};
     addProfile(mariaOracle, "DECODE", scalar, 3, many, FunctionVolatility::Immutable, {}, false);

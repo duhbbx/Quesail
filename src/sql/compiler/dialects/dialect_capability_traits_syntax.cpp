@@ -157,6 +157,13 @@ DialectParserSyntaxTraits computeSyntaxTraits(DialectProfile profile) noexcept {
       t.isOracle || t.isH2 || t.isOceanBase || ext == SqlExtension::EdbAdvancedServer ||
       ext == SqlExtension::OpenGauss || (d == Dialect::SparkSql && ext == SqlExtension::None) || d == Dialect::Teradata;
   t.supportsSetOperandParens = !t.isSqlite;
+  t.supportsOpenGaussLargeSequence =
+      ext == SqlExtension::OpenGauss || ext == SqlExtension::Vastbase || ext == SqlExtension::GBase8c;
+  t.supportsIncrementalMaterializedView = (ext == SqlExtension::OpenGauss);
+  t.supportsOpenGaussIndexPartitionScope = (ext == SqlExtension::OpenGauss);
+  t.supportsOracleStyleMergeConditions = (ext == SqlExtension::OpenGauss);
+  t.supportsOrderSiblingsBy = (t.isOracle || ext == SqlExtension::EdbAdvancedServer || ext == SqlExtension::OpenGauss);
+  t.supportsOracleBulkSelect = (t.isNativeOracle || ext == SqlExtension::Dameng || ext == SqlExtension::OpenGauss);
   return t;
 }
 

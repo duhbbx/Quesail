@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/database_storage_usage.hpp"
+#include "quesail/engine_registry.hpp"
 
 #include "quesail/catalog.hpp"
 #include "quesail/database.hpp"
@@ -759,6 +760,8 @@ StorageAlertPolicy storageAlertPolicyFromJson(const QJsonObject &o) {
 bool supportsDatabaseStorageUsage(DatabaseKind kind) {
     if (isNonDatabaseConnection(kind))
         return false;
+    if (const auto manifest = EngineRegistry::instance().find(kind); manifest && manifest->capabilities.storageUsage)
+        return true;
     return isMySqlFamily(kind) || isAnalyticalMySql(kind) ||
            usesNativePostgres(kind) || usesGaussCatalog(kind) || usesPostgresDatabaseCatalogJdbc(kind) ||
            usesOracleSql(kind) || kind == DatabaseKind::Dameng || kind == DatabaseKind::YashanDb ||

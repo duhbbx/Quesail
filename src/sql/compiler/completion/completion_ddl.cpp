@@ -734,7 +734,7 @@ void Completer::keywords() {
       for (const auto &word : inspectionWords) grammarKeyword(word, "inspection keyword", 130);
       return;
     }
-    if(expect==Expect::ExecuteModule || expect==Expect::TriggerFunction || expect==Expect::CatalogObject || expect==Expect::ObjectDeclaration || expect==Expect::WriteColumn || expect==Expect::ReferenceColumn || expect==Expect::ColumnList || expect==Expect::JoinColumn || expect==Expect::OutputColumn)return;
+    if(expect==Expect::Relation || expect==Expect::ExecuteModule || expect==Expect::TriggerFunction || expect==Expect::CatalogObject || expect==Expect::ObjectDeclaration || expect==Expect::WriteColumn || expect==Expect::ReferenceColumn || expect==Expect::ColumnList || expect==Expect::JoinColumn || expect==Expect::OutputColumn)return;
     if (!qualifier.empty() || parameterPrefix || quotedPrefix)
       return;
     const auto &dialectPack = builtinDialectCompletionPack({dialect, options.language.extension});

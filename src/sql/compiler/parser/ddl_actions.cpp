@@ -154,6 +154,10 @@ void Parser::dropDdl(ModelDdl &d) {
     take();
     d.postgresForeignTable = std::make_shared<BasicPgForeignTable<std::string, std::vector<std::string>>>();
   }
+  if (syn.supportsOpenGaussLargeSequence && at("LARGE") && at("SEQUENCE", 1)) {
+    take();
+    d.openGaussLargeSequence = true;
+  }
   d.object = (g.mysql && eat("TABLES")) ? ObjectKind::Table : objectKind();
   if (dropDialectDdl(d)) return;
   if (syn.isNativePostgres &&

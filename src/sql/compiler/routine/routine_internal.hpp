@@ -8,6 +8,7 @@
 #include "oracle_collection.hpp"
 #include "oracle_qualified_iterator.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_routine_traits.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
 #include "mysql_generated.hpp"
 #include "parser.hpp"
@@ -134,8 +135,10 @@ class RoutineParser {
   bool securityModeWritten = false;
   bool postgresVolatilityWritten = false;
   bool postgresLanguageWritten = false, postgresBodyWritten = false;
+  unsigned pgCorpusAttrMask = 0;
 
   bool dameng() const { return lexed.options.extension == SqlExtension::Dameng; }
+  DialectRoutineTraits routineTraits() const { return dialectRoutineTraits(DialectProfile{lexed.dialect, lexed.options.extension}); }
 
   const Token &token(std::size_t n = 0) const {
     return tokens.at(std::min(at + n, tokens.size() - 1));

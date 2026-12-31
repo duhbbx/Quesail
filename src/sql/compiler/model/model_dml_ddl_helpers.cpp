@@ -1098,7 +1098,7 @@ auto Lowering::validateRecursiveMember(const ModelStatement &syntax, const Model
   }
 
 auto Lowering::bindOracleCollectionSubscript(const ModelSelect &query, ModelExpression &call, bool procedural) -> bool {
-    if (!dialectSemanticTraits(activeProfile()).isNativeOracle && activeProfile().extension != SqlExtension::Dameng)
+    if (!dialectSemanticTraits(activeProfile()).supportsOracleCompatCollections)
       return false;
     if (!procedural && names.environment == SemanticEnvironment::Sql &&
         builtinOperator(c.dialect, call.name, call.nameQuoted, call.argumentCount()))
@@ -1236,7 +1236,8 @@ auto Lowering::bindOracleCollectionMethod(const ModelSelect &query, ModelExpress
             return aliasVisible(*scope.query, scope.visible);
           })) return false;
     }
-    const auto *method = oracleCollectionMethodSpec(access.name.back());
+    const bool foldMethod = dialectSemanticTraits(activeProfile()).supportsOpenGaussOracleCompat && (access.nameQuoted.empty() || !access.nameQuoted.back());
+    const auto *method = oracleCollectionMethodSpec(foldMethod ? asciiUpper(access.name.back()) : access.name.back());
     if (!method) {
       if (query.context.environment == SemanticEnvironment::Sql) return false;
       c.report(DiagnosticCode::UnknownRoutine, access.origin, "unknown Oracle collection method: " + access.name.back());

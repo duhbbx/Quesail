@@ -79,6 +79,7 @@ void printAlterDdl(Printer &printer, const DdlAlterHost &host, const ModelStatem
                               bool guard = false) { host.tableIndex(stmt, definition, guard); };
   const bool maria = dialect == referenceEngineDialect(CoreReferenceEngine::MariaDb), tidb = dialectPrinterTraits(dialect).isTiDbEngine;
   put("ALTER ");
+  if (d.openGaussLargeSequence) put("LARGE ");
   object();
   put(" ");
   if (d.ifExists) {

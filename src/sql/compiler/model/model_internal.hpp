@@ -8,6 +8,7 @@
 #include "vitess_vschema.hpp"
 #include "vitess_inspection.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_semantic_traits.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
 #include "aggregate_functions.hpp"
@@ -348,8 +349,7 @@ private:
 
   const ExternalSymbol *oracleCollectionReceiver(const std::vector<std::string> &name,
                                                   std::vector<std::string> &receiver) {
-    if (c.dialect != Dialect::Oracle ||
-        (c.options.extension != SqlExtension::None && c.options.extension != SqlExtension::Dameng) ||
+    if (!dialectSemanticTraits(activeProfile()).supportsOracleCompatCollections ||
         name.size() < 2 || name.size() > 3 ||
         (!names.localScope && names.locals.empty())) return nullptr;
     receiver.assign(name.begin(), std::prev(name.end()));
@@ -364,7 +364,7 @@ private:
     std::vector<std::string> receiver;
     const auto *local = oracleCollectionReceiver(query.routine, receiver);
     if (!local) return false;
-    const auto *method = oracleCollectionMethodSpec(query.routine.back());
+    const auto *method = oracleCollectionMethodSpec(dialectSemanticTraits(activeProfile()).supportsOpenGaussOracleCompat ? asciiUpper(query.routine.back()) : query.routine.back());
     if (!method)
       c.report(DiagnosticCode::UnknownRoutine, query.origin, "unknown Oracle collection method: " + query.routine.back());
     else if (validOracleCollectionMethod(query, *local, *method, query.arguments, true, query.origin))

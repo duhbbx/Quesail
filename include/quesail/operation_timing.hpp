@@ -67,4 +67,8 @@ struct OperationLogSnapshot {
 OperationLogSnapshot operationLogSnapshot(
     quint64 lastSavedRevision = std::numeric_limits<quint64>::max());
 void restoreOperationLog(const QByteArray& report);
+
+void recordMetadataTraceEvent(const QString& event, const QString& detail);
+QStringList recentMetadataTraceEvents(int maxEntries = 64);
+void clearMetadataTraceEvents();
 }

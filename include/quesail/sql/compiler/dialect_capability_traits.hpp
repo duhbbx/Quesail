@@ -281,6 +281,7 @@ struct DialectParserTraits {
   bool supportsMySqlOrMariaDbBinary = false;
   bool supportsMySqlOrTiDbOption = false;
   bool supportsPriorConnectByPrefix = false;
+  bool supportsOpenGaussConnectByPseudoColumns = false;
   bool hasGoogleSqlParserRules = false;
   bool hasSparkSqlSignedLiterals = false;
   bool hasH2ParserRules = false;
@@ -436,6 +437,12 @@ struct DialectParserSyntaxTraits {
   bool supportsTimeZoneTypeModifier = false;
   bool allowsMinusOperator = false;
   bool supportsSetOperandParens = true;
+  bool supportsOpenGaussLargeSequence = false;
+  bool supportsIncrementalMaterializedView = false;
+  bool supportsOpenGaussIndexPartitionScope = false;
+  bool supportsOracleStyleMergeConditions = false;
+  bool supportsOrderSiblingsBy = false;
+  bool supportsOracleBulkSelect = false;
 };
 
 Dialect referenceEngineDialect(CoreReferenceEngine engine) noexcept;

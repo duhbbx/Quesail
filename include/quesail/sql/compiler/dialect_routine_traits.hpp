@@ -46,6 +46,14 @@ struct DialectRoutineTraits {
   bool isExactMySqlProfile = false;
   bool isExactPostgresProfile = false;
   bool isExactOracleProfile = false;
+  bool supportsOpenGaussPlSqlCompat = false;
+  bool supportsOracleCompatCollections = false;
+  bool supportsOracleCompatCollectionIntIndex = false;
+  bool supportsOracleCompatForall = false;
+  bool supportsOracleCompatBulkForallProfile = false;
+  bool supportsOracleCompatBulkSelect = false;
+  bool supportsPostgresSingularReturn = false;
+  bool supportsOpenGaussRoutineAttributes = false;
 };
 
 /**

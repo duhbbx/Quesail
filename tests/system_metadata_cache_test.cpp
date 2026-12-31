@@ -1,4 +1,11 @@
+#include "../src/core/jdbc_catalog_gauss.hpp"
+#include "editor.hpp"
+#include "editor_completion.hpp"
+#include "editor_completion_popup.hpp"
+#include "memory_monitor_dialog.hpp"
 #include "metadata_controller.hpp"
+#include "quesail/operation_timing.hpp"
+#include "query_pane.hpp"
 #include "quesail/database.hpp"
 #include "quesail/metadata_cache.hpp"
 #include "quesail/query_service.hpp"
@@ -8,10 +15,16 @@
 
 #include <QDateTime>
 #include <QFile>
+#include <QFontMetricsF>
+#include <QImage>
+#include <QLabel>
+#include <QPlainTextEdit>
 #include <QSignalSpy>
 #include <QTabWidget>
+#include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QToolButton>
 #include <algorithm>
 #include <atomic>
 #include <functional>
@@ -29,6 +42,12 @@ public:
 
     quesail::QueryResult execute(const QString &sql, quesail::QueryLimits,
                                  const quesail::Cancellation &) override {
+        executedSqls << sql;
+        return handler_ ? handler_(sql) : quesail::QueryResult{};
+    }
+    quesail::QueryResult executeBound(const QString &sql, const QVector<QVariant> &,
+                                      quesail::QueryLimits,
+                                      const quesail::Cancellation &) override {
         executedSqls << sql;
         return handler_ ? handler_(sql) : quesail::QueryResult{};
     }
@@ -949,6 +968,694 @@ private slots:
         }
         QVERIFY(!foundAaaa);
         QVERIFY(foundStatusEnum);
+    }
+
+    void openGaussEmptySchemaFallbackFeedsCompletionUntilExactSchemaReady() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString cachePath = dir.filePath(QStringLiteral("cache.sqlite"));
+
+        quesail::ConnectionProfile profile;
+        profile.id = QStringLiteral("opengauss-fallback-test");
+        profile.name = QStringLiteral("openGauss Fallback");
+        profile.driver = quesail::DatabaseKind::OpenGauss;
+        profile.database = QStringLiteral("test");
+
+        auto emptySchemaSnap = std::make_shared<quesail::MetadataSnapshot>();
+        emptySchemaSnap->profileId = profile.id;
+        emptySchemaSnap->identity = quesail::metadataIdentity(profile);
+        emptySchemaSnap->driver = profile.driver;
+        emptySchemaSnap->database = QStringLiteral("test");
+        emptySchemaSnap->schema = QString{};
+        emptySchemaSnap->key = quesail::metadataKey(profile, QStringLiteral("test"), {});
+        emptySchemaSnap->searchPath = QStringList{QStringLiteral("public")};
+        emptySchemaSnap->verified = true;
+        emptySchemaSnap->tablesComplete = true;
+        emptySchemaSnap->columnsComplete = true;
+        emptySchemaSnap->refreshedMs = QDateTime::currentMSecsSinceEpoch();
+        emptySchemaSnap->objects.push_back(makeRelation(QStringLiteral("test"), QStringLiteral("public"),
+                                                        QStringLiteral("orders"),
+                                                        {{QStringLiteral("id"), QStringLiteral("int4")}},
+                                                        QStringLiteral("table")));
+        {
+            quesail::MetadataStore store(cachePath);
+            store.replace(*emptySchemaSnap);
+        }
+
+        QVERIFY(quesail::metadataSnapshotCoversSchema(*emptySchemaSnap, QStringLiteral("public")));
+        QVERIFY(!quesail::metadataSnapshotCoversSchema(*emptySchemaSnap, QStringLiteral("other_schema")));
+
+        QVector<quesail::ConnectionProfile> profiles{profile};
+        quesail::QueryService service;
+        QTabWidget tabs;
+        MetadataController controller(service, tabs, profiles, cachePath, false);
+
+        auto *pane = new QueryPane(profiles, quesail::WorkspaceTabKind::Query);
+        pane->profileId = profile.id;
+        pane->database = QStringLiteral("test");
+        pane->schema = QStringLiteral("public");
+        pane->editor->setDiagnosticContext(profile.driver, pane->database, pane->schema);
+        tabs.addTab(pane, QStringLiteral("Query"));
+        controller.updateContext(*pane);
+
+        auto *completion = pane->editor->findChild<SqlCompletionController *>();
+        QVERIFY(completion != nullptr);
+        QSignalSpy ready(completion, &SqlCompletionController::ready);
+
+        pane->editor->setPlainText(QStringLiteral("select * FROM or"));
+        pane->editor->moveCursor(QTextCursor::End);
+        auto hasOrders = [&] {
+            ready.clear();
+            completion->request(SqlCompletionController::Activation::Manual);
+            if (!ready.wait(2000)) return false;
+            const auto res = qvariant_cast<EditorCompletionResult>(ready.last().at(0));
+            return std::any_of(res.items.cbegin(), res.items.cend(), [](const auto &item) {
+                return item.label.compare(QLatin1String("orders"), Qt::CaseInsensitive) == 0 &&
+                       item.kind == QLatin1String("table");
+            });
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(hasOrders(), 5000);
+        // Diagnostics/compilerMetadata_ must stay isolated until exact (test, "public") arrives.
+        QVERIFY(pane->editor->compilerMetadataSnapshot() == nullptr);
+
+        // A snapshot from a different non-empty schema ("sales") must still be rejected.
+        auto salesSnap = std::make_shared<quesail::MetadataSnapshot>(*emptySchemaSnap);
+        salesSnap->schema = QStringLiteral("sales");
+        salesSnap->key = quesail::metadataKey(profile, QStringLiteral("test"), QStringLiteral("sales"));
+        salesSnap->objects.clear();
+        salesSnap->objects.push_back(makeRelation(QStringLiteral("test"), QStringLiteral("sales"),
+                                                  QStringLiteral("sales_orders"),
+                                                  {{QStringLiteral("id"), QStringLiteral("int4")}},
+                                                  QStringLiteral("table")));
+        pane->editor->setMetadataSnapshot(salesSnap);
+        QVERIFY(pane->editor->compilerMetadataSnapshot() == nullptr);
+        ready.clear();
+        completion->request(SqlCompletionController::Activation::Manual);
+        QTRY_VERIFY_WITH_TIMEOUT(!ready.isEmpty(), 2000);
+        const auto afterSales = qvariant_cast<EditorCompletionResult>(ready.last().at(0));
+        QVERIFY(std::any_of(afterSales.items.cbegin(), afterSales.items.cend(), [](const auto &item) {
+            return item.label.compare(QLatin1String("orders"), Qt::CaseInsensitive) == 0;
+        }));
+        QVERIFY(std::none_of(afterSales.items.cbegin(), afterSales.items.cend(), [](const auto &item) {
+            return item.label.compare(QLatin1String("sales_orders"), Qt::CaseInsensitive) == 0;
+        }));
+    }
+
+    void sessionLocalAndTransactionKeepCompletionWhileIsolatingDiagnostics() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString cachePath = dir.filePath(QStringLiteral("cache.sqlite"));
+
+        quesail::ConnectionProfile profile;
+        profile.id = QStringLiteral("opengauss-session-test");
+        profile.name = QStringLiteral("openGauss Session");
+        profile.driver = quesail::DatabaseKind::OpenGauss;
+        profile.database = QStringLiteral("test");
+
+        auto snap = std::make_shared<quesail::MetadataSnapshot>();
+        snap->profileId = profile.id;
+        snap->identity = quesail::metadataIdentity(profile);
+        snap->driver = profile.driver;
+        snap->database = QStringLiteral("test");
+        snap->schema = QStringLiteral("public");
+        snap->key = quesail::metadataKey(profile, QStringLiteral("test"), QStringLiteral("public"));
+        snap->searchPath = QStringList{QStringLiteral("public")};
+        snap->verified = true;
+        snap->tablesComplete = true;
+        snap->columnsComplete = true;
+        snap->routinesComplete = true;
+        snap->refreshedMs = QDateTime::currentMSecsSinceEpoch();
+        snap->objects.push_back(makeRelation(QStringLiteral("test"), QStringLiteral("public"),
+                                             QStringLiteral("orders"),
+                                             {{QStringLiteral("id"), QStringLiteral("int4")}},
+                                             QStringLiteral("table")));
+        {
+            quesail::MetadataStore store(cachePath);
+            store.replace(*snap);
+        }
+
+        QVector<quesail::ConnectionProfile> profiles{profile};
+        quesail::QueryService service;
+        QTabWidget tabs;
+        MetadataController controller(service, tabs, profiles, cachePath, false);
+
+        auto *pane = new QueryPane(profiles, quesail::WorkspaceTabKind::Query);
+        pane->profileId = profile.id;
+        pane->database = QStringLiteral("test");
+        pane->schema = QStringLiteral("public");
+        pane->editor->setDiagnosticContext(profile.driver, pane->database, pane->schema);
+        tabs.addTab(pane, QStringLiteral("Query"));
+        controller.updateContext(*pane);
+
+        QTRY_VERIFY_WITH_TIMEOUT(pane->editor->compilerMetadataSnapshot() != nullptr, 5000);
+        auto *completion = pane->editor->findChild<SqlCompletionController *>();
+        QVERIFY(completion != nullptr);
+        QSignalSpy ready(completion, &SqlCompletionController::ready);
+
+        auto completionHasOrders = [&] {
+            pane->editor->setPlainText(QStringLiteral("select * FROM or"));
+            pane->editor->moveCursor(QTextCursor::End);
+            ready.clear();
+            completion->request(SqlCompletionController::Activation::Manual);
+            if (!ready.wait(2000)) return false;
+            const auto res = qvariant_cast<EditorCompletionResult>(ready.last().at(0));
+            return std::any_of(res.items.cbegin(), res.items.cend(), [](const auto &item) {
+                return item.label.compare(QLatin1String("orders"), Qt::CaseInsensitive) == 0;
+            });
+        };
+
+        pane->editor->setMetadataSnapshot(snap);
+        pane->editor->setPlainText(QStringLiteral("SELECT absent FROM public.orders"));
+        QTRY_VERIFY_WITH_TIMEOUT(!pane->editor->diagnostics().isEmpty(), 4000);
+        QVERIFY(completionHasOrders());
+
+        // sessionContextChanged isolates diagnostics but preserves completion.
+        pane->sessionContextChanged = true;
+        controller.updateContext(*pane);
+        QVERIFY(pane->editor->compilerMetadataSnapshot() == nullptr);
+        QVERIFY(pane->editor->diagnostics().isEmpty());
+        QVERIFY(completionHasOrders());
+
+        // Active transaction isolates diagnostics but preserves completion.
+        pane->sessionContextChanged = false;
+        pane->transactionState = quesail::TransactionState::Active;
+        controller.updateContext(*pane);
+        QVERIFY(pane->editor->compilerMetadataSnapshot() == nullptr);
+        QVERIFY(pane->editor->diagnostics().isEmpty());
+        QVERIFY(completionHasOrders());
+    }
+
+    void universalEmptySchemaFallbackWorksAcrossNonPostgresDrivers() {
+        auto makeEmptySnap = [](quesail::DatabaseKind driver, const QString &db,
+                                const QStringList &path, const QString &objSchema) {
+            auto s = std::make_shared<quesail::MetadataSnapshot>();
+            s->profileId = QStringLiteral("fallback-test");
+            s->driver = driver;
+            s->database = db;
+            s->schema = QString{};
+            s->searchPath = path;
+            s->verified = true;
+            s->tablesComplete = true;
+            s->columnsComplete = true;
+            s->refreshedMs = QDateTime::currentMSecsSinceEpoch();
+            if (!objSchema.isEmpty())
+                s->objects.push_back(makeRelation(db, objSchema, QStringLiteral("orders"),
+                                                  {{QStringLiteral("id"), QStringLiteral("int")}},
+                                                  QStringLiteral("table")));
+            return s;
+        };
+
+        QVERIFY(quesail::metadataSnapshotCoversSchema(
+            *makeEmptySnap(quesail::DatabaseKind::Oracle, QStringLiteral("ORCL"),
+                           QStringList{QStringLiteral("HR")}, {}), QStringLiteral("hr")));
+        QVERIFY(!quesail::metadataSnapshotCoversSchema(
+            *makeEmptySnap(quesail::DatabaseKind::Oracle, QStringLiteral("ORCL"),
+                           QStringList{QStringLiteral("HR")}, {}), QStringLiteral("SCOTT")));
+        QVERIFY(quesail::metadataSnapshotCoversSchema(
+            *makeEmptySnap(quesail::DatabaseKind::Dameng, QStringLiteral("DM"),
+                           QStringList{QStringLiteral("SYSDBA")}, {}), QStringLiteral("sysdba")));
+        QVERIFY(quesail::metadataSnapshotCoversSchema(
+            *makeEmptySnap(quesail::DatabaseKind::SQLServer, QStringLiteral("app"),
+                           QStringList{}, QStringLiteral("dbo")), QStringLiteral("DBO")));
+        QVERIFY(quesail::metadataSnapshotCoversSchema(
+            *makeEmptySnap(quesail::DatabaseKind::DuckDb, QStringLiteral("mem"),
+                           QStringList{QStringLiteral("main")}, {}), QStringLiteral("main")));
+        QVERIFY(quesail::metadataSnapshotCoversSchema(
+            *makeEmptySnap(quesail::DatabaseKind::Snowflake, QStringLiteral("DW"),
+                           QStringList{}, QStringLiteral("PUBLIC")), QStringLiteral("public")));
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString cachePath = dir.filePath(QStringLiteral("oracle-fallback.sqlite"));
+        quesail::ConnectionProfile oracle;
+        oracle.id = QStringLiteral("oracle-fallback-test");
+        oracle.name = QStringLiteral("Oracle Fallback");
+        oracle.driver = quesail::DatabaseKind::Oracle;
+        oracle.database = QStringLiteral("ORCL");
+
+        auto snap = makeEmptySnap(oracle.driver, oracle.database,
+                                  QStringList{QStringLiteral("HR")}, QStringLiteral("HR"));
+        snap->profileId = oracle.id;
+        snap->identity = quesail::metadataIdentity(oracle);
+        snap->key = quesail::metadataKey(oracle, oracle.database, {});
+        {
+            quesail::MetadataStore store(cachePath);
+            store.replace(*snap);
+        }
+        QVector<quesail::ConnectionProfile> profiles{oracle};
+        quesail::QueryService service;
+        QTabWidget tabs;
+        MetadataController controller(service, tabs, profiles, cachePath, false);
+        auto *pane = new QueryPane(profiles, quesail::WorkspaceTabKind::Query);
+        pane->profileId = oracle.id;
+        pane->database = oracle.database;
+        pane->schema = QStringLiteral("HR");
+        pane->editor->setDiagnosticContext(oracle.driver, pane->database, pane->schema);
+        tabs.addTab(pane, QStringLiteral("Oracle Query"));
+        controller.updateContext(*pane);
+
+        QTRY_COMPARE_WITH_TIMEOUT(pane->editor->metadataAvailability().state,
+                                  MetadataAvailabilityState::Fallback, 5000);
+        QVERIFY(pane->editor->compilerMetadataSnapshot() == nullptr);
+        QVERIFY(pane->editor->metadataAvailability().diagnosticReport.contains(QLatin1String("fallback(db,\"\")=HIT")));
+    }
+
+    void metadataAvailabilityStatesForceRefreshAndTraceEvents() {
+        quesail::clearMetadataTraceEvents();
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString cachePath = dir.filePath(QStringLiteral("avail.sqlite"));
+
+        quesail::ConnectionProfile profile;
+        profile.id = QStringLiteral("avail-test-pg");
+        profile.name = QStringLiteral("Avail PG");
+        profile.driver = quesail::DatabaseKind::PostgreSQL;
+        profile.database = QStringLiteral("app");
+
+        QVector<quesail::ConnectionProfile> profiles{profile};
+        quesail::QueryService service;
+        QTabWidget tabs;
+        MetadataController controller(service, tabs, profiles, cachePath, true);
+        auto *pane = new QueryPane(profiles, quesail::WorkspaceTabKind::Query);
+        pane->profileId = profile.id;
+        pane->database = QStringLiteral("app");
+        pane->schema = QStringLiteral("public");
+        pane->editor->setDiagnosticContext(profile.driver, pane->database, pane->schema);
+        tabs.addTab(pane, QStringLiteral("PG Query"));
+        controller.updateContext(*pane);
+
+        const auto info = pane->editor->metadataAvailability();
+        QCOMPARE(info.state, MetadataAvailabilityState::Disconnected);
+        QVERIFY(info.isAttention);
+        QVERIFY(!info.completionHint.isEmpty());
+        QVERIFY(info.diagnosticReport.contains(QLatin1String("connected=false")));
+
+        SqlCompletionPopup popup;
+        popup.setMetadataHint(info.completionHint, info.isAttention);
+        QCOMPARE(popup.metadataHint(), info.completionHint);
+
+        tabs.resize(640, 480);
+        tabs.show();
+        pane->editor->setFocus();
+        QVERIFY(QTest::qWaitForWindowExposed(&tabs));
+        pane->editor->showCompletionInfoBanner(info.completionHint, true);
+        auto *banner = pane->editor->findChild<QLabel *>(QStringLiteral("sqlCompletionLoading"));
+        QVERIFY(banner != nullptr);
+        QVERIFY(!banner->text().isEmpty());
+
+        pane->transactionState = quesail::TransactionState::Active;
+        controller.updateContext(*pane);
+        QCOMPARE(pane->editor->metadataAvailability().state,
+                 MetadataAvailabilityState::PausedInTransaction);
+
+        pane->transactionState = quesail::TransactionState::Idle;
+        controller.forceRefreshEditor(pane->editor);
+        const auto traces = quesail::recentMetadataTraceEvents(32);
+        QVERIFY(std::any_of(traces.cbegin(), traces.cend(), [](const QString &line) {
+            return line.contains(QLatin1String("metadata.force_refresh"));
+        }));
+
+        const auto summaries = controller.scopeSummaries();
+        QCOMPARE(summaries.size(), 0);
+    }
+
+    void memoryMonitorDialogDisplaysMetadataScopesAndTrace() {
+        quesail::clearMetadataTraceEvents();
+        quesail::recordMetadataTraceEvent(QStringLiteral("metadata.cache_miss"),
+                                          QStringLiteral("driver=postgresql scope=app.public"));
+        int refreshClicks = 0;
+        MemoryMonitorDialog dialog(
+            [] {
+                WorkspaceMemorySnapshot snap;
+                MetadataScopeRow row;
+                row.connection = QStringLiteral("Local PG");
+                row.driver = QStringLiteral("PostgreSQL");
+                row.database = QStringLiteral("app");
+                row.schema = QStringLiteral("public");
+                row.objectCount = 12;
+                row.columnCount = 64;
+                row.estimatedBytes = 4096;
+                row.state = QStringLiteral("有效");
+                row.remainingTtlSec = 240;
+                snap.metadataScopes.push_back(row);
+                return snap;
+            },
+            [] { return QString{}; },
+            [] { return QString{}; },
+            nullptr,
+            [&] {
+                ++refreshClicks;
+                return QStringLiteral("triggered");
+            });
+        dialog.refreshOverview();
+        auto *table = dialog.findChild<QTableWidget *>(QStringLiteral("metadataScopesTable"));
+        QVERIFY(table != nullptr);
+        QCOMPARE(table->rowCount(), 1);
+        QCOMPARE(table->item(0, 0)->text(), QStringLiteral("Local PG"));
+        QCOMPARE(table->item(0, 2)->text(), QStringLiteral("app.public"));
+
+        auto *trace = dialog.findChild<QPlainTextEdit *>(QStringLiteral("metadataTraceView"));
+        QVERIFY(trace != nullptr);
+        QVERIFY(trace->toPlainText().contains(QLatin1String("metadata.cache_miss")));
+
+        auto *refreshBtn = dialog.findChild<QToolButton *>(QStringLiteral("refreshCurrentMetadataCacheButton"));
+        QVERIFY(refreshBtn != nullptr);
+        refreshBtn->click();
+        QCOMPARE(refreshClicks, 1);
+    }
+
+    void crossDatabaseCacheKeyEdgeCasesCovered() {
+        quesail::clearMetadataTraceEvents();
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString cachePath = dir.filePath(QStringLiteral("edge.sqlite"));
+
+        auto seed = [&](const quesail::ConnectionProfile &p, const QString &db, const QString &schema,
+                        const QString &tableName, bool caseSensitive = true) {
+            auto s = std::make_shared<quesail::MetadataSnapshot>();
+            s->profileId = p.id;
+            s->identity = quesail::metadataIdentity(p);
+            s->driver = p.driver;
+            s->database = db;
+            s->schema = schema;
+            s->caseSensitive = caseSensitive;
+            s->key = quesail::metadataKey(p, db, schema);
+            s->searchPath = QStringList{schema};
+            s->verified = true;
+            s->tablesComplete = true;
+            s->columnsComplete = true;
+            s->refreshedMs = QDateTime::currentMSecsSinceEpoch();
+            s->objects.push_back(makeRelation(db, schema, tableName,
+                                              {{QStringLiteral("id"), QStringLiteral("int")}},
+                                              QStringLiteral("table")));
+            quesail::MetadataStore store(cachePath);
+            store.replace(*s);
+            return s;
+        };
+
+        // 1. BigQuery project.dataset normalization.
+        quesail::ConnectionProfile bq;
+        bq.id = QStringLiteral("bq-edge");
+        bq.driver = quesail::DatabaseKind::BigQuery;
+        bq.database = QStringLiteral("my_proj.analytics");
+        seed(bq, QStringLiteral("my_proj"), QStringLiteral("analytics"), QStringLiteral("events"));
+
+        // 2. Oracle case-insensitive schema match ("HR" -> "hr").
+        quesail::ConnectionProfile ora;
+        ora.id = QStringLiteral("ora-edge");
+        ora.driver = quesail::DatabaseKind::Oracle;
+        ora.database = QStringLiteral("ORCL");
+        seed(ora, QStringLiteral("ORCL"), QStringLiteral("HR"), QStringLiteral("employees"));
+        auto scottSnap = seed(ora, QStringLiteral("ORCL"), QStringLiteral("SCOTT"), QStringLiteral("bonus"));
+
+        // 3. Reverse default-schema fallback (PostgreSQL "public" -> "").
+        quesail::ConnectionProfile pg;
+        pg.id = QStringLiteral("pg-edge");
+        pg.driver = quesail::DatabaseKind::PostgreSQL;
+        pg.database = QStringLiteral("test");
+        seed(pg, QStringLiteral("test"), QStringLiteral("public"), QStringLiteral("orders"));
+        auto salesSnap = seed(pg, QStringLiteral("test"), QStringLiteral("sales"), QStringLiteral("invoices"));
+
+        QVector<quesail::ConnectionProfile> profiles{bq, ora, pg};
+        quesail::QueryService service;
+        QTabWidget tabs;
+        MetadataController controller(service, tabs, profiles, cachePath, false);
+
+        // BigQuery tab with empty pane->schema resolves to ("my_proj", "analytics").
+        auto *bqPane = new QueryPane(profiles, quesail::WorkspaceTabKind::Query);
+        bqPane->profileId = bq.id;
+        bqPane->database = bq.database;
+        bqPane->schema.clear();
+        bqPane->editor->setDiagnosticContext(bq.driver, QStringLiteral("my_proj"), QStringLiteral("analytics"));
+        tabs.addTab(bqPane, QStringLiteral("BQ"));
+        controller.updateContext(*bqPane);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.snapshot(bq, QStringLiteral("my_proj"), QStringLiteral("analytics")) != nullptr, 5000);
+
+        // Warm ("ORCL", "HR") into MetadataController's memory cache (as if an earlier tab loaded it).
+        QVERIFY(controller.requestAssistantObjects(ora, QStringLiteral("ORCL"), QStringLiteral("HR")));
+        QTRY_VERIFY_WITH_TIMEOUT(controller.snapshot(ora, QStringLiteral("ORCL"), QStringLiteral("HR")) != nullptr, 5000);
+
+        // Oracle tab with schema "hr" reuses cached ("ORCL", "HR") for completion only.
+        auto *oraPane = new QueryPane(profiles, quesail::WorkspaceTabKind::Query);
+        oraPane->profileId = ora.id;
+        oraPane->database = QStringLiteral("ORCL");
+        oraPane->schema = QStringLiteral("hr");
+        oraPane->editor->setDiagnosticContext(ora.driver, QStringLiteral("ORCL"), QStringLiteral("hr"));
+        tabs.addTab(oraPane, QStringLiteral("Oracle"));
+        controller.updateContext(*oraPane);
+        QTRY_COMPARE_WITH_TIMEOUT(oraPane->editor->metadataAvailability().state,
+                                  MetadataAvailabilityState::Fallback, 5000);
+        QVERIFY(oraPane->editor->compilerMetadataSnapshot() == nullptr);
+        QVERIFY(oraPane->editor->metadataAvailability().diagnosticReport.contains(QLatin1String("fallback(case)=HIT")));
+        // Wrong schema ("SCOTT") must be rejected universally and recorded in trace log.
+        oraPane->editor->setMetadataSnapshot(scottSnap);
+        const auto traces = quesail::recentMetadataTraceEvents(32);
+        QVERIFY(std::any_of(traces.cbegin(), traces.cend(), [](const QString &line) {
+            return line.contains(QLatin1String("metadata.snapshot_rejected"));
+        }));
+
+        // PostgreSQL tab with empty schema reuses cached ("test", "public") for completion only.
+        auto *pgPane = new QueryPane(profiles, quesail::WorkspaceTabKind::Query);
+        pgPane->profileId = pg.id;
+        pgPane->database = QStringLiteral("test");
+        pgPane->schema.clear();
+        pgPane->editor->setDiagnosticContext(pg.driver, QStringLiteral("test"), {});
+        tabs.addTab(pgPane, QStringLiteral("PG"));
+        controller.updateContext(*pgPane);
+        QTRY_COMPARE_WITH_TIMEOUT(pgPane->editor->metadataAvailability().state,
+                                  MetadataAvailabilityState::Fallback, 5000);
+        QVERIFY(pgPane->editor->compilerMetadataSnapshot() == nullptr);
+        QVERIFY(pgPane->editor->metadataAvailability().diagnosticReport.contains(QLatin1String("fallback(defaultSchema)=HIT")));
+        // Non-default schema ("sales") must NOT leak into empty schema.
+        pgPane->editor->setMetadataSnapshot(salesSnap);
+        QVERIFY(pgPane->editor->compilerMetadataSnapshot() == nullptr);
+
+        // SqlCompletionController accepts case-insensitive database match when !caseSensitive.
+        quesail::ConnectionProfile ms;
+        ms.id = QStringLiteral("ms-edge");
+        ms.driver = quesail::DatabaseKind::SQLServer;
+        ms.database = QStringLiteral("App");
+        auto msSnap = seed(ms, QStringLiteral("App"), QStringLiteral("dbo"), QStringLiteral("users"), false);
+        SqlEditor msEditor;
+        msEditor.setDiagnosticContext(quesail::DatabaseKind::SQLServer, QStringLiteral("app"), QStringLiteral("dbo"));
+        msEditor.setMetadataSnapshot(msSnap, {});
+        auto *msComp = msEditor.findChild<SqlCompletionController *>();
+        QVERIFY(msComp != nullptr);
+        QSignalSpy msReady(msComp, &SqlCompletionController::ready);
+        msEditor.setPlainText(QStringLiteral("SELECT * FROM us"));
+        msEditor.moveCursor(QTextCursor::End);
+        msComp->request(SqlCompletionController::Activation::Manual);
+        QTRY_VERIFY_WITH_TIMEOUT(!msReady.isEmpty(), 4000);
+        const auto msRes = qvariant_cast<EditorCompletionResult>(msReady.last().at(0));
+        QVERIFY(std::any_of(msRes.items.cbegin(), msRes.items.cend(), [](const auto &item) {
+            return item.label.compare(QLatin1String("users"), Qt::CaseInsensitive) == 0;
+        }));
+
+        // Offline exact snapshot loaded from disk must show neutral local-cache hint (never "暂缺" warning).
+        quesail::ConnectionProfile offlinePg;
+        offlinePg.id = QStringLiteral("pg-offline-cache");
+        offlinePg.driver = quesail::DatabaseKind::PostgreSQL;
+        offlinePg.database = QStringLiteral("test");
+        seed(offlinePg, QStringLiteral("test"), QStringLiteral("public"), QStringLiteral("orders"));
+        QVector<quesail::ConnectionProfile> offlineProfiles{offlinePg};
+        MetadataController offlineCtrl(service, tabs, offlineProfiles, cachePath, true);
+        auto *offlinePane = new QueryPane(offlineProfiles, quesail::WorkspaceTabKind::Query);
+        offlinePane->profileId = offlinePg.id;
+        offlinePane->database = QStringLiteral("test");
+        offlinePane->schema = QStringLiteral("public");
+        offlinePane->editor->setDiagnosticContext(offlinePg.driver, QStringLiteral("test"), QStringLiteral("public"));
+        tabs.addTab(offlinePane, QStringLiteral("Offline PG"));
+        offlineCtrl.updateContext(*offlinePane);
+        QTRY_VERIFY_WITH_TIMEOUT(offlinePane->editor->metadataAvailability().completionHint.contains(QStringLiteral("使用本地缓存")), 5000);
+        QVERIFY(!offlinePane->editor->metadataAvailability().isAttention);
+        QVERIFY(!offlinePane->editor->metadataAvailability().completionHint.contains(QStringLiteral("暂缺")));
+    }
+
+    void completionPopupPreservesSecondaryDetailAndShowsObjectComments() {
+        quesail::ConnectionProfile profile;
+        profile.id = QStringLiteral("og-comments-popup");
+        profile.driver = quesail::DatabaseKind::OpenGauss;
+        profile.database = QStringLiteral("test");
+
+        quesail::MetadataSnapshot snapshot;
+        snapshot.profileId = profile.id;
+        snapshot.identity = quesail::metadataIdentity(profile);
+        snapshot.driver = profile.driver;
+        snapshot.database = QStringLiteral("test");
+        snapshot.schema = QStringLiteral("public");
+        snapshot.key = quesail::metadataKey(profile, snapshot.database, snapshot.schema);
+        snapshot.tablesComplete = true;
+        snapshot.columnsComplete = true;
+        snapshot.routinesComplete = true;
+        snapshot.commentsRead = true;
+        snapshot.commentsComplete = true;
+        snapshot.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+        snapshot.verified = false;
+
+        quesail::MetadataObject orders;
+        orders.database = snapshot.database;
+        orders.schema = snapshot.schema;
+        orders.name = QStringLiteral("orders");
+        orders.kind = QStringLiteral("table");
+        orders.key = QStringLiteral("table:public:orders");
+        orders.columns.push_back({QStringLiteral("order_id"), QStringLiteral("bigint"), QString{}, 1});
+
+        quesail::MetadataObject customers;
+        customers.database = snapshot.database;
+        customers.schema = snapshot.schema;
+        customers.name = QStringLiteral("customers");
+        customers.kind = QStringLiteral("table");
+        customers.key = QStringLiteral("table:public:customers");
+        customers.comments = QStringLiteral("客户主表（复杂对象示例）");
+        customers.columns.push_back({QStringLiteral("id"), QStringLiteral("bigint"), QString{}, 1});
+
+        quesail::MetadataObject statsView;
+        statsView.database = snapshot.database;
+        statsView.schema = snapshot.schema;
+        statsView.name = QStringLiteral("v_customer_order_stats");
+        statsView.kind = QStringLiteral("view");
+        statsView.key = QStringLiteral("view:public:v_customer_order_stats");
+        statsView.comments = QStringLiteral("客户订单统计视图");
+
+        quesail::MetadataObject summaryFn;
+        summaryFn.database = snapshot.database;
+        summaryFn.schema = snapshot.schema;
+        summaryFn.name = QStringLiteral("customer_order_summary");
+        summaryFn.kind = QStringLiteral("function");
+        summaryFn.key = QStringLiteral("function:public:1001");
+        summaryFn.minArgs = 1;
+        summaryFn.maxArgs = 1;
+        summaryFn.comments = QStringLiteral("客户订单汇总，含窗口函数与 CTE");
+
+        snapshot.objects = {orders, customers, statsView, summaryFn};
+
+        // 1. MetadataStore save/load round-trip preserves table/view/function comments.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString cachePath = dir.filePath(QStringLiteral("comments.sqlite"));
+        quesail::MetadataStore store(cachePath);
+        store.replace(snapshot);
+        auto loaded = store.load(snapshot.key);
+        QVERIFY(loaded != nullptr);
+        QCOMPARE(loaded->objects.size(), 4);
+        QVERIFY(loaded->commentsRead);
+        QVERIFY(loaded->commentsComplete);
+        auto findObj = [&](const QString &name) -> const quesail::MetadataObject * {
+            for (const auto &obj : loaded->objects) {
+                if (obj.name == name) return &obj;
+            }
+            return nullptr;
+        };
+        QVERIFY(findObj(QStringLiteral("customers")) != nullptr);
+        QCOMPARE(findObj(QStringLiteral("customers"))->comments, QStringLiteral("客户主表（复杂对象示例）"));
+        QVERIFY(findObj(QStringLiteral("v_customer_order_stats")) != nullptr);
+        QCOMPARE(findObj(QStringLiteral("v_customer_order_stats"))->comments, QStringLiteral("客户订单统计视图"));
+        QVERIFY(findObj(QStringLiteral("customer_order_summary")) != nullptr);
+        QCOMPARE(findObj(QStringLiteral("customer_order_summary"))->comments, QStringLiteral("客户订单汇总，含窗口函数与 CTE"));
+
+        // 2. supplementGaussJdbcMetadataRelations backfills empty comments without overwriting existing ones.
+        {
+            quesail::MetadataSnapshot backfilled;
+            backfilled.database = QStringLiteral("test");
+            quesail::MetadataObject existingEmpty;
+            existingEmpty.database = QStringLiteral("test");
+            existingEmpty.schema = QStringLiteral("public");
+            existingEmpty.name = QStringLiteral("v_customer_order_stats");
+            existingEmpty.kind = QStringLiteral("view");
+            existingEmpty.key = QStringLiteral("view:public:v_customer_order_stats");
+            quesail::MetadataObject existingKeep;
+            existingKeep.database = QStringLiteral("test");
+            existingKeep.schema = QStringLiteral("public");
+            existingKeep.name = QStringLiteral("customers");
+            existingKeep.kind = QStringLiteral("table");
+            existingKeep.key = QStringLiteral("table:public:customers");
+            existingKeep.comments = QStringLiteral("保留已有注释");
+            backfilled.objects = {existingEmpty, existingKeep};
+            QHash<QPair<QString, QString>, int> relations;
+            relations.insert({QStringLiteral("public"), QStringLiteral("v_customer_order_stats")}, 0);
+            relations.insert({QStringLiteral("public"), QStringLiteral("customers")}, 1);
+
+            MockDatabase mockDb(QStringLiteral("openGauss 5.0.0"), [](const QString &) {
+                quesail::QueryResult res;
+                res.rows.push_back({QStringLiteral("public"), QStringLiteral("v_customer_order_stats"),
+                                    QStringLiteral("view"), QStringLiteral("补齐的视图注释")});
+                res.rows.push_back({QStringLiteral("public"), QStringLiteral("customers"),
+                                    QStringLiteral("table"), QStringLiteral("不应覆盖")});
+                res.rows.push_back({QStringLiteral("public"), QStringLiteral("orders"),
+                                    QStringLiteral("table"), QStringLiteral("新增表注释")});
+                return res;
+            });
+            quesail::jdbc_gauss_detail::supplementGaussJdbcMetadataRelations(
+                mockDb, QStringLiteral("public"), backfilled, relations,
+                std::make_shared<std::atomic_bool>(false));
+            QCOMPARE(backfilled.objects[0].comments, QStringLiteral("补齐的视图注释"));
+            QCOMPARE(backfilled.objects[1].comments, QStringLiteral("保留已有注释"));
+            QCOMPARE(backfilled.objects.size(), 3);
+            QCOMPARE(backfilled.objects[2].comments, QStringLiteral("新增表注释"));
+        }
+
+        // 3. SqlEditor completion surfaces localized "缓存" (not raw "cached") and object comments.
+        SqlEditor editor;
+        editor.setDiagnosticContext(profile.driver, snapshot.database, snapshot.schema);
+        editor.setMetadataSnapshot(loaded, {});
+        editor.resize(960, 560);
+        editor.show();
+        editor.setFocus();
+        QTRY_VERIFY(editor.hasFocus());
+        auto *popup = editor.findChild<SqlCompletionPopup *>();
+        QVERIFY(popup != nullptr);
+        editor.setPlainText(QStringLiteral("SELECT * FROM "));
+        editor.moveCursor(QTextCursor::End);
+        editor.showCompletion();
+        QTRY_VERIFY_WITH_TIMEOUT(popup->isVisible(), 4000);
+
+        bool sawOrders = false;
+        bool sawCustomers = false;
+        bool sawView = false;
+        bool sawFunction = false;
+        for (int row = 0; row < popup->model()->rowCount(); ++row) {
+            const auto idx = popup->model()->index(row, 0);
+            const QString label = idx.data(Qt::DisplayRole).toString();
+            const QString detail = idx.data(CompletionDetailRole).toString();
+            const QString comment = idx.data(CompletionCommentRole).toString();
+            const QString tooltip = idx.data(Qt::ToolTipRole).toString();
+            if (label == QLatin1String("orders")) {
+                sawOrders = true;
+                QVERIFY(detail.contains(QStringLiteral("缓存")));
+                QVERIFY(!detail.contains(QStringLiteral("cached")));
+                QVERIFY(tooltip.contains(QStringLiteral("缓存")));
+                QVERIFY(!tooltip.contains(QStringLiteral("cached")));
+            } else if (label == QLatin1String("customers")) {
+                sawCustomers = true;
+                QCOMPARE(comment, QStringLiteral("客户主表（复杂对象示例）"));
+                QVERIFY(tooltip.contains(QStringLiteral("客户主表（复杂对象示例）")));
+                QVERIFY(!tooltip.contains(QStringLiteral("cached")));
+            } else if (label == QLatin1String("v_customer_order_stats")) {
+                sawView = true;
+                QCOMPARE(comment, QStringLiteral("客户订单统计视图"));
+                QVERIFY(tooltip.contains(QStringLiteral("客户订单统计视图")));
+            } else if (label == QLatin1String("customer_order_summary")) {
+                sawFunction = true;
+                QCOMPARE(comment, QStringLiteral("客户订单汇总，含窗口函数与 CTE"));
+                QVERIFY(detail.contains(QStringLiteral("缓存")));
+                QVERIFY(!detail.contains(QStringLiteral("cached")));
+                QVERIFY(tooltip.contains(QStringLiteral("客户订单汇总，含窗口函数与 CTE")));
+            }
+        }
+        QVERIFY(sawOrders);
+        QVERIFY(sawCustomers);
+        QVERIFY(sawView);
+        QVERIFY(sawFunction);
+
+        const int prefW = popup->preferredWidth(1000);
+        QVERIFY(prefW >= 420);
+        QVERIFY(prefW <= 760);
+        popup->setMetadataHint(QStringLiteral("使用本地缓存 · 连接后自动校验 test.public"), false);
+        popup->resize(prefW, popup->preferredHeight(320));
+        QImage img(popup->size(), QImage::Format_ARGB32);
+        img.fill(Qt::transparent);
+        popup->render(&img);
+        QVERIFY(!img.isNull());
     }
 };
 

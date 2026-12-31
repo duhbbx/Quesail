@@ -56,6 +56,14 @@ DialectRoutineTraits computeRoutineTraitsFromSpec(const DialectSpec &spec) noexc
   t.isExactMySqlProfile = t.isMySqlEngine && noExt;
   t.isExactPostgresProfile = t.isPostgresEngine && noExt;
   t.isExactOracleProfile = t.isOracleEngine && noExt;
+  t.supportsOpenGaussPlSqlCompat = (ext == SqlExtension::OpenGauss);
+  t.supportsOracleCompatCollections = (ext == SqlExtension::None || ext == SqlExtension::Dameng || ext == SqlExtension::OpenGauss);
+  t.supportsOracleCompatCollectionIntIndex = (ext == SqlExtension::Dameng || ext == SqlExtension::OpenGauss);
+  t.supportsOracleCompatForall = (t.isOracleEngine || ext == SqlExtension::OpenGauss);
+  t.supportsOracleCompatBulkForallProfile = (ext == SqlExtension::None || ext == SqlExtension::OpenGauss);
+  t.supportsOracleCompatBulkSelect = ((t.isOracleEngine && (ext == SqlExtension::None || ext == SqlExtension::Dameng)) || ext == SqlExtension::OpenGauss);
+  t.supportsPostgresSingularReturn = (ext == SqlExtension::EdbAdvancedServer || ext == SqlExtension::HighGo || ext == SqlExtension::OpenGauss);
+  t.supportsOpenGaussRoutineAttributes = (ext == SqlExtension::OpenGauss);
 
   return t;
 }

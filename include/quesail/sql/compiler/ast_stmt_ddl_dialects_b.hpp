@@ -763,6 +763,7 @@ template <class Name, class Qualified> struct BasicDdl {
   ColdOptional<BasicSqlServerTablePlacement<Name>> sqlServerTablePlacement;
   SequenceOptions sequenceOptions;
   std::string postgresSequenceType;
+  bool openGaussLargeSequence = false;
   std::shared_ptr<const BasicAuroraDsqlSequence<Qualified>> auroraDsqlSequence;
   ColdOptional<SourceRange> cubridSerial;
   ColdOptional<Name> cubridSerialOwner;

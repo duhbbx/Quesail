@@ -9,6 +9,7 @@
 #include "quesail/kyuubi_backend.hpp"
 #include "quesail/manual_jdbc_profiles.hpp"
 #include "quesail/metadata_cache.hpp"
+#include "quesail/object_management.hpp"
 #include "quesail/sql_dialect_override.hpp"
 #include "quesail/types.hpp"
 
@@ -436,6 +437,204 @@ private slots:
                 sawForeign = true;
         }
         QVERIFY(sawPart && sawForeign);
+    }
+
+    void openGaussAndPostgresObjectCommentsLoaded() {
+        using namespace quesail;
+        class CommentFixture final : public Database {
+        public:
+            QStringList seenSqls;
+            QueryResult execute(const QString &sql, QueryLimits, const Cancellation &) override {
+                return executeBound(sql, {}, {}, {});
+            }
+            QueryResult executeBound(const QString &sql, const QVector<QVariant> &, QueryLimits,
+                                     const Cancellation &) override {
+                seenSqls.append(sql);
+                QueryResult res;
+                if (sql.contains(QStringLiteral("pg_database")) && sql.contains(QStringLiteral("shobj_description"))) {
+                    if (sql.contains(QStringLiteral("'' AS detail"))) {
+                        res.columns = QStringList{QStringLiteral("datname"), QStringLiteral("detail"), QStringLiteral("oid"), QStringLiteral("quesail_comment")};
+                        res.rows = {{QStringLiteral("biz_db"), QString{}, QStringLiteral("10"), QStringLiteral("业务库注释")}};
+                    } else {
+                        res.columns = QStringList{QStringLiteral("datname"), QStringLiteral("oid"), QStringLiteral("comment")};
+                        res.rows = {{QStringLiteral("biz_db"), QStringLiteral("10"), QStringLiteral("业务库注释")}};
+                    }
+                    return res;
+                }
+                if (sql.contains(QStringLiteral("pg_namespace")) && sql.contains(QStringLiteral("obj_description")) &&
+                    !sql.contains(QStringLiteral("pg_class")) && !sql.contains(QStringLiteral("pg_proc")) &&
+                    !sql.contains(QStringLiteral("pg_package")) && !sql.contains(QStringLiteral("gs_package"))) {
+                    if (sql.contains(QStringLiteral("information_schema.schemata"))) {
+                        res.columns = QStringList{QStringLiteral("schema_name"), QStringLiteral("detail"), QStringLiteral("object_key"), QStringLiteral("quesail_comment")};
+                        res.rows = {{QStringLiteral("sales"), QString{}, QString{}, QStringLiteral("销售模式注释")}};
+                    } else {
+                        res.columns = QStringList{QStringLiteral("nspname"), QStringLiteral("comment")};
+                        res.rows = {{QStringLiteral("sales"), QStringLiteral("销售模式注释")}};
+                    }
+                    return res;
+                }
+                if (sql.contains(QStringLiteral("current_database"))) {
+                    res.rows = {{QStringLiteral("biz_db")}};
+                    return res;
+                }
+                if (sql.contains(QStringLiteral("information_schema.sequences")) && sql.contains(QStringLiteral("obj_description"))) {
+                    res.columns = QStringList{QStringLiteral("sequence_name"), QStringLiteral("comment")};
+                    res.rows = {{QStringLiteral("seq_order_id"), QStringLiteral("订单序列注释")}};
+                    return res;
+                }
+                if ((sql.contains(QStringLiteral("pg_package")) || sql.contains(QStringLiteral("gs_package"))) &&
+                    sql.contains(QStringLiteral("obj_description"))) {
+                    res.columns = QStringList{QStringLiteral("pkgname"), QStringLiteral("oid"), QStringLiteral("comment")};
+                    res.rows = {{QStringLiteral("pkg_billing"), QStringLiteral("501"), QStringLiteral("账单包注释")}};
+                    return res;
+                }
+                if (sql.contains(QStringLiteral("FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class t"))) {
+                    res.rows = {{QStringLiteral("user_id"), QStringLiteral("bigint"), 1, QString{}, 0, QString{}, QString{}}};
+                    return res;
+                }
+                if (sql.contains(QStringLiteral("SELECT c.oid,COALESCE(d.description,'')"))) {
+                    res.rows = {{QStringLiteral("16384"), QString{}, QString{}}};
+                    return res;
+                }
+                if (sql.contains(QStringLiteral("FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c"))) {
+                    res.rows = {{QStringLiteral("idx_orders_user"),
+                                 QStringLiteral("CREATE INDEX idx_orders_user ON sales.orders USING btree (user_id)"),
+                                 0, QStringLiteral("用户索引注释"), 1, QStringLiteral("16390"),
+                                 QString{}, QString{}, QStringLiteral("i")}};
+                    return res;
+                }
+                if (sql.contains(QStringLiteral("pg_get_userbyid(p.proowner)"))) {
+                    res.columns = QStringList{QStringLiteral("所有者"), QStringLiteral("语言"), QStringLiteral("注释")};
+                    res.rows = {{QStringLiteral("opengauss"), QStringLiteral("plpgsql"), QStringLiteral("函数详情注释")}};
+                    return res;
+                }
+                if (sql.contains(QStringLiteral("pg_get_userbyid(c.relowner)"))) {
+                    res.columns = QStringList{QStringLiteral("所有者"), QStringLiteral("注释"), QStringLiteral("已填充")};
+                    res.rows = {{QStringLiteral("opengauss"), QStringLiteral("视图详情注释"), QString{}}};
+                    return res;
+                }
+                if (sql.contains(QStringLiteral("pg_get_functiondef"))) {
+                    res.columns = QStringList{QStringLiteral("nspname"), QStringLiteral("proname"), QStringLiteral("lanname"), QStringLiteral("definition"), QStringLiteral("prokind")};
+                    res.rows = {{QStringLiteral("sales"), QStringLiteral("fn_calc"), QStringLiteral("plpgsql"),
+                                 QStringLiteral("CREATE OR REPLACE FUNCTION sales.fn_calc(x integer) RETURNS integer AS $$ BEGIN RETURN x; END; $$ LANGUAGE plpgsql;"),
+                                 QStringLiteral("f")}};
+                    return res;
+                }
+                if (sql.contains(QStringLiteral("pg_get_viewdef"))) {
+                    res.columns = QStringList{QStringLiteral("definition")};
+                    res.rows = {{QStringLiteral("SELECT 1 AS id")}};
+                    return res;
+                }
+                if (sql.contains(QStringLiteral("pg_proc")) && sql.contains(QStringLiteral("obj_description"))) {
+                    res.columns = QStringList{QStringLiteral("proname"), QStringLiteral("oid"), QStringLiteral("args"), QStringLiteral("quesail_comment")};
+                    if (sql.contains(QStringLiteral("'p'")))
+                        res.rows = {{QStringLiteral("sp_sync"), QStringLiteral("202"), QStringLiteral("id integer"), QStringLiteral("存储过程注释")}};
+                    else
+                        res.rows = {{QStringLiteral("fn_calc"), QStringLiteral("201"), QStringLiteral("x integer"), QStringLiteral("函数注释")}};
+                    return res;
+                }
+                if (sql.contains(QStringLiteral("gs_matview")) && sql.contains(QStringLiteral("obj_description"))) {
+                    res.rows = {{QStringLiteral("mv_daily"), QStringLiteral("301"), 0, 0, QStringLiteral("物化视图注释")}};
+                    return res;
+                }
+                if (sql.contains(QStringLiteral("c.relkind='v'")) && sql.contains(QStringLiteral("obj_description"))) {
+                    res.rows = {{QStringLiteral("v_orders"), QStringLiteral("VIEW"), QStringLiteral("视图注释")}};
+                    return res;
+                }
+                return res;
+            }
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return QStringLiteral("openGauss 6.0.0"); }
+        };
+
+        CommentFixture db;
+        ConnectionProfile og;
+        og.id = QStringLiteral("og-cmt");
+        og.driver = DatabaseKind::OpenGauss;
+        og.database = QStringLiteral("biz_db");
+
+        CatalogNode root;
+        root.kind = QStringLiteral("connection");
+        const auto ogDbs = loadCatalog(db, og, root, cancellation());
+        QVERIFY2(ogDbs.error.isEmpty(), qPrintable(ogDbs.error));
+        QCOMPARE(ogDbs.nodes.first().comment, QStringLiteral("业务库注释"));
+
+        CatalogNode dbNode;
+        dbNode.kind = QStringLiteral("database");
+        dbNode.database = QStringLiteral("biz_db");
+        const auto ogSchemas = loadCatalog(db, og, dbNode, cancellation());
+        QVERIFY2(ogSchemas.error.isEmpty(), qPrintable(ogSchemas.error));
+        QCOMPARE(ogSchemas.nodes.first().comment, QStringLiteral("销售模式注释"));
+
+        CatalogNode viewsNode;
+        viewsNode.kind = QStringLiteral("views");
+        viewsNode.database = QStringLiteral("biz_db");
+        viewsNode.schema = QStringLiteral("sales");
+        const auto ogViews = loadCatalog(db, og, viewsNode, cancellation());
+        QCOMPARE(ogViews.nodes.first().comment, QStringLiteral("视图注释"));
+
+        CatalogNode mvNode = viewsNode;
+        mvNode.kind = QStringLiteral("materializedViews");
+        const auto ogMvs = loadCatalog(db, og, mvNode, cancellation());
+        QCOMPARE(ogMvs.nodes.first().comment, QStringLiteral("物化视图注释"));
+
+        CatalogNode fnNode = viewsNode;
+        fnNode.kind = QStringLiteral("functions");
+        const auto ogFns = loadCatalog(db, og, fnNode, cancellation());
+        QCOMPARE(ogFns.nodes.first().comment, QStringLiteral("函数注释"));
+
+        CatalogNode spNode = viewsNode;
+        spNode.kind = QStringLiteral("procedures");
+        const auto ogSps = loadCatalog(db, og, spNode, cancellation());
+        QCOMPARE(ogSps.nodes.first().comment, QStringLiteral("存储过程注释"));
+
+        CatalogNode seqNode = viewsNode;
+        seqNode.kind = QStringLiteral("sequences");
+        const auto ogSeqs = loadCatalog(db, og, seqNode, cancellation());
+        QVERIFY2(ogSeqs.error.isEmpty(), qPrintable(ogSeqs.error));
+        QCOMPARE(ogSeqs.nodes.first().comment, QStringLiteral("订单序列注释"));
+
+        CatalogNode pkgNode = viewsNode;
+        pkgNode.kind = QStringLiteral("packages");
+        const auto ogPkgs = loadCatalog(db, og, pkgNode, cancellation());
+        QVERIFY2(ogPkgs.error.isEmpty(), qPrintable(ogPkgs.error));
+        QCOMPARE(ogPkgs.nodes.first().comment, QStringLiteral("账单包注释"));
+
+        // PostgreSQL native path: database, schema, index comments
+        ConnectionProfile pg;
+        pg.id = QStringLiteral("pg-cmt");
+        pg.driver = DatabaseKind::PostgreSQL;
+        pg.database = QStringLiteral("biz_db");
+        const auto pgDbs = loadCatalog(db, pg, root, cancellation());
+        QCOMPARE(pgDbs.nodes.first().comment, QStringLiteral("业务库注释"));
+        const auto pgSchemas = loadCatalog(db, pg, dbNode, cancellation());
+        QCOMPARE(pgSchemas.nodes.first().comment, QStringLiteral("销售模式注释"));
+        CatalogNode idxNode = viewsNode;
+        idxNode.kind = QStringLiteral("indexes");
+        idxNode.object = QStringLiteral("orders");
+        const auto pgIdxs = loadCatalog(db, pg, idxNode, cancellation());
+        QVERIFY2(pgIdxs.error.isEmpty(), qPrintable(pgIdxs.error));
+        QCOMPARE(pgIdxs.nodes.first().comment, QStringLiteral("用户索引注释"));
+
+        // Verify readCatalogObjectDetails queries comments for openGauss views and routines
+        CatalogNode viewItem = ogViews.nodes.first();
+        viewItem.database = QStringLiteral("biz_db");
+        viewItem.schema = QStringLiteral("sales");
+        try { (void)readCatalogObjectDetails(db, og, viewItem, cancellation()); } catch (const std::exception &) {}
+        CatalogNode fnItem = ogFns.nodes.first();
+        fnItem.database = QStringLiteral("biz_db");
+        fnItem.schema = QStringLiteral("sales");
+        try { (void)readCatalogObjectDetails(db, og, fnItem, cancellation()); } catch (const std::exception &) {}
+        bool sawViewOwnerComment = false;
+        bool sawFnOwnerComment = false;
+        for (const auto &sql : db.seenSqls) {
+            if (sql.contains(QStringLiteral("pg_get_userbyid(c.relowner)")))
+                sawViewOwnerComment = true;
+            if (sql.contains(QStringLiteral("pg_get_userbyid(p.proowner)")))
+                sawFnOwnerComment = true;
+        }
+        QVERIFY(sawViewOwnerComment);
+        QVERIFY(sawFnOwnerComment);
     }
 };
 

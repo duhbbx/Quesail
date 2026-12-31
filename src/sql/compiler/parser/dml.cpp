@@ -244,7 +244,8 @@ ModelStatement Parser::statement(bool nested) {
       if (!ctes.empty()) fail("WITH cannot precede a SQLite maintenance statement");
       return sqliteMaintenanceStatement();
     } else if (at("REFRESH") &&
-               (syn.isCorePostgres || context_.options.extension == SqlExtension::Dameng ||
+               (syn.isCorePostgres || syn.supportsIncrementalMaterializedView ||
+                context_.options.extension == SqlExtension::Dameng ||
                 hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::TrinoMaterializedViews))) {
       if (!ctes.empty() || nested) fail("REFRESH MATERIALIZED VIEW requires a standalone statement");
       return refreshMaterializedView();
@@ -615,7 +616,7 @@ void Parser::projections(std::vector<ModelProjection> &out, bool selectList, boo
   } while (eat(",") && !(selectList && dialectParserTraits(DialectProfile{context_.dialect, context_.options.extension}).supportsTrailingComma && (at("FROM") || at("WHERE") || at("GROUP") || at("HAVING") || at("WINDOW") || at("QUALIFY") || at("ORDER") || at("LIMIT") || at("UNION") || at("INTERSECT") || at("EXCEPT") || at(";") || at(")") || current().kind == TokenKind::End))); if (selectList && context_.options.extension == SqlExtension::Redshift && eat("EXCLUDE")) { const bool lp = eat("("); do { (void)qualifiedName(); } while (eat(",") && !at(")")); if (lp) expect(")"); }
 }
 bool Parser::oracleBulkSelectAhead() const {
-  return (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isNativeOracle || context_.options.extension == SqlExtension::Dameng) &&
+  return syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).supportsOracleBulkSelect &&
       context_.names.oracleBulkSelect && at("BULK") &&
       (at("COLLECT", 1) ||
        (nameCompletionProbe_ && tokens_.at(std::min(cursor_ + 1, tokens_.size() - 1)).range.begin ==
@@ -928,8 +929,9 @@ OrderItem Parser::orderItem() {
 void Parser::orderBy(ModelStatement &s) {
   if (eat("ORDER")) {
     const auto begin = previous().range.begin;
-    const bool edb = context_.options.extension == SqlExtension::EdbAdvancedServer;
-    const bool siblings = (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isOracle || edb) && eat("SIBLINGS");
+    const auto orderSyn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
+    const bool edb = !orderSyn.isOracle && orderSyn.supportsOrderSiblingsBy;
+    const bool siblings = orderSyn.supportsOrderSiblingsBy && eat("SIBLINGS");
     if (edb && s.hierarchy && s.hierarchy->orderSiblingsRange.end)
       fail("EDB hierarchy has already specified ORDER SIBLINGS BY");
     const bool clickHouse = context_.options.extension == SqlExtension::ClickHouse && s.kind == StatementKind::Select;

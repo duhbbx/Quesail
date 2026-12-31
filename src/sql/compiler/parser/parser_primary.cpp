@@ -311,8 +311,11 @@ ExprId Parser::primary() {
     auto bytes = take(); if (cstRecorder_ && bytes.range.end > bytes.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryLiteralExpr, bytes.range);
     return node(ExprKind::BinaryLiteral, bytes.range, std::move(bytes.value), {}, {});
   }
-  if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Oracle) && !at(".", 1) &&
-      (at("LEVEL") || (!at("(", 1) && (at("CONNECT_BY_ISLEAF") || at("CONNECT_BY_ISCYCLE"))))) {
+  if (!at(".", 1) &&
+      ((dialectSpecFor(context_.dialect).isFamily(DialectFamily::Oracle) &&
+        (at("LEVEL") || (!at("(", 1) && (at("CONNECT_BY_ISLEAF") || at("CONNECT_BY_ISCYCLE"))))) ||
+       (dialectParserTraits(DialectProfile{context_.dialect, context_.options.extension}).supportsOpenGaussConnectByPseudoColumns && !at("(", 1) &&
+        (at("CONNECT_BY_ISLEAF") || at("CONNECT_BY_ISCYCLE"))))) {
     take();
     return node(ExprKind::HierarchyValue, token.range, asciiUpper(token.value), {}, {});
   }

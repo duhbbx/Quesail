@@ -616,6 +616,80 @@ private slots:
                      QStringLiteral("created_at: ['2026-01-01', '2026-02-01')"));
         }
     }
+
+    void openGaussPartitionReadAvoidsWithOrdinality() {
+        struct MockOpenGaussDb final : Database {
+            QStringList seenSqls;
+
+            QString serverVersion() override { return QStringLiteral("openGauss 6.0.0"); }
+            QStringList tables() override { return {}; }
+            QueryResult execute(const QString& sql, QueryLimits, const Cancellation&) override {
+                seenSqls.append(sql);
+                QueryResult r;
+                if (sql.contains(QStringLiteral("WITH ORDINALITY"), Qt::CaseInsensitive) ||
+                    sql.contains(QStringLiteral("LATERAL"), Qt::CaseInsensitive)) {
+                    r.error = QStringLiteral("ERROR: syntax error at or near \"WITH ORDINALITY\"");
+                    return r;
+                }
+                if (sql.contains(QStringLiteral("FROM pg_catalog.pg_class"), Qt::CaseInsensitive)) {
+                    r.rows = {{QStringLiteral("16384"), QStringLiteral("p"), QStringLiteral("r")}};
+                    return r;
+                }
+                if (sql.contains(QStringLiteral("FROM pg_catalog.pg_attribute"), Qt::CaseInsensitive)) {
+                    r.rows = {
+                        {1, QStringLiteral("id")},
+                        {2, QStringLiteral("created_at")},
+                    };
+                    return r;
+                }
+                if (sql.contains(QStringLiteral("FROM pg_catalog.pgxc_class"), Qt::CaseInsensitive)) {
+                    r.rows = {{QStringLiteral("H"), QStringLiteral("2,1")}};
+                    return r;
+                }
+                if (sql.contains(QStringLiteral("p.parttype = 'r'"), Qt::CaseInsensitive)) {
+                    r.rows = {{QStringLiteral("r"), QString{}, QStringLiteral("2,1")}};
+                    return r;
+                }
+                if (sql.contains(QStringLiteral("p.parttype = 'p'"), Qt::CaseInsensitive)) {
+                    r.rows = {
+                        {QStringLiteral("p202601"), QStringLiteral("{2026-02-01}"), QStringLiteral("pg_default"), 12, 8192, 0},
+                        {QStringLiteral("p202602"), QStringLiteral("{MAXVALUE}"), QStringLiteral("pg_default"), 5, 4096, 0},
+                    };
+                    return r;
+                }
+                return r;
+            }
+            QueryResult executeBound(const QString& sql, const QVector<QVariant>&, QueryLimits l, const Cancellation& c) override {
+                return execute(sql, l, c);
+            }
+        };
+
+        MockOpenGaussDb db;
+        ConnectionProfile og;
+        og.driver = DatabaseKind::OpenGauss;
+        CatalogNode tbl;
+        tbl.kind = QStringLiteral("partitions");
+        tbl.schema = QStringLiteral("public");
+        tbl.object = QStringLiteral("orders");
+
+        const auto spec = readTablePartitionSpec(db, og, tbl, cancellation());
+        QVERIFY(spec.enabled);
+        QCOMPARE(spec.strategy, PartitionStrategy::Range);
+        QCOMPARE(spec.rawPartitionClause, QStringLiteral("DISTRIBUTE BY HASH(\"created_at\", \"id\")"));
+        QCOMPARE(spec.keyColumns, (QStringList{QStringLiteral("created_at"), QStringLiteral("id")}));
+        QCOMPARE(spec.keyExpression, QStringLiteral("created_at, id"));
+        QCOMPARE(int(spec.partitions.size()), 2);
+        QCOMPARE(spec.partitions.at(0).name, QStringLiteral("p202601"));
+        QCOMPARE(spec.partitions.at(0).upperBound, QStringLiteral("2026-02-01"));
+        QCOMPARE(spec.partitions.at(0).estimatedRows, qint64(12));
+        QCOMPARE(spec.partitions.at(1).name, QStringLiteral("p202602"));
+        QCOMPARE(spec.partitions.at(1).upperBound, QStringLiteral("MAXVALUE"));
+        QCOMPARE(spec.partitions.at(1).estimatedRows, qint64(5));
+        for (const auto& sql : db.seenSqls) {
+            QVERIFY(!sql.contains(QStringLiteral("WITH ORDINALITY"), Qt::CaseInsensitive));
+            QVERIFY(!sql.contains(QStringLiteral("LATERAL"), Qt::CaseInsensitive));
+        }
+    }
 };
 
 QTEST_MAIN(PartitionPhase1Test)

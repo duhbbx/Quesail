@@ -1229,6 +1229,10 @@ void DdlJson::ddl(const ModelDdl &d) {
     key("postgresSequenceType");
     value(d.postgresSequenceType);
   }
+  if (d.openGaussLargeSequence) {
+    key("openGaussLargeSequence");
+    out << "true";
+  }
   if (d.h2SequenceType) {
     key("h2SequenceType");
     type(*d.h2SequenceType);

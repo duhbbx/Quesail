@@ -475,7 +475,8 @@ std::optional<CatalogResult> loadExtendedObjectCatalog(Database &db, const Conne
                 : d == K::UxDb ? "ux_catalog.ux_synonym"
                 : "pg_catalog.pg_synonym";
             auto res = runListQuery(db, parent,
-                "SELECT s.synname, COALESCE(array_to_string(s.synobjschema, '.') || '.', '') || COALESCE(s.synobjname, ''), s.oid::text "
+                "SELECT s.synname, COALESCE(array_to_string(s.synobjschema, '.') || '.', '') || COALESCE(s.synobjname, ''), s.oid::text, "
+                + cat + ".obj_description(s.oid, '" + synTable.section('.', -1) + "') "
                 "FROM " + synTable + " s JOIN " + cat + ".pg_namespace n ON n.oid=s.synnamespace "
                 "WHERE n.nspname=" + schema + " ORDER BY s.synname",
                 "synonym", cancel, false, true);
@@ -571,21 +572,24 @@ std::optional<CatalogResult> loadExtendedObjectCatalog(Database &db, const Conne
 
     if (k == "publications") {
         return runListQuery(db, parent,
-            "SELECT p.pubname, CASE WHEN p.puballtables THEN 'ALL TABLES' ELSE 'SELECTED TABLES' END, p.oid::text "
+            "SELECT p.pubname, CASE WHEN p.puballtables THEN 'ALL TABLES' ELSE 'SELECTED TABLES' END, p.oid::text, "
+            + cat + ".obj_description(p.oid, 'pg_publication') "
             "FROM " + cat + ".pg_publication p ORDER BY p.pubname",
             "publication", cancel);
     }
 
     if (k == "subscriptions") {
         return runListQuery(db, parent,
-            "SELECT s.subname, CASE WHEN s.subenabled THEN '启用' ELSE '停用' END, s.oid::text "
+            "SELECT s.subname, CASE WHEN s.subenabled THEN '启用' ELSE '停用' END, s.oid::text, "
+            + cat + ".shobj_description(s.oid, 'pg_subscription') "
             "FROM " + cat + ".pg_subscription s ORDER BY s.subname",
             "subscription", cancel);
     }
 
     if (k == "eventTriggers") {
         return runListQuery(db, parent,
-            "SELECT evtname, COALESCE(evtevent, ''), oid::text "
+            "SELECT evtname, COALESCE(evtevent, ''), oid::text, "
+            + cat + ".obj_description(oid, 'pg_event_trigger') "
             "FROM " + cat + ".pg_event_trigger ORDER BY evtname",
             "eventTrigger", cancel);
     }
@@ -605,7 +609,8 @@ std::optional<CatalogResult> loadExtendedObjectCatalog(Database &db, const Conne
                 "collation", cancel);
         }
         return runListQuery(db, parent,
-            "SELECT co.collname, COALESCE(co.collcollate, ''), co.oid::text "
+            "SELECT co.collname, COALESCE(co.collcollate, ''), co.oid::text, "
+            + cat + ".obj_description(co.oid, 'pg_collation') "
             "FROM " + cat + ".pg_collation co JOIN " + cat + ".pg_namespace n ON n.oid=co.collnamespace "
             "WHERE n.nspname=" + schema + " ORDER BY co.collname",
             "collation", cancel);
@@ -615,7 +620,8 @@ std::optional<CatalogResult> loadExtendedObjectCatalog(Database &db, const Conne
         const auto objLit = sqlLit(parent.object, d);
         auto res = runListQuery(db, parent,
             "SELECT r.rulename, CASE r.ev_type WHEN '1' THEN 'SELECT' WHEN '2' THEN 'UPDATE' "
-            "WHEN '3' THEN 'INSERT' WHEN '4' THEN 'DELETE' ELSE r.ev_type::text END, r.oid::text "
+            "WHEN '3' THEN 'INSERT' WHEN '4' THEN 'DELETE' ELSE r.ev_type::text END, r.oid::text, "
+            + cat + ".obj_description(r.oid, 'pg_rewrite') "
             "FROM " + cat + ".pg_rewrite r JOIN " + cat + ".pg_class c ON c.oid=r.ev_class "
             "JOIN " + cat + ".pg_namespace n ON n.oid=c.relnamespace "
             "WHERE n.nspname=" + schema + " AND c.relname=" + objLit + " AND r.rulename <> '_RETURN' "
@@ -687,7 +693,8 @@ std::optional<CatalogResult> loadExtendedObjectCatalog(Database &db, const Conne
 
     if (k == "dynamicTables") {
         return runListQuery(db, parent,
-            "SELECT c.relname, 'Dynamic Table', c.oid::text "
+            "SELECT c.relname, 'Dynamic Table', c.oid::text, "
+            + cat + ".obj_description(c.oid, 'pg_class') "
             "FROM " + cat + ".pg_class c JOIN " + cat + ".pg_namespace n ON n.oid=c.relnamespace "
             "JOIN " + cat + ".pg_dynamic_table d ON d.dynrelid=c.oid "
             "WHERE n.nspname=" + schema + " ORDER BY c.relname",

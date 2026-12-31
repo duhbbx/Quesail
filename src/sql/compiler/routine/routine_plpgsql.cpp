@@ -114,13 +114,17 @@ void RoutineParser::postgresDynamicCommand(ProceduralAstNode &n, bool intoAllowe
 
 void RoutineParser::postgresRoutine() {
     if (edbProfile()) completionKeywords({"AS", "IS", "LANGUAGE"});
-    if (gaussProcedureProfile() && (is("AS") || is("IS")) && token(1).kind != TokenKind::String) {
+    const bool openGaussUnquoted =
+        gaussProcedureProfile() ||
+        (routineTraits().supportsOpenGaussPlSqlCompat && out.model.function);
+    if (openGaussUnquoted && (is("AS") || is("IS")) && token(1).kind != TokenKind::String) {
       auto &body = out.model.gaussProcedure.emplace();
       body.isClause = is("IS");
       body.introducer = take().range;
       body.explicitDeclare = is("DECLARE");
       completionKeywords({"DECLARE", "BEGIN"});
       declareImplicit("found", "boolean");
+      if (out.model.postgresTrigger) declareTriggerVariables();
       // Reuse the PL/pgSQL scope, handler and expression binder. No
       // dollar decoding, synthetic language clause or SPL defaults.
       out.model.rootBody = block(!is("BEGIN") && !hasLabel(), out.model.name.back());

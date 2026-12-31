@@ -774,9 +774,9 @@ void Lowering::lowerTablesBlock(const ModelStatement &s, ModelSelect &m,
           !out.name.empty() && out.name.back() == "dual" &&
           ((out.name.size() == 1 && names.ivorySqlMode == IvorySqlMode::Oracle) ||
            (out.name.size() == 2 && out.name.front() == "sys"));
-      const bool edbDual = c.options.extension == SqlExtension::EdbAdvancedServer &&
-          !out.name.empty() && out.name.back() == "dual" &&
-          (out.name.size() == 1 || (out.name.size() == 2 && out.name.front() == "sys"));
+      const bool edbDual = dialectSemanticTraits(activeProfile()).supportsOracleCompatDual &&
+          !out.name.empty() && asciiUpper(out.name.back()) == "DUAL" &&
+          (out.name.size() == 1 || (out.name.size() == 2 && (asciiUpper(out.name.front()) == "SYS" || asciiUpper(out.name.front()) == "PG_CATALOG")));
       if (!definition && (ivoryDual || edbDual)) {
         definition.emplace();
         definition->name = "dual";

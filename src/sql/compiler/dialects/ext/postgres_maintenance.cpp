@@ -148,7 +148,12 @@ ModelStatement Parser::defaultRefreshMaterializedView() {
   const auto suggest = [&](std::initializer_list<const char *> keywords) {
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(keywords.begin(), keywords.end());
   };
-  suggest({"MATERIALIZED VIEW"});
+  if (context_.options.extension == SqlExtension::OpenGauss) {
+    suggest({"INCREMENTAL MATERIALIZED VIEW", "MATERIALIZED VIEW"});
+    (void)eat("INCREMENTAL");
+  } else {
+    suggest({"MATERIALIZED VIEW"});
+  }
   expect("MATERIALIZED");
   suggest({"VIEW"});
   expect("VIEW");

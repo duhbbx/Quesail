@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 #include "quesail/package_design.hpp"
 #include "quesail/database_scope.hpp"
+#include "quesail/routine_design.hpp"
 #include "quesail/source_design.hpp"
 #include "postgres_catalog_names.hpp"
 #include "dolt_catalog.hpp"
@@ -536,5 +537,86 @@ QString buildEdbCompatibleFunctionsCatalogSql(const QString& schema, int pgMajor
         "WHERE n.nspname = '%1'%2 "
         "ORDER BY p.proname, args;")
         .arg(s, kindFilter);
+}
+
+void resolvePostgresRoutineOidIfNeeded(Database& db, const ConnectionProfile& p,
+                                       CatalogNode& node, const Cancellation& cancel) {
+    if (!isRoutineObject(node.kind))
+        return;
+    const bool pgFamily = usesNativePostgres(p.driver) || usesGaussRoutines(p.driver) ||
+        usesRenamedPostgresCatalog(p.driver) || p.driver == DatabaseKind::CockroachDb;
+    if (!pgFamily)
+        return;
+    static const QRegularExpression oidRe(QStringLiteral("^[1-9][0-9]{0,9}$"));
+    if (oidRe.match(node.key).hasMatch())
+        return;
+    // Only auto-resolve when key is empty or a catalog SHA-256 fingerprint.
+    // Leave intentionally malformed non-empty keys untouched so strict tests still fail.
+    static const QRegularExpression sha256Re(QStringLiteral("^[0-9a-fA-F]{64}$"));
+    if (!node.key.isEmpty() && !sha256Re.match(node.key).hasMatch())
+        return;
+    if (node.object.trimmed().isEmpty())
+        return;
+    try {
+        const PostgresCatalogNames names(p.driver);
+        const auto pgLit = [](QString v) { return QLatin1Char('\'') + v.replace(QLatin1Char('\''), QStringLiteral("''")) + QLatin1Char('\''); };
+        const QString kindLiteral = node.kind == QLatin1String("procedure")
+            ? QStringLiteral("'p'") : QStringLiteral("'f'");
+        const QString schemaFilter = node.schema.trimmed().isEmpty()
+            ? QStringLiteral("n.nspname = current_schema()")
+            : (QStringLiteral("n.nspname = ") + pgLit(node.schema.trimmed()));
+        const QString pkgFilter = usesGaussCatalog(p.driver) ? QStringLiteral(" AND p.propackageid = 0") : QString{};
+        const QString baseWhere = QStringLiteral(" WHERE ") + schemaFilter +
+            QStringLiteral(" AND p.proname = ") + pgLit(node.object.trimmed()) + pkgFilter;
+        const QString primarySelect =
+            QStringLiteral("SELECT p.oid::text, p.pronargs, "
+                           "CASE WHEN t.typname = 'trigger' THEN 1 ELSE 0 END, n.nspname "
+                           "FROM ") + names.object(QStringLiteral("proc")) + QStringLiteral(" p JOIN ") +
+            names.object(QStringLiteral("namespace")) + QStringLiteral(" n ON n.oid = p.pronamespace "
+                           "LEFT JOIN ") + names.object(QStringLiteral("type")) + QStringLiteral(" t ON t.oid = p.prorettype") +
+            baseWhere;
+        const QString primaryOrder =
+            QStringLiteral(" ORDER BY (CASE WHEN t.typname = 'trigger' THEN 0 ELSE 1 END), "
+                           "(CASE WHEN p.pronargs = 0 THEN 0 ELSE 1 END), p.oid LIMIT 2");
+        const QString fallbackSql =
+            QStringLiteral("SELECT p.oid::text, p.pronargs, 0, n.nspname FROM ") +
+            names.object(QStringLiteral("proc")) + QStringLiteral(" p JOIN ") +
+            names.object(QStringLiteral("namespace")) + QStringLiteral(" n ON n.oid = p.pronamespace") +
+            baseWhere + QStringLiteral(" ORDER BY p.pronargs, p.oid LIMIT 2");
+        const QueryLimits limits{2, 65536, 4096};
+        QueryResult res = db.execute(primarySelect + QStringLiteral(" AND p.prokind = ") + kindLiteral + primaryOrder, limits, cancel);
+        if (!res.error.isEmpty() && !res.cancelled && !cancel->load() && node.kind != QLatin1String("procedure"))
+            res = db.execute(primarySelect + primaryOrder, limits, cancel);
+        if (!res.error.isEmpty() && !res.cancelled && !cancel->load() && node.kind != QLatin1String("procedure"))
+            res = db.execute(fallbackSql, limits, cancel);
+        if (res.cancelled || cancel->load() || !res.error.isEmpty() || res.rows.isEmpty())
+            return;
+        const auto applyRow = [&](const QVector<QVariant>& r) {
+            const QString resolvedOid = r.value(0).toString().trimmed();
+            if (!oidRe.match(resolvedOid).hasMatch())
+                return;
+            node.key = resolvedOid;
+            if (node.schema.trimmed().isEmpty()) {
+                const QString resolvedSchema = r.value(3).toString().trimmed();
+                if (!resolvedSchema.isEmpty())
+                    node.schema = resolvedSchema;
+            }
+        };
+        if (res.rows.size() == 1) {
+            applyRow(res.rows.front());
+            return;
+        }
+        const auto &r0 = res.rows.at(0);
+        const auto &r1 = res.rows.at(1);
+        const bool trig0 = r0.value(2).toInt() != 0;
+        const bool trig1 = r1.value(2).toInt() != 0;
+        const bool zero0 = r0.value(1).toInt() == 0;
+        const bool zero1 = r1.value(1).toInt() == 0;
+        if ((trig0 && !trig1) || (zero0 && !zero1))
+            applyRow(r0);
+    } catch (const std::exception&) {
+        if (cancel->load())
+            throw;
+    }
 }
 }

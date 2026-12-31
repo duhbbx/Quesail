@@ -263,6 +263,37 @@ QString effectiveCompletionSchema(const MetadataSnapshot &snapshot) {
   }
 }
 
+bool metadataSnapshotCoversSchema(const MetadataSnapshot &snapshot, const QString &schema) {
+  if (schema.isEmpty()) return false;
+  if (snapshot.schema.compare(schema, Qt::CaseInsensitive) == 0) return true;
+  if (!snapshot.schema.isEmpty())
+    return false;
+  for (const auto &entry : snapshot.searchPath)
+    if (entry.compare(schema, Qt::CaseInsensitive) == 0) return true;
+  for (const auto &obj : snapshot.objects)
+    if ((obj.kind == QLatin1String("table") || obj.kind == QLatin1String("view") ||
+         obj.kind == QLatin1String("materializedView") || obj.kind == QLatin1String("foreignTable") ||
+         obj.kind == QLatin1String("synonym")) &&
+        obj.schema.compare(schema, Qt::CaseInsensitive) == 0)
+      return true;
+  return false;
+}
+
+QString defaultMetadataSchemaForDriver(DatabaseKind driver) {
+  if (usesPostgresCompatibleSql(driver) || driver == DatabaseKind::Redshift ||
+      driver == DatabaseKind::Materialize || driver == DatabaseKind::RisingWave)
+    return QStringLiteral("public");
+  if (driver == DatabaseKind::SQLServer)
+    return QStringLiteral("dbo");
+  if (driver == DatabaseKind::SQLite || driver == DatabaseKind::DuckDb)
+    return QStringLiteral("main");
+  if (isH2Family(driver) || driver == DatabaseKind::HsqlDb ||
+      driver == DatabaseKind::Snowflake || driver == DatabaseKind::Ignite2 ||
+      driver == DatabaseKind::Ignite3)
+    return QStringLiteral("PUBLIC");
+  return {};
+}
+
 std::optional<MetadataSnapshot> collectSystemMetadata(Database &db,
                                                       const ConnectionProfile &p,
                                                       const QString &schema,

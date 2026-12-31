@@ -4,6 +4,7 @@
 #include "quesail/intersystems.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/materialize.hpp"
+#include "table_column_type_meta.hpp"
 #include "h2_objects.hpp"
 #include "derby_objects.hpp"
 #include "ignite3_objects.hpp"
@@ -648,7 +649,7 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
     }
     if (p.driver == K::Firebird) return design::readFirebirdTable(db, node, cancel, details);
     if (usesInformixObjectCatalog(p.driver)) return readInformixTable(db,node,cancel,p.driver);
-    if (p.driver == K::DuckDb) return design::readDuckDbTable(db, node, cancel, details);
+    if (p.driver == K::DuckDb) { auto table = design::readDuckDbTable(db, node, cancel, details); design::enrichTableColumnTypeMetadata(db, p, table, cancel); return table; }
     if (usesSchemaOnlyJdbc(p.driver)) {
         auto target = node;
         target.database.clear();
@@ -711,8 +712,8 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
             if (table.node.key.isEmpty()) fail("无法确认 Derby 基表身份。");
         }
         if (hasJdbcTableObjects(p.driver) && node.kind!="view") table.detailsLoaded=false;
-        if (details && hasJdbcTableObjects(p.driver) && node.kind!="view")
-            readTableDetails(db,p,table,cancel);
+        if (details && hasJdbcTableObjects(p.driver) && node.kind!="view") readTableDetails(db,p,table,cancel);
+        if (usesPostgresCompatibleSql(p.driver)) design::enrichTableColumnTypeMetadata(db, p, table, cancel);
         return table;
     }
     TableDefinition out;out.node=node;out.exists=true;const auto k=p.driver;
@@ -817,11 +818,10 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
         }
     } else fail("该数据库暂不支持表设计");
     if(out.columns.isEmpty())fail("未读取到表字段，请确认表存在且账号具有查看权限");
-    if (k == K::TdSql && node.kind == "table" && !isSystemCatalogNode(k,node))
-        readTdSqlTableRouting(db,p,out,cancel);
-    if (k == K::GoldenDb && node.kind == "table" && !isSystemCatalogNode(k,node))
-        readGoldenDbPlacement(db,p,out,cancel);
+    if (k == K::TdSql && node.kind == "table" && !isSystemCatalogNode(k,node)) readTdSqlTableRouting(db,p,out,cancel);
+    if (k == K::GoldenDb && node.kind == "table" && !isSystemCatalogNode(k,node)) readGoldenDbPlacement(db,p,out,cancel);
     if(details && node.kind!="view")readTableDetails(db,p,out,cancel);
+    if (usesPostgresCompatibleSql(k) || k == K::SQLServer) design::enrichTableColumnTypeMetadata(db, p, out, cancel);
     if (details && p.driver==K::TimescaleDb && node.kind=="table") {
         const auto hyper=readTimescaleHypertable(db,node,cancel);
         if (hyper.exists) {

@@ -1,0 +1,29 @@
+case open-gauss-create-large-sequence-if-not-exists valid version=5.0.3 <<SQL
+CREATE LARGE SEQUENCE IF NOT EXISTS public.seq_order_id
+    INCREMENT BY 1
+    MINVALUE 100000
+    MAXVALUE 999999999
+    START WITH 100000
+    CACHE 20
+    CYCLE;
+SQL
+
+case open-gauss-create-large-sequence valid version=5.0.3 <<SQL
+CREATE LARGE SEQUENCE public.seq_order_id START WITH 1 CACHE 20;
+SQL
+
+case open-gauss-sequence-compact-options-and-global valid version=5.0.3 <<SQL
+CREATE SEQUENCE IF NOT EXISTS public.seq_norm NOMINVALUE NOMAXVALUE NOCYCLE GLOBAL;
+SQL
+
+case open-gauss-large-sequence-session-owned-by valid version=5.0.3 <<SQL
+CREATE LARGE SEQUENCE public.seq_sess SESSION OWNED BY public.orders.id;
+SQL
+
+case open-gauss-alter-large-sequence-if-exists valid version=5.0.3 <<SQL
+ALTER LARGE SEQUENCE IF EXISTS public.seq_order_id CACHE 50;
+SQL
+
+case open-gauss-drop-large-sequence-if-exists valid version=5.0.3 <<SQL
+DROP LARGE SEQUENCE IF EXISTS public.seq_order_id;
+SQL

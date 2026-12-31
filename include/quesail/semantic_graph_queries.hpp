@@ -25,6 +25,8 @@ struct SemanticImpactReport {
     int routineCount = 0;
     int scriptCount = 0;
     bool truncated = false;
+    StorageAspect targetStorage;
+    GovernanceAspect targetGovernance;
 
     int totalAffected() const { return int(affected.size()); }
 };

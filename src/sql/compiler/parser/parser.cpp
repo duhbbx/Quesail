@@ -490,8 +490,8 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
       sink->finishNode();
     }
   } else if (at("+") || at("-") || (dialectParserTraits(context_.dialect).supportsMySqlOrMariaDbBinary && (at("!") || at("~"))) ||
-             ((dialectParserTraits(context_.dialect).supportsPriorConnectByPrefix ||
-               context_.options.extension == SqlExtension::EdbAdvancedServer || dialectParserTraits(context_.dialect).hasSnowflakeParserRules) &&
+             ((dialectParserTraits(DialectProfile{context_.dialect, context_.options.extension}).supportsPriorConnectByPrefix ||
+               dialectParserTraits(context_.dialect).hasSnowflakeParserRules) &&
               !at(".", 1) && (at("PRIOR") || at("CONNECT_BY_ROOT")))) {
     if (dialectParserTraits(context_.dialect).allowsEmptyIdentifierName && at("+"))
       fail("Couchbase SQL++ does not support a unary plus");

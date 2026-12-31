@@ -564,7 +564,7 @@ auto RoutineParser::type(ProceduralSymbolId &typeSource,
   }
 
 void RoutineParser::resolveOracleVariableType(ProceduralSymbol &symbol) const {
-    if (!dialectRoutineTraits(lexed.dialect).isOracleEngine && !out.model.edbSpl) return;
+    if (!routineTraits().isOracleEngine && !out.model.edbSpl && !routineTraits().supportsOpenGaussPlSqlCompat) return;
     if (!symbol.typeSourceFields.empty()) {
       const auto &source = out.model.symbols[symbol.typeSource];
       auto id = source.oracleRecordType;
@@ -820,11 +820,11 @@ auto RoutineParser::oracleCollectionDeclaration(ProceduralAstNode declaration, s
                               &collection.indexSourceFields);
       const auto &index = *collection.index;
       if (index.anchor == TypeAnchor::None) {
-        const auto name = index.name.size() == 1 ? index.name.front() : std::string{};
-        const bool integer = name == "PLS_INTEGER" || name == "BINARY_INTEGER" || (lexed.options.extension == SqlExtension::Dameng && (name == "INT" || name == "INTEGER"));
+        const auto name = index.name.size() == 1 ? asciiUpper(index.name.front()) : std::string{};
+        const bool integer = name == "PLS_INTEGER" || name == "BINARY_INTEGER" || (dameng() && (name == "INT" || name == "INTEGER")) || (routineTraits().supportsOpenGaussPlSqlCompat && (name == "INT" || name == "INTEGER" || name == "BIGINT"));
         const bool sizedString = name == "VARCHAR2" || name == "VARCHAR" || name == "STRING";
         const bool valid = integer ? index.arguments.empty() : sizedString ? index.arguments.size() == 1 :
-            name == "LONG" && index.arguments.empty();
+            (name == "LONG" || (routineTraits().supportsOpenGaussPlSqlCompat && name == "TEXT")) && index.arguments.empty();
         if (!valid)
           failAt(index.origin, "INDEX BY requires PLS_INTEGER, BINARY_INTEGER, or a supported string type",
                  DiagnosticCode::InvalidQueryShape);
@@ -856,11 +856,11 @@ auto RoutineParser::oracleTypeDeclaration() -> std::uint32_t {
       failAt(origin, "duplicate PL/SQL identifier: " + spelling, DiagnosticCode::DuplicateAlias);
     oracleTypeKeywords({"IS"});
     need("IS");
-    if (lexed.options.extension == SqlExtension::None || lexed.options.extension == SqlExtension::Dameng)
+    if (routineTraits().supportsOracleCompatCollections)
       oracleTypeKeywords({"REF CURSOR", "RECORD", "TABLE OF", "VARRAY", "VARYING ARRAY"});
     else oracleTypeKeywords({"REF CURSOR", "RECORD"});
     if (eat("RECORD")) return oracleRecordDeclaration(std::move(declaration), std::move(spelling), origin);
-    if ((lexed.options.extension == SqlExtension::None || lexed.options.extension == SqlExtension::Dameng) && (is("VARRAY") || is("VARYING") || is("TABLE")))
+    if (routineTraits().supportsOracleCompatCollections && (is("VARRAY") || is("VARYING") || is("TABLE")))
       return oracleCollectionDeclaration(std::move(declaration), std::move(spelling), origin);
     declaration.kind = ProceduralKind::OracleRefCursorDeclaration;
     OracleRefCursorType definition;
@@ -1151,7 +1151,7 @@ auto RoutineParser::loopLabel(bool my, bool pl) -> std::string {
     auto loopAt = [&](std::size_t n) {
       return is("LOOP", n) || is("WHILE", n) || (my && is("REPEAT", n)) || ((pl || firebird()) && is("FOR", n)) ||
              (dialectRoutineTraits(lexed.dialect).isPostgresEngine && is("FOREACH", n)) ||
-             (dialectRoutineTraits(lexed.dialect).isOracleEngine && is("FORALL", n));
+             (routineTraits().supportsOracleCompatForall && is("FORALL", n));
     };
     if ((my || firebird()) && is(":", 1) && loopAt(2)) {
       auto label = name();
@@ -1550,39 +1550,34 @@ auto RoutineParser::block(bool oracleHeader, std::string_view oracleEndName) -> 
         completionKeywords({"PRAGMA", "BEGIN"});
         if (eat("PRAGMA")) {
           const auto pragma = tokens[at - 1].range;
-          completionKeywords({"AUTONOMOUS_TRANSACTION"});
-          need("AUTONOMOUS_TRANSACTION");
-          need(";");
+          completionKeywords({"AUTONOMOUS_TRANSACTION"}); need("AUTONOMOUS_TRANSACTION"); need(";");
           n.edbAutonomousPragma = SourceRange{pragma.begin, tokens[at - 1].range.end};
           out.model.scopes[id].edbAutonomous = true;
         }
       }
       bool localSubprogramsStarted = false;
       while (!is("BEGIN") && token().kind != TokenKind::End) {
-        // AS/IS already offers DECLARE and BEGIN. After DECLARE or each
-        // completed local definition only BEGIN starts the executable part.
+        // AS/IS already offers DECLARE and BEGIN.
         if (out.model.gaussProcedure && at && atCompletionSite() &&
             (structuralSpelling(tokens[at - 1]) == "DECLARE" || structuralSpelling(tokens[at - 1]) == ";"))
           completionKeywords({"BEGIN"});
         if (out.model.edbSpl && is("PRAGMA"))
-          fail("EDB AUTONOMOUS_TRANSACTION must appear once at the start of the declaration section",
-               DiagnosticCode::InvalidQueryShape);
+          fail("EDB AUTONOMOUS_TRANSACTION must appear once at the start of the declaration section", DiagnosticCode::InvalidQueryShape);
         if (localSubprogramsStarted && !is("FUNCTION") && !is("PROCEDURE"))
           fail("local subprograms must follow the other PL/SQL declarations");
         if ((dialectRoutineTraits(lexed.dialect).isOracleEngine || mariaOracle() || out.model.edbSpl) && is("CURSOR"))
           pendingDeclarations.push_back(oracleCursorDeclaration());
-        else if (mariaOracle() && is("CONDITION", 1))
-          pendingDeclarations.push_back(mysqlConditionDeclaration(true));
-        else if (dialectRoutineTraits(lexed.dialect).isOracleEngine && is("TYPE"))
-          pendingDeclarations.push_back(oracleTypeDeclaration());
+        else if (mariaOracle() && is("CONDITION", 1)) pendingDeclarations.push_back(mysqlConditionDeclaration(true));
+        else if (routineTraits().supportsOracleCompatForall && is("TYPE")) pendingDeclarations.push_back(oracleTypeDeclaration());
         else if (dialectRoutineTraits(lexed.dialect).isOracleEngine && (is("FUNCTION") || is("PROCEDURE"))) {
-          localSubprogramsStarted = true;
-          const auto nested = oracleLocalSubprogram();
-          pendingDeclarations.push_back(nested);
+          localSubprogramsStarted = true; pendingDeclarations.push_back(oracleLocalSubprogram());
+        } else if (routineTraits().supportsOpenGaussPlSqlCompat && eat("PRAGMA")) {
+          const auto pragma = tokens[at - 1].range;
+          if (eat("EXCEPTION_INIT")) { need("("); (void)name(); need(","); (void)eat("-"); (void)eat("+"); if (token().kind != TokenKind::Number) fail("PRAGMA EXCEPTION_INIT requires an integer error code", DiagnosticCode::ExpectedToken); take(); need(")"); need(";"); }
+          else { if (out.model.scopes[id].edbAutonomous) fail("duplicate PRAGMA AUTONOMOUS_TRANSACTION", DiagnosticCode::InvalidQueryShape); completionKeywords({"AUTONOMOUS_TRANSACTION"}); need("AUTONOMOUS_TRANSACTION"); need(";"); n.edbAutonomousPragma = SourceRange{pragma.begin, tokens[at - 1].range.end}; out.model.scopes[id].edbAutonomous = true; }
         } else if (dialectRoutineTraits(lexed.dialect).isPostgresEngine && !out.model.edbSpl && postgresBoundCursorAhead())
           pendingDeclarations.push_back(postgresBoundCursorDeclaration());
-        else
-          variableDeclaration(false);
+        else variableDeclaration(false);
       }
     }
     if (dialectRoutineTraits(lexed.dialect).isOracleEngine) oracleCheckForwardDeclarations(out.model.scopes[scope]);
@@ -1895,7 +1890,7 @@ void RoutineParser::queryFor(ProceduralAstNode &n) {
   }
 
 void RoutineParser::oracleForall(ProceduralAstNode &n) {
-    if (lexed.options.extension != SqlExtension::None)
+    if (!routineTraits().supportsOracleCompatBulkForallProfile)
       failAt(n.origin, "FORALL requires a verified Oracle bulk DML profile", DiagnosticCode::UnsupportedSyntax);
     n.kind = ProceduralKind::OracleForall;
     auto &bounds = n.oracleForall.emplace();
@@ -2336,8 +2331,7 @@ auto RoutineParser::parse(bool sqlServerBatch) -> RoutineCompilation { const aut
       out.model.scopes[scope].label = out.model.name.back();
       parameters(out.model.parameters);
       if (out.model.function) {
-        if (lexed.options.extension == SqlExtension::EdbAdvancedServer ||
-            lexed.options.extension == SqlExtension::HighGo) {
+        if (routineTraits().supportsPostgresSingularReturn) {
           completionKeywords({"RETURNS", "RETURN"});
           if (!eat("RETURN")) need("RETURNS");
         } else {

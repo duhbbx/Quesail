@@ -3247,6 +3247,9 @@ ErrorObjectReference extractErrorObjectReference(const QString& errorMessage) {
     };
     static const QString quotedId = QStringLiteral(R"re((?:'([^'\r\n]+)'|"([^"\r\n]+)"|`([^`\r\n]+)`|\[([^\[\]\r\n]+)\]))re");
     static const QString qualifiedQuoted = QStringLiteral(R"re((?:)re") + quotedId + QStringLiteral(R"re(\s*\.\s*)?)re") + quotedId;
+    static const QString pgId = QStringLiteral(R"re((?:"([^"\r\n]+)"|([^\s()."',;:\[\]]+)))re");
+    static const QString pgQualified = QStringLiteral(R"re((?:)re") + pgId + QStringLiteral(R"re(\s*\.\s*)?)re") + pgId;
+    static const auto ci = QRegularExpression::CaseInsensitiveOption;
     static const QVector<Rule> rules{
         {QRegularExpression(QStringLiteral(R"(触发器\s*\[([^\[\]\r\n]+)\])")), "trigger"},
         {QRegularExpression(QStringLiteral(R"(视图\s*\[([^\[\]\r\n]+)\])")), "view"},
@@ -3256,22 +3259,16 @@ ErrorObjectReference extractErrorObjectReference(const QString& errorMessage) {
         {QRegularExpression(QStringLiteral(R"(包\s*\[([^\[\]\r\n]+)\])")), "packageSpec"},
         {QRegularExpression(QStringLiteral(R"(对象\s*\[([^\[\]\r\n]+)\])")), ""},
         {QRegularExpression(QStringLiteral(R"(表\s*\[([^\[\]\r\n]+)\])")), "table"},
-        {QRegularExpression(QStringLiteral(R"(\btrigger\s+)") + qualifiedQuoted,
-                            QRegularExpression::CaseInsensitiveOption), "trigger"},
-        {QRegularExpression(QStringLiteral(R"(\b(?:materialized\s+)?view\s+)") + qualifiedQuoted,
-                            QRegularExpression::CaseInsensitiveOption), "view"},
-        {QRegularExpression(QStringLiteral(R"(\bprocedure\s+)") + qualifiedQuoted,
-                            QRegularExpression::CaseInsensitiveOption), "procedure"},
-        {QRegularExpression(QStringLiteral(R"(\bfunction\s+)") + qualifiedQuoted,
-                            QRegularExpression::CaseInsensitiveOption), "function"},
-        {QRegularExpression(QStringLiteral(R"(\bpackage\s+body\s+)") + qualifiedQuoted,
-                            QRegularExpression::CaseInsensitiveOption), "packageBody"},
-        {QRegularExpression(QStringLiteral(R"(\bpackage\s+)") + qualifiedQuoted,
-                            QRegularExpression::CaseInsensitiveOption), "packageSpec"},
-        {QRegularExpression(QStringLiteral(R"(\b(?:relation|table)\s+)") + qualifiedQuoted,
-                            QRegularExpression::CaseInsensitiveOption), "table"},
-        {QRegularExpression(QStringLiteral(R"(\b(?:invalid\s+object\s+name|object)\s+)") + qualifiedQuoted,
-                            QRegularExpression::CaseInsensitiveOption), ""},
+        {QRegularExpression(QStringLiteral(R"(\bPL/pgSQL\s+function\s+)") + pgQualified + QStringLiteral(R"(\s*\()"), ci), "function"},
+        {QRegularExpression(QStringLiteral(R"(\bPL/pgSQL\s+procedure\s+)") + pgQualified + QStringLiteral(R"(\s*\()"), ci), "procedure"},
+        {QRegularExpression(QStringLiteral(R"(\btrigger\s+)") + qualifiedQuoted, ci), "trigger"},
+        {QRegularExpression(QStringLiteral(R"(\b(?:materialized\s+)?view\s+)") + qualifiedQuoted, ci), "view"},
+        {QRegularExpression(QStringLiteral(R"(\bprocedure\s+)") + qualifiedQuoted, ci), "procedure"},
+        {QRegularExpression(QStringLiteral(R"(\bfunction\s+)") + qualifiedQuoted, ci), "function"},
+        {QRegularExpression(QStringLiteral(R"(\bpackage\s+body\s+)") + qualifiedQuoted, ci), "packageBody"},
+        {QRegularExpression(QStringLiteral(R"(\bpackage\s+)") + qualifiedQuoted, ci), "packageSpec"},
+        {QRegularExpression(QStringLiteral(R"(\b(?:relation|table)\s+)") + qualifiedQuoted, ci), "table"},
+        {QRegularExpression(QStringLiteral(R"(\b(?:invalid\s+object\s+name|object)\s+)") + qualifiedQuoted, ci), ""},
     };
     for (const auto& rule : rules) {
         const auto m = rule.re.match(errorMessage);

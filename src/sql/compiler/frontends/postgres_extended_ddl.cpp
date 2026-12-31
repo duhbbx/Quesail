@@ -110,7 +110,9 @@ std::optional<ModelStatement> PostgreSQLParser::extendedDdlStatement() {
         obj == "ROLE" || obj == "PUBLICATION" || obj == "SUBSCRIPTION" || obj == "STATISTICS" ||
         obj == "SERVER" || obj == "FOREIGN" || obj == "EVENT" || obj == "CAST" ||
         obj == "COLLATION" || obj == "CONVERSION" || obj == "LANGUAGE" || obj == "TEXT" ||
-        obj == "TRANSFORM" || obj == "ACCESS")
+        obj == "TRANSFORM" || obj == "ACCESS" ||
+        (context_.options.extension == SqlExtension::OpenGauss &&
+         (obj == "SYNONYM" || obj == "DIRECTORY" || obj == "PACKAGE")))
       return DialectAstParser::parseAdminDdl(*this);
   }
   if (at("ALTER") && at("SEQUENCE", 1)) {
@@ -142,7 +144,9 @@ std::optional<ModelStatement> PostgreSQLParser::extendedDdlStatement() {
       const bool inherit = !isForeign && (at("INHERIT", off) || (at("NO", off) && at("INHERIT", off + 1)));
       const bool ownerTo = at("OWNER", off) && at("TO", off + 1);
       const bool setSchema = at("SET", off) && at("SCHEMA", off + 1);
-      if (relOpt || inherit || ownerTo || setSchema)
+      const bool rowMovement = context_.options.extension == SqlExtension::OpenGauss && !isForeign &&
+          (at("ENABLE", off) || at("DISABLE", off)) && at("ROW", off + 1) && at("MOVEMENT", off + 2);
+      if (relOpt || inherit || ownerTo || setSchema || rowMovement)
         return DialectAstParser::parseAdminDdl(*this);
       if (!isForeign && at("ALTER", off)) {
         std::size_t colOff = off + 1;

@@ -1984,8 +1984,8 @@ public:
     const bool hierarchical = tree && tree->connectBy;
     const bool siblings = tree && tree->orderSiblingsRange.end;
     const bool exasol = dialectSemanticTraits(c.dialect).isExasol;
-    const bool edb = c.options.extension == SqlExtension::EdbAdvancedServer;
-    const bool legacyEdb = edb && featureStatus(c.dialect, c.options, SqlFeature::EdbGeneralizedHierarchy) ==
+    const bool edb = dialectSemanticTraits(DialectProfile{c.dialect, c.options.extension}).supportsEdbOrOpenGaussHierarchy;
+    const bool legacyEdb = c.options.extension == SqlExtension::EdbAdvancedServer && featureStatus(c.dialect, c.options, SqlFeature::EdbGeneralizedHierarchy) ==
         FeatureStatus::RequiresNewerVersion;
     if (tree && tree->startWith && !hierarchical)
       c.report(DiagnosticCode::InvalidQueryShape, tree->startWithRange, "START WITH requires CONNECT BY in the same query block");

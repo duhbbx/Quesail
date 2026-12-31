@@ -330,17 +330,18 @@ Target target(const QString &text, K k) {
         fail("序列编辑器只保存 CREATE SEQUENCE 或 ALTER SEQUENCE");
     int i = 1;
     if (k == K::PolarDbX && out.verb == "CREATE" &&
-        QStringList{"NEW", "SIMPLE", "GROUP", "TIME"}.contains(
-            word(i).toUpper())) {
-        out.sequenceType = word(i).toUpper();
-        ++i;
-    }
-    if (word(i).compare(k == K::TdSql ? "TDSQL_SEQUENCE" : "SEQUENCE",
-                        Qt::CaseInsensitive) != 0)
+        QStringList{"NEW", "SIMPLE", "GROUP", "TIME"}.contains(word(i).toUpper()))
+        out.sequenceType = word(i++).toUpper();
+    if ((k == K::OpenGauss || k == K::GaussDb || k == K::MogDb || k == K::Vastbase || k == K::GBase8c) &&
+        word(i).compare("LARGE", Qt::CaseInsensitive) == 0 && i + 1 < tokens.size()) ++i;
+    if (word(i).compare(k == K::TdSql ? "TDSQL_SEQUENCE" : "SEQUENCE", Qt::CaseInsensitive) != 0)
         fail("序列编辑器只保存序列；不允许替换或重建已有序列");
     ++i;
-    if (i >= tokens.size())
-        fail("序列名称不完整");
+    if (out.verb == "CREATE" && i + 2 < tokens.size() && !word(i).compare("IF", Qt::CaseInsensitive) &&
+        !word(i + 1).compare("NOT", Qt::CaseInsensitive) && !word(i + 2).compare("EXISTS", Qt::CaseInsensitive)) i += 3;
+    else if (out.verb == "ALTER" && i + 1 < tokens.size() && !word(i).compare("IF", Qt::CaseInsensitive) &&
+             !word(i + 1).compare("EXISTS", Qt::CaseInsensitive)) i += 2;
+    if (i >= tokens.size()) fail("序列名称不完整");
     out.begin = int(tokens[i].begin);
     for (;;) {
         if (i >= tokens.size())
@@ -350,8 +351,7 @@ Target target(const QString &text, K k) {
         if (t.kind == sql::TokenKind::Identifier) {
             const auto mark = name.left(1);
             name = name.mid(1, name.size() - 2);
-            name.replace(mark == "[" ? "]]" : mark + mark,
-                         mark == "[" ? "]" : mark);
+            name.replace(mark == "[" ? "]]" : mark + mark, mark == "[" ? "]" : mark);
         } else if (t.kind == sql::TokenKind::Word) {
             if (family(k) == Family::Postgres)
                 name = name.toLower();
@@ -683,14 +683,9 @@ QString sequenceListSql(const ConnectionProfile &p, const CatalogNode &n) {
                s + " ORDER BY name";
     case Family::PolarX:
         return "SHOW SEQUENCES";
-    case Family::Postgres:
-    case Family::H2:
-    case Family::Hsql:
-    case Family::Standard:
-    case Family::Spanner:
-        return "SELECT sequence_name FROM information_schema.sequences WHERE "
-               "sequence_schema=" +
-               s + " ORDER BY sequence_name";
+    case Family::Postgres: { const QString cat = p.driver == K::Kingbase ? "sys_catalog" : p.driver == K::UxDb ? "ux_catalog" : "pg_catalog"; return "SELECT sequence_name, " + cat + ".obj_description(c.oid,'pg_class') AS comment FROM information_schema.sequences LEFT JOIN " + cat + ".pg_namespace n ON n.nspname=sequence_schema LEFT JOIN " + cat + ".pg_class c ON c.relnamespace=n.oid AND c.relname=sequence_name AND c.relkind='S' WHERE sequence_schema=" + s + " ORDER BY sequence_name"; }
+    case Family::H2: case Family::Hsql: case Family::Standard: case Family::Spanner:
+        return "SELECT sequence_name FROM information_schema.sequences WHERE sequence_schema=" + s + " ORDER BY sequence_name";
     case Family::Snowflake:
         return "SELECT sequence_name FROM " +
                (n.database.isEmpty() ? QString{}
@@ -911,7 +906,7 @@ CatalogResult loadSequenceCatalog(Database &db, const ConnectionProfile &p,
             node.detail.clear();
             if (p.driver == K::PolarDbX)
                 node.detail = field(rows, row, {"type"});
-            node.comment.clear();
+            node.comment = field(rows, row, {"comment", "remarks", "description"});
             node.tableProperties.clear();
             node.expandable = false;
             out.nodes << node;

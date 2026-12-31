@@ -432,7 +432,7 @@ ModelStatement PostgreSQLParser::triggerStatement() {
     if (eat("OR")) {
       expect("REPLACE");
       native->replace = true;
-      if (!context_.options.postgresAtLeast(14))
+      if (context_.options.extension != SqlExtension::OpenGauss && !context_.options.postgresAtLeast(14))
         fail("CREATE OR REPLACE TRIGGER requires PostgreSQL 14 or later", DiagnosticCode::UnsupportedVersion);
     }
     native->constraint = eat("CONSTRAINT");
@@ -986,6 +986,11 @@ Parser::DdlGrammar PostgreSQLParser::ddlGrammar() const {
   return g;
 }
 bool PostgreSQLParser::customTableOption(ModelDdl &ddl) {
+  if (context_.options.extension == SqlExtension::OpenGauss &&
+      (at("ENABLE") || at("DISABLE")) && at("ROW", 1) && at("MOVEMENT", 2)) {
+    take(); take(); take();
+    return true;
+  }
   if (context_.options.extension == SqlExtension::OpenGauss && at("PARTITION") && at("BY", 1) &&
       (at("RANGE", 2) || at("LIST", 2) || at("HASH", 2))) {
     take(); take(); take();
@@ -1011,7 +1016,7 @@ bool PostgreSQLParser::customTableOption(ModelDdl &ddl) {
 void PostgreSQLParser::materializedViewOptions(ModelDdl &ddl) {
   // CREATE MATERIALIZED VIEW places its storage clauses between the column
   // list and AS: [ USING method ] [ WITH (storage_parameter) ] [ TABLESPACE name ].
-  if (!usesCoreSqlGrammar(context_.options.extension)) return;
+  if (!usesCoreSqlGrammar(context_.options.extension) && context_.options.extension != SqlExtension::OpenGauss) return;
   CstSpanGuard cst(*this, cst::SyntaxKind::StorageClause, current().range.begin);
   if (eat("USING")) {
     auto method = namePart();

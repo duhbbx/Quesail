@@ -127,6 +127,86 @@ EntityId resolveExistingRelationId(const QHash<QString, SemanticNode> &nodes,
     return fallback;
 }
 
+QSet<QString> extractSqlIdentifierTokens(const QString &sql) {
+    QSet<QString> tokens;
+    const int maxLen = std::min(int(sql.size()), 256 * 1024);
+    int i = 0;
+    auto isIdentStart = [](QChar ch) {
+        return ch.isLetter() || ch == QLatin1Char('_');
+    };
+    auto isIdentChar = [](QChar ch) {
+        return ch.isLetterOrNumber() || ch == QLatin1Char('_') || ch == QLatin1Char('$');
+    };
+    while (i < maxLen) {
+        const QChar ch = sql.at(i);
+        if (ch == QLatin1Char('-') && i + 1 < maxLen && sql.at(i + 1) == QLatin1Char('-')) {
+            i += 2;
+            while (i < maxLen && sql.at(i) != QLatin1Char('\n'))
+                ++i;
+            continue;
+        }
+        if (ch == QLatin1Char('/') && i + 1 < maxLen && sql.at(i + 1) == QLatin1Char('*')) {
+            i += 2;
+            while (i + 1 < maxLen && !(sql.at(i) == QLatin1Char('*') && sql.at(i + 1) == QLatin1Char('/')))
+                ++i;
+            i += 2;
+            continue;
+        }
+        if (ch == QLatin1Char('\'')) {
+            ++i;
+            while (i < maxLen) {
+                if (sql.at(i) == QLatin1Char('\'')) {
+                    if (i + 1 < maxLen && sql.at(i + 1) == QLatin1Char('\'')) {
+                        i += 2;
+                        continue;
+                    }
+                    ++i;
+                    break;
+                }
+                ++i;
+            }
+            continue;
+        }
+        if (ch == QLatin1Char('"') || ch == QLatin1Char('`') || ch == QLatin1Char('[')) {
+            const QChar close = (ch == QLatin1Char('[')) ? QLatin1Char(']') : ch;
+            const int start = ++i;
+            while (i < maxLen && sql.at(i) != close)
+                ++i;
+            if (i > start)
+                tokens.insert(sql.mid(start, i - start).trimmed().toLower());
+            ++i;
+            continue;
+        }
+        if (isIdentStart(ch)) {
+            const int start = i++;
+            while (i < maxLen && isIdentChar(sql.at(i)))
+                ++i;
+            const QString word = sql.mid(start, i - start).toLower();
+            if (word.size() >= 1)
+                tokens.insert(word);
+            continue;
+        }
+        ++i;
+    }
+
+    static const QSet<QString> kStructuralKeywords{
+        QStringLiteral("select"), QStringLiteral("from"), QStringLiteral("where"),
+        QStringLiteral("join"), QStringLiteral("inner"), QStringLiteral("left"),
+        QStringLiteral("right"), QStringLiteral("outer"), QStringLiteral("full"),
+        QStringLiteral("cross"), QStringLiteral("on"), QStringLiteral("and"),
+        QStringLiteral("or"), QStringLiteral("as"), QStringLiteral("union"),
+        QStringLiteral("all"), QStringLiteral("distinct"), QStringLiteral("having"),
+        QStringLiteral("limit"), QStringLiteral("offset"), QStringLiteral("into"),
+        QStringLiteral("values"), QStringLiteral("update"), QStringLiteral("delete"),
+        QStringLiteral("insert"), QStringLiteral("create"), QStringLiteral("alter"),
+        QStringLiteral("drop"), QStringLiteral("begin"), QStringLiteral("end"),
+        QStringLiteral("null"), QStringLiteral("true"), QStringLiteral("false"),
+    };
+    for (auto it = kStructuralKeywords.constBegin(); it != kStructuralKeywords.constEnd(); ++it)
+        tokens.remove(*it);
+    return tokens;
+}
+
 EntityId mapDependencyObject(const QString &profileId, const CatalogDependencyObject &obj) {
     EntityId id;
     id.profileId = profileId;
@@ -344,6 +424,85 @@ quint64 SemanticGraph::ingestSnapshotViewLineage(const MetadataSnapshot &snapsho
     return revision();
 }
 
+quint64 SemanticGraph::ingestSnapshotRoutineReferences(const MetadataSnapshot &snapshot) {
+    const QString pid = snapshot.profileId.trimmed();
+    if (pid.isEmpty())
+        return revision();
+
+    struct PendingRoutine {
+        EntityId id;
+        QVector<CatalogDependencyReference> refs;
+        QString db;
+        QString sch;
+    };
+    QVector<PendingRoutine> pending;
+    for (int i = 0; i < int(snapshot.objects.size()); ++i) {
+        const MetadataObject &obj = snapshot.objects.at(i);
+        const EntityKind kind = entityKindFromMetadataString(obj.kind);
+        if (kind != EntityKind::Routine && kind != EntityKind::Trigger)
+            continue;
+        if (obj.definition.trimmed().isEmpty())
+            continue;
+        const QString db = obj.database.trimmed().isEmpty() ? snapshot.database.trimmed() : obj.database.trimmed();
+        const QString sch = obj.schema.trimmed().isEmpty() ? snapshot.schema.trimmed() : obj.schema.trimmed();
+        EntityId id;
+        id.profileId = pid;
+        id.database = db;
+        id.schema = sch;
+        id.kind = kind;
+        id.name = obj.name.trimmed();
+        if (!id.isValid())
+            continue;
+        PendingRoutine pr;
+        pr.id = std::move(id);
+        pr.refs = extractCatalogDependencyReferences(obj.definition, snapshot.driver, sch);
+        pr.db = db;
+        pr.sch = sch;
+        pending.append(std::move(pr));
+    }
+
+    if (pending.isEmpty())
+        return revision();
+
+    QWriteLocker locker(&lock_);
+    bool changed = false;
+    const quint64 nextRev = revision_ + 1;
+    for (int i = 0; i < int(pending.size()); ++i) {
+        const PendingRoutine &pr = pending.at(i);
+        const QString srcKey = pr.id.canonicalKey();
+        const QString scopeKey = QStringLiteral("routine-refs:") + srcKey;
+        removeEdgeScopeLocked(scopeKey);
+        ensurePlaceholderLocked(pr.id, snapshot.driver, nextRev);
+        changed = true;
+
+        for (int r = 0; r < int(pr.refs.size()); ++r) {
+            const CatalogDependencyReference &ref = pr.refs.at(r);
+            const QString objName = ref.object.trimmed();
+            if (objName.isEmpty())
+                continue;
+            const QString targetDb = ref.database.trimmed().isEmpty() ? pr.db : ref.database.trimmed();
+            const QString targetSch = ref.schema.trimmed().isEmpty() ? pr.sch : ref.schema.trimmed();
+            EntityId targetId;
+            if (ref.functionCall || ref.procedureCall) {
+                targetId.profileId = pid;
+                targetId.database = targetDb;
+                targetId.schema = targetSch;
+                targetId.kind = EntityKind::Routine;
+                targetId.name = objName;
+            } else {
+                targetId = resolveExistingRelationId(nodes_, pid, targetDb, targetSch, objName);
+            }
+            if (!targetId.isValid() || targetId.canonicalKey() == srcKey)
+                continue;
+            ensurePlaceholderLocked(targetId, snapshot.driver, nextRev);
+            addEdgeLocked(srcKey, targetId.canonicalKey(), SemanticEdgeKind::RoutineReference, {}, scopeKey);
+        }
+    }
+    if (changed)
+        ++revision_;
+    return revision_;
+}
+
 quint64 SemanticGraph::attachComplianceReport(const QString &profileId,
                                               const ComplianceScanReport &report) {
     const QString pid = profileId.trimmed();
@@ -411,6 +570,7 @@ quint64 SemanticGraph::ingestSqlScript(const QString &profileId,
 
     // Parse script references outside the graph lock.
     const auto refs = extractCatalogDependencyReferences(sql, driver, schema);
+    const QSet<QString> identTokens = extractSqlIdentifierTokens(sql);
 
     QWriteLocker locker(&lock_);
     const QString scopeKey = QStringLiteral("script:") + pid + QLatin1Char(':') + sid.toLower();
@@ -434,6 +594,7 @@ quint64 SemanticGraph::ingestSqlScript(const QString &profileId,
     scriptNode.sourceScopeKey = scopeKey;
     nodes_.insert(scriptKey, std::move(scriptNode));
 
+    QSet<QString> referencedRelKeys;
     for (int i = 0; i < int(refs.size()); ++i) {
         const CatalogDependencyReference &ref = refs.at(i);
         const QString objName = ref.object.trimmed();
@@ -451,11 +612,48 @@ quint64 SemanticGraph::ingestSqlScript(const QString &profileId,
             targetId.name = objName;
         } else {
             targetId = resolveExistingRelationId(nodes_, pid, targetDb, targetSch, objName);
+            if (!targetId.isValid() && !targetDb.isEmpty()) {
+                EntityId noDb = resolveExistingRelationId(nodes_, pid, QString{}, targetSch, objName);
+                if (nodes_.contains(noDb.canonicalKey()))
+                    targetId = noDb;
+            }
+            if (targetId.isValid() && !nodes_.contains(targetId.canonicalKey()) && !targetDb.isEmpty()) {
+                EntityId noDb = resolveExistingRelationId(nodes_, pid, QString{}, targetSch, objName);
+                if (nodes_.contains(noDb.canonicalKey()))
+                    targetId = noDb;
+            }
         }
         if (!targetId.isValid())
             continue;
+        const QString targetKey = targetId.canonicalKey();
         ensurePlaceholderLocked(targetId, driver, revision_);
-        addEdgeLocked(scriptKey, targetId.canonicalKey(), SemanticEdgeKind::ScriptReference, {}, scopeKey);
+        addEdgeLocked(scriptKey, targetKey, SemanticEdgeKind::ScriptReference, {}, scopeKey);
+        if (targetId.kind == EntityKind::Table ||
+            targetId.kind == EntityKind::View ||
+            targetId.kind == EntityKind::MaterializedView) {
+            referencedRelKeys.insert(targetKey);
+        }
+    }
+
+    // Column-level Layer 4 script reference edges for known columns of referenced relations.
+    if (!identTokens.isEmpty() && !referencedRelKeys.isEmpty()) {
+        for (auto relIt = referencedRelKeys.constBegin(); relIt != referencedRelKeys.constEnd(); ++relIt) {
+            const auto outIt = outgoingIdx_.constFind(*relIt);
+            if (outIt == outgoingIdx_.constEnd())
+                continue;
+            const QVector<int> outIndices = outIt.value();
+            for (int c = 0; c < int(outIndices.size()); ++c) {
+                const SemanticEdge &ce = edges_.at(outIndices.at(c));
+                if (ce.kind != SemanticEdgeKind::Contains)
+                    continue;
+                const auto colIt = nodes_.constFind(ce.toKey);
+                if (colIt == nodes_.constEnd() || colIt.value().id.kind != EntityKind::Column)
+                    continue;
+                const QString colLower = colIt.value().id.column.trimmed().toLower();
+                if (!colLower.isEmpty() && identTokens.contains(colLower))
+                    addEdgeLocked(scriptKey, colIt.key(), SemanticEdgeKind::ScriptReference, {}, scopeKey);
+            }
+        }
     }
 
     return revision_;
@@ -476,13 +674,16 @@ quint64 SemanticGraph::removeSqlScript(const QString &profileId, const QString &
 }
 
 EntitySemanticSummary SemanticGraph::summarizeEntity(const EntityId &id) const {
+    lookupCount_.fetch_add(1, std::memory_order_relaxed);
     QReadLocker locker(&lock_);
     EntitySemanticSummary summary;
     summary.graphRevision = revision_;
     const QString key = id.canonicalKey();
     const auto nodeIt = nodes_.constFind(key);
-    if (nodeIt != nodes_.constEnd())
+    if (nodeIt != nodes_.constEnd()) {
         summary.node = nodeIt.value();
+        lookupHits_.fetch_add(1, std::memory_order_relaxed);
+    }
 
     const auto outIt = outgoingIdx_.constFind(key);
     if (outIt != outgoingIdx_.constEnd()) {

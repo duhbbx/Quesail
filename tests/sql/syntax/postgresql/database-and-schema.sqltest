@@ -100,6 +100,10 @@ case postgres-schema-embedded-if-not-exists syntax-error ExpectedToken <<SQL
 CREATE SCHEMA IF NOT EXISTS reporting CREATE TABLE items (id INTEGER);
 SQL
 
+case postgres-rejects-opengauss-large-sequence unsupported <<SQL
+CREATE LARGE SEQUENCE IF NOT EXISTS public.seq_order_id;
+SQL
+
 case postgres-schema-embedded-cross-schema syntax-error InvalidQueryShape <<SQL
 CREATE SCHEMA reporting CREATE TABLE other.items (id INTEGER);
 SQL

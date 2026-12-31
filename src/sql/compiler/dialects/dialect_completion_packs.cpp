@@ -224,6 +224,13 @@ DialectCompletionPack buildPackFor(DialectProfile profile) {
                   "ILIKE", "NOT ILIKE", "IS DISTINCT FROM", "IS NOT DISTINCT FROM",
                   "LANGUAGE plpgsql", "ELSIF"});
   }
+  if (ext == SqlExtension::OpenGauss) {
+    appendUnique(pack.generalKeywords,
+                 {"DUAL", "START WITH", "CONNECT BY", "NOCYCLE", "ORDER SIBLINGS BY",
+                  "ROWNUM", "PRIOR", "CONNECT_BY_ROOT", "LEVEL", "CONNECT_BY_ISLEAF",
+                  "CONNECT_BY_ISCYCLE", "ENABLE ROW MOVEMENT", "DISABLE ROW MOVEMENT",
+                  "INCREMENTAL MATERIALIZED VIEW", "NOT FENCED", "NOT SHIPPABLE"});
+  }
   if (d == Dialect::Oracle) {
     appendUnique(pack.generalKeywords,
                  {"DUAL", "CONNECT BY", "START WITH", "ROWNUM", "ROWID",

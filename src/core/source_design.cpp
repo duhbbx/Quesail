@@ -1723,11 +1723,11 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
             " AS\n"+result.rows.front().value(0).toString();
         return out;
     }
-    if(!supportsSourceDesign(p.driver,node.kind) && !(node.kind=="materializedView" && supportsMaterializedViewRefresh(p.driver)))fail("此对象不支持定义编辑");SourceDefinition out;out.node=node;QueryLimits limits;limits.maxRows=2;limits.maxCellBytes=1048576;limits.maxBytes=4*1024*1024;auto definitionProfile = original;
+    if(!supportsSourceDesign(p.driver,node.kind) && !(node.kind=="materializedView" && supportsMaterializedViewRefresh(p.driver)))fail("此对象不支持定义编辑");SourceDefinition out;QueryLimits limits;limits.maxRows=2;limits.maxCellBytes=1048576;limits.maxBytes=4*1024*1024;auto definitionProfile = original;
     if (original.driver == K::PostgreSQL && isRoutineObject(node.kind))
         definitionProfile.serverVersion = db.serverVersion();
-    auto query = definitionSql(definitionProfile,node);
-    if(quesail::usesNativePostgres(p.driver) && isRoutineObject(node.kind)){if(!QRegularExpression("^[0-9]+$").match(node.key).hasMatch())fail("请从对象树重新选择对应的例程签名");}
+    out.node = node; resolvePostgresRoutineOidIfNeeded(db, definitionProfile, out.node, cancel); auto query = definitionSql(definitionProfile, out.node);
+    if(quesail::usesNativePostgres(p.driver) && isRoutineObject(node.kind)){if(!QRegularExpression("^[0-9]+$").match(out.node.key).hasMatch())fail("请从对象树重新选择对应的例程签名");}
     if (p.driver == K::ClickHouse && node.kind == "materializedView") {
         out.node.key = readClickHouseViewIdentity(db, p, node, cancel);
         if (out.node.key.isEmpty()) {

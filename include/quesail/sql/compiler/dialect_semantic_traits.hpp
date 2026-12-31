@@ -98,6 +98,10 @@ struct DialectSemanticTraits {
   bool usesDeclaredColumnMetadata = false;
   bool usesActiveProfileForDeclaredColumn = false;
   bool usesPostgresOrderAliasRules = false;
+  bool supportsOpenGaussOracleCompat = false;
+  bool supportsOracleCompatDual = false;
+  bool supportsOracleCompatCollections = false;
+  bool supportsEdbOrOpenGaussHierarchy = false;
 };
 
 /**

@@ -413,6 +413,10 @@ void Parser::alterDdl(ModelStatement &s, ModelDdl &d) {
   }
   if (maria && (at("ONLINE") || at("OFFLINE")) && (at("TABLE", 1) || (at("IGNORE", 1) && at("TABLE", 2)))) take();
   if (maria && at("IGNORE") && at("TABLE", 1)) take();
+  if (syn.supportsOpenGaussLargeSequence && at("LARGE") && at("SEQUENCE", 1)) {
+    take();
+    d.openGaussLargeSequence = true;
+  }
   d.object = objectKind();
   if (OracleCorpusExtensions::alterDatabase(*this, s, d)) return;
   if (syn.isNativePostgres &&

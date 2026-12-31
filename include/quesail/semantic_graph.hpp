@@ -5,11 +5,13 @@
 #include "database_types.hpp"
 
 #include <QHash>
+#include <QJsonObject>
 #include <QReadWriteLock>
 #include <QString>
 #include <QStringList>
 #include <QVector>
 
+#include <atomic>
 #include <optional>
 
 namespace quesail {
@@ -124,6 +126,30 @@ struct ImpactSubgraph {
     bool truncated = false;
 };
 
+struct SemanticGraphStats {
+    quint64 revision = 0;
+    int totalNodes = 0;
+    int totalEdges = 0;
+    int tableCount = 0;
+    int viewCount = 0;
+    int columnCount = 0;
+    int routineCount = 0;
+    int scriptCount = 0;
+    int foreignKeyEdgeCount = 0;
+    int viewSourceEdgeCount = 0;
+    int routineEdgeCount = 0;
+    int scriptEdgeCount = 0;
+    int objectEdgeCount = 0;
+    int storageCoveredNodes = 0;
+    int governanceCoveredNodes = 0;
+    quint64 lookupCount = 0;
+    quint64 lookupHits = 0;
+    quint64 impactQueryCount = 0;
+    quint64 ragQueryCount = 0;
+
+    QJsonObject toJson() const;
+};
+
 class SemanticGraph {
 public:
     SemanticGraph() = default;
@@ -131,6 +157,9 @@ public:
     quint64 revision() const;
     int nodeCount() const;
     int edgeCount() const;
+    SemanticGraphStats stats() const;
+    void recordImpactQuery() const;
+    void recordRagQuery() const;
 
     quint64 ingestMetadataSnapshot(const MetadataSnapshot &snapshot);
     quint64 attachStorageSnapshot(const DatabaseStorageSnapshot &snapshot);
@@ -145,6 +174,7 @@ public:
                               const QString &viewName,
                               const QString &viewSql);
     quint64 ingestSnapshotViewLineage(const MetadataSnapshot &snapshot);
+    quint64 ingestSnapshotRoutineReferences(const MetadataSnapshot &snapshot);
     quint64 attachComplianceReport(const QString &profileId,
                                    const ComplianceScanReport &report);
     quint64 ingestSqlScript(const QString &profileId,
@@ -154,11 +184,13 @@ public:
                             const QString &scriptId,
                             const QString &sql);
     quint64 removeSqlScript(const QString &profileId, const QString &scriptId);
+    QStringList listScripts(const QString &profileId = {}) const;
     quint64 addEdge(const EntityId &from,
                     const EntityId &to,
                     SemanticEdgeKind kind,
                     const QString &label = {},
                     const QString &sourceScopeKey = {});
+    quint64 evictScope(const QString &scopeKey);
     quint64 evictProfile(const QString &profileId);
     quint64 clear();
 
@@ -196,6 +228,10 @@ private:
     QVector<SemanticEdge> edges_;
     QHash<QString, QVector<int>> outgoingIdx_;
     QHash<QString, QVector<int>> incomingIdx_;
+    mutable std::atomic<quint64> lookupCount_{0};
+    mutable std::atomic<quint64> lookupHits_{0};
+    mutable std::atomic<quint64> impactQueryCount_{0};
+    mutable std::atomic<quint64> ragQueryCount_{0};
 };
 
 } // namespace quesail

@@ -623,6 +623,7 @@ void Printer::ddl(const ModelStatement &q) {
     }
     if (d.oracleIndex && d.oracleIndex->bitmap) put("BITMAP ");
     if (d.mysqlSpecialIndex) mysqlSpecialIndexPrefix(*d.mysqlSpecialIndex);
+    if (d.openGaussLargeSequence) put("LARGE ");
     object();
     if (d.postgresIndexConcurrently) {
       if (!pg() || program.sourceDialect != referenceEngineDialect(CoreReferenceEngine::Postgres) || d.object != ObjectKind::Index)
@@ -1119,6 +1120,8 @@ void Printer::ddl(const ModelStatement &q) {
     put("DROP ");
     if (d.temporary)
       put("TEMPORARY ");
+    if (d.openGaussLargeSequence)
+      put("LARGE ");
     object();
     if (d.postgresIndexConcurrently) {
       if (!pg() || targetExtension != SqlExtension::None || !dialectPrinterTraits(program.sourceProfile()).isExactPostgresProfile ||

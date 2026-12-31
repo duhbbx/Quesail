@@ -91,4 +91,66 @@ void runCompletionSuitePart07() {
       check(!find(complete(Dialect::MySQL, "SELECT * FROM us|", &catalog),
                   "users_history", CompletionKind::Table), "cross-database candidate leaked into unqualified lookup");
     }
+    {
+      for (const auto ext : {SqlExtension::None, SqlExtension::OpenGauss}) {
+        LanguageOptions lang;
+        lang.extension = ext;
+        CompletionOptions opts;
+        opts.language = lang;
+        const std::string fromSql = "select * FROM or";
+        const auto withCat = completeSql(Dialect::PostgreSQL, fromSql, fromSql.size(), &c,
+                                         {"app", "public", Dialect::PostgreSQL}, opts);
+        expect(withCat, "orders", CompletionKind::Table);
+        check(!find(withCat, "OR", CompletionKind::Keyword), "FROM relation slot leaked OR keyword");
+        check(!find(withCat, "ORDER BY", CompletionKind::Keyword), "FROM relation slot leaked ORDER BY keyword");
+        const auto emptyCat = completeSql(Dialect::PostgreSQL, fromSql, fromSql.size(), nullptr,
+                                          {"app", "public", Dialect::PostgreSQL}, opts);
+        check(!find(emptyCat, "OR", CompletionKind::Keyword), "empty-catalog FROM slot leaked OR keyword");
+        check(!find(emptyCat, "ORDER BY", CompletionKind::Keyword), "empty-catalog FROM slot leaked ORDER BY keyword");
+        const std::string joinSql = "SELECT * FROM users JOIN or";
+        const auto joinEmpty = completeSql(Dialect::PostgreSQL, joinSql, joinSql.size(), nullptr,
+                                           {"app", "public", Dialect::PostgreSQL}, opts);
+        check(!find(joinEmpty, "OR", CompletionKind::Keyword), "JOIN relation slot leaked OR keyword");
+        check(!find(joinEmpty, "ORDER BY", CompletionKind::Keyword), "JOIN relation slot leaked ORDER BY keyword");
+      }
+    }
+    {
+      LanguageOptions ogLang;
+      ogLang.extension = SqlExtension::OpenGauss;
+      CompletionOptions ogOpts;
+      ogOpts.language = ogLang;
+      LanguageOptions pgLang;
+      pgLang.extension = SqlExtension::None;
+      CompletionOptions pgOpts;
+      pgOpts.language = pgLang;
+
+      const std::string fnHeader = "CREATE OR REPLACE FUNCTION public.f() RETURNS integer ";
+      const auto ogHeaderItems = completeSql(Dialect::PostgreSQL, fnHeader, fnHeader.size(), &c,
+                                             {"app", "public", Dialect::PostgreSQL}, ogOpts);
+      for (const char *kw : {"FENCED", "NOT FENCED", "SHIPPABLE", "NOT SHIPPABLE", "PACKAGE", "PIPELINED"})
+        expect(ogHeaderItems, kw, CompletionKind::Keyword);
+      const auto pgHeaderItems = completeSql(Dialect::PostgreSQL, fnHeader, fnHeader.size(), &c,
+                                             {"app", "public", Dialect::PostgreSQL}, pgOpts);
+      for (const char *kw : {"FENCED", "SHIPPABLE", "PIPELINED"})
+        check(!find(pgHeaderItems, kw, CompletionKind::Keyword),
+              std::string("plain PostgreSQL routine header leaked ") + kw);
+
+      const std::string nvSql = "SELECT nv";
+      expect(completeSql(Dialect::PostgreSQL, nvSql, nvSql.size(), &c,
+                         {"app", "public", Dialect::PostgreSQL}, ogOpts),
+             "NVL", CompletionKind::Function);
+      const std::string decSql = "SELECT dec";
+      expect(completeSql(Dialect::PostgreSQL, decSql, decSql.size(), &c,
+                         {"app", "public", Dialect::PostgreSQL}, ogOpts),
+             "DECODE", CompletionKind::Function);
+      const std::string listSql = "SELECT listag";
+      expect(completeSql(Dialect::PostgreSQL, listSql, listSql.size(), &c,
+                         {"app", "public", Dialect::PostgreSQL}, ogOpts),
+             "LISTAGG", CompletionKind::Function);
+
+      const std::string refSql = "REFRESH INC";
+      expect(completeSql(Dialect::PostgreSQL, refSql, refSql.size(), &c,
+                         {"app", "public", Dialect::PostgreSQL}, ogOpts),
+             "INCREMENTAL MATERIALIZED VIEW", CompletionKind::Keyword);
+    }
 }

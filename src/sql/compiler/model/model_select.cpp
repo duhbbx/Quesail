@@ -482,7 +482,8 @@ auto Lowering::run(const ModelStatement &s, const Ctes &parentCtes, Frames outer
       if (e.oracleOrEmpty().iteratorCursor)
         out.oracleMut().iteratorRow = e.oracleOrEmpty().iteratorCursor->row;
       out.type = literalType(out);
-      if (c.options.extension == SqlExtension::EdbAdvancedServer && s.hierarchy && s.hierarchy->connectBy &&
+      if (dialectSemanticTraits(activeProfile()).supportsEdbOrOpenGaussHierarchy &&
+          s.hierarchy && s.hierarchy->connectBy &&
           out.kind == ExprKind::Name && out.name.size() == 1 && !out.nameQuoted.front() && out.name.front() == "level") {
         out.kind = ExprKind::HierarchyValue;
         out.value = "LEVEL";

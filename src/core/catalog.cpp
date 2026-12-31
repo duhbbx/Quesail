@@ -1570,7 +1570,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     const PostgresCatalogNames names(p.driver);
     const QString baseSql =
       "SELECT p.proname,p.oid::text," + names.object("get_function_identity_arguments") +
-      "(p.oid) FROM " + names.object("proc") + " p JOIN " + names.object("namespace") + " s ON s.oid=p.pronamespace "
+      "(p.oid)," + names.builtin("obj_description") + "(p.oid,'pg_proc') FROM " + names.object("proc") + " p JOIN " + names.object("namespace") + " s ON s.oid=p.pronamespace "
       "WHERE s.nspname=? AND p.prokind=?";
     const QString packageFilter = p.driver == DatabaseKind::Kingbase
       ? " AND NOT EXISTS(SELECT 1 FROM sys_catalog.sys_package k WHERE k.pkgnamespace=s.oid "
@@ -1589,6 +1589,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     for (const auto& row:rows.rows) {
       auto node=child(n,procedure?"procedure":"function",row.value(0).toString(),true,row.value(2).toString());
       node.key=row.value(1).toString();
+      node.comment=row.value(3).toString();
       result.nodes<<node;
     }
     return result;
@@ -1615,14 +1616,14 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     // JDBC names alone lose overloaded routine identity. Preserve the exact OID.
     CatalogResult out;
     auto literal=sqlLiteral(n.schema,p);
-    auto result=db.execute("SELECT p.proname,p.oid::text,pg_get_function_identity_arguments(p.oid) "
+    auto result=db.execute("SELECT p.proname,p.oid::text,pg_get_function_identity_arguments(p.oid),pg_catalog.obj_description(p.oid,'pg_proc') "
       "FROM pg_proc p JOIN pg_namespace s ON s.oid=p.pronamespace WHERE s.nspname="+
       literal+" AND p.prokind="+QString(n.kind=="procedures"?"'p'":"'f'")+
       (usesGaussCatalog(p.driver) ? " AND p.propackageid=0" : "")+" ORDER BY p.proname,p.oid",{objectLimit,scaledBytes4M,32768},cancel);
     out.error=result.error;out.cancelled=result.cancelled;out.truncated=result.truncated || result.cellTruncated;
     for(const auto& row:result.rows){auto routine=n;routine.kind=n.kind=="procedures"?"procedure":"function";
       routine.object=row[0].toString();routine.name=routine.object;
-      routine.key=row[1].toString();routine.detail=row[2].toString();routine.expandable=true;out.nodes<<routine;}
+      routine.key=row[1].toString();routine.detail=row[2].toString();routine.comment=row.value(3).toString();routine.expandable=true;out.nodes<<routine;}
     return out;
   }
   if((usesGaussRoutines(p.driver) || p.driver==DatabaseKind::Doltgres) && n.kind=="parameters") {
@@ -1823,10 +1824,10 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       query("SELECT schema_name FROM information_schema.schemata WHERE 1=1" + catalogFilterSqlClause(p.driver, QStringLiteral("schema_name"), n) + " ORDER BY schema_name", "database");
     else if (p.driver==DatabaseKind::HighGo || p.driver==DatabaseKind::CustomPostgres || usesGaussWireCatalog(p.driver) ||
              usesPostgresCoordinator(p.driver) || p.driver==DatabaseKind::Doltgres)
-      query("SELECT datname, '' AS detail, oid::text FROM pg_catalog.pg_database WHERE datallowconn "
+      query(QString("SELECT datname, '' AS detail, oid::text") + (p.driver==DatabaseKind::Doltgres ? "" : ", pg_catalog.shobj_description(oid,'pg_database') AS quesail_comment") + " FROM pg_catalog.pg_database WHERE datallowconn "
             "AND NOT datistemplate AND pg_catalog.has_database_privilege(datname,'CONNECT')" + catalogFilterSqlClause(p.driver, QStringLiteral("datname"), n) + " ORDER BY datname", "database");
     else if (usesNativePostgres(p.driver))
-      query("SELECT datname FROM pg_database WHERE datallowconn AND "
+      query("SELECT datname, '' AS detail, oid::text, pg_catalog.shobj_description(oid,'pg_database') AS quesail_comment FROM pg_database WHERE datallowconn AND "
             "has_database_privilege(datname, 'CONNECT')" + catalogFilterSqlClause(p.driver, QStringLiteral("datname"), n) + " ORDER BY datname",
             "database");
     if (p.driver==DatabaseKind::HighGo || p.driver==DatabaseKind::CustomPostgres || usesGaussWireCatalog(p.driver) ||
@@ -1860,14 +1861,15 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
         if (supportsSourceDesign(p.driver,"trigger")) folder("triggers", "触发器");
       }
     } else if (p.driver==DatabaseKind::PolarDbPostgres)
-      query("SELECT s.schema_name FROM information_schema.schemata s JOIN pg_catalog.pg_namespace n "
+      query("SELECT s.schema_name, '' AS detail, NULL AS object_key, pg_catalog.obj_description(n.oid,'pg_namespace') AS quesail_comment FROM information_schema.schemata s JOIN pg_catalog.pg_namespace n "
             "ON n.nspname=s.schema_name WHERE COALESCE(pg_catalog.to_jsonb(n)->>'nsppkgns','0')='0'" + catalogFilterSqlClause(p.driver, QStringLiteral("s.schema_name"), n) + " ORDER BY s.schema_name","schema");
     else if (p.driver==DatabaseKind::OpenTenBase)
-      query("SELECT s.schema_name FROM information_schema.schemata s JOIN pg_catalog.pg_namespace n "
+      query("SELECT s.schema_name, '' AS detail, NULL AS object_key, pg_catalog.obj_description(n.oid,'pg_namespace') AS quesail_comment FROM information_schema.schemata s JOIN pg_catalog.pg_namespace n "
             "ON n.nspname=s.schema_name WHERE NOT EXISTS(SELECT 1 FROM pg_catalog.pg_package k "
             "WHERE k.pkgcrrspndingns=n.oid)" + catalogFilterSqlClause(p.driver, QStringLiteral("s.schema_name"), n) + " ORDER BY s.schema_name","schema");
     else if (usesNativePostgres(p.driver))
-      query("SELECT schema_name FROM information_schema.schemata WHERE 1=1" + catalogFilterSqlClause(p.driver, QStringLiteral("schema_name"), n) + " ORDER BY schema_name", "schema");
+      query(p.driver==DatabaseKind::Doltgres ? "SELECT schema_name FROM information_schema.schemata WHERE 1=1" + catalogFilterSqlClause(p.driver, QStringLiteral("schema_name"), n) + " ORDER BY schema_name"
+            : "SELECT s.schema_name, '' AS detail, NULL AS object_key, pg_catalog.obj_description(n.oid,'pg_namespace') AS quesail_comment FROM information_schema.schemata s LEFT JOIN pg_catalog.pg_namespace n ON n.nspname=s.schema_name WHERE 1=1" + catalogFilterSqlClause(p.driver, QStringLiteral("s.schema_name"), n) + " ORDER BY s.schema_name", "schema");
     else if (p.driver == quesail::DatabaseKind::SQLServer) { query("SELECT name FROM sys.schemas WHERE 1=1" + catalogFilterSqlClause(p.driver, QStringLiteral("name"), n) + " ORDER BY name", "schema"); folder("partitionFunctions", "分区函数"); folder("partitionSchemes", "分区方案"); }
   } else if (n.kind == "schema") {
     if (p.driver == DatabaseKind::TimescaleDb && !isSystemCatalogNode(p.driver,n) &&
@@ -1930,6 +1932,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
                       : !o.expression.isEmpty() ? o.expression
                                                 : o.sql.left(200);
         auto item = child(n, tableObjectKindKey(type), o.name, false, detail);
+        item.comment = o.comment;
         if (o.constraint) item.tableProperties["tableObjectConstraint"] = true;
         if (!o.method.isEmpty()) item.tableProperties["tableObjectMethod"] = o.method;
         out.nodes << std::move(item);
