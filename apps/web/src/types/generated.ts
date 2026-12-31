@@ -499,3 +499,46 @@ export interface PolicyCheckResponse {
   summary?: string;
   violations?: SqlPolicyViolationDto[];
 }
+
+/** Request payload for worker.health_inspect. */
+export interface WorkerHealthInspectRequest {
+  connectionId?: string;
+  driver?: string;
+  database?: string;
+  schema?: string;
+}
+
+/** Health inspection summary returned by worker.health_inspect. */
+export interface WorkerHealthInspectResponse {
+  healthy: boolean;
+  serverVersion?: string;
+  summary?: string;
+  issueCount?: number;
+}
+
+/** Request payload for worker.slow_sql. */
+export interface WorkerSlowSqlRequest {
+  connectionId?: string;
+  driver?: string;
+  limit?: number;
+}
+
+/** Slow SQL summary returned by worker.slow_sql. */
+export interface WorkerSlowSqlResponse {
+  supported: boolean;
+  rowCount?: number;
+  truncated?: boolean;
+}
+
+/** Request payload for worker.kill_session. */
+export interface WorkerKillSessionRequest {
+  connectionId?: string;
+  sessionId: string;
+  driver?: string;
+}
+
+/** Session termination result returned by worker.kill_session. */
+export interface WorkerKillSessionResponse {
+  killed: boolean;
+  message?: string;
+}

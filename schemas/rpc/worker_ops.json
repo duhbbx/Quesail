@@ -1,0 +1,94 @@
+{
+  "schemaVersion": 1,
+  "module": "worker_ops",
+  "doc": "Schema-first RPC contracts for database operations (health inspect, slow SQL, session termination).",
+  "types": [
+    {
+      "name": "WorkerHealthInspectRequest",
+      "doc": "Request payload for worker.health_inspect.",
+      "fields": [
+        { "name": "connectionId", "type": "string", "optional": true },
+        { "name": "driver", "type": "string", "optional": true },
+        { "name": "database", "type": "string", "optional": true },
+        { "name": "schema", "type": "string", "optional": true }
+      ]
+    },
+    {
+      "name": "WorkerHealthInspectResponse",
+      "doc": "Health inspection summary returned by worker.health_inspect.",
+      "fields": [
+        { "name": "healthy", "type": "bool", "default": false },
+        { "name": "serverVersion", "type": "string", "optional": true },
+        { "name": "summary", "type": "string", "optional": true },
+        { "name": "issueCount", "type": "int32", "default": 0, "optional": true }
+      ]
+    },
+    {
+      "name": "WorkerSlowSqlRequest",
+      "doc": "Request payload for worker.slow_sql.",
+      "fields": [
+        { "name": "connectionId", "type": "string", "optional": true },
+        { "name": "driver", "type": "string", "optional": true },
+        { "name": "limit", "type": "int32", "default": 50, "optional": true }
+      ]
+    },
+    {
+      "name": "WorkerSlowSqlResponse",
+      "doc": "Slow SQL summary returned by worker.slow_sql.",
+      "fields": [
+        { "name": "supported", "type": "bool", "default": false },
+        { "name": "rowCount", "type": "int32", "default": 0, "optional": true },
+        { "name": "truncated", "type": "bool", "default": false, "optional": true }
+      ]
+    },
+    {
+      "name": "WorkerKillSessionRequest",
+      "doc": "Request payload for worker.kill_session.",
+      "fields": [
+        { "name": "connectionId", "type": "string", "optional": true },
+        { "name": "sessionId", "type": "string" },
+        { "name": "driver", "type": "string", "optional": true }
+      ]
+    },
+    {
+      "name": "WorkerKillSessionResponse",
+      "doc": "Session termination result returned by worker.kill_session.",
+      "fields": [
+        { "name": "killed", "type": "bool", "default": false },
+        { "name": "message", "type": "string", "optional": true }
+      ]
+    }
+  ],
+  "methods": [
+    {
+      "rpcMethod": "worker.health_inspect",
+      "name": "WorkerHealthInspectContract",
+      "tsName": "workerHealthInspectContract",
+      "lane": "query",
+      "httpPath": "/api/v1/workbench/{assetId}/health-inspect",
+      "requestType": "WorkerHealthInspectRequest",
+      "responseType": "WorkerHealthInspectResponse",
+      "doc": "Runs lightweight database health inspection for an active connection."
+    },
+    {
+      "rpcMethod": "worker.slow_sql",
+      "name": "WorkerSlowSqlContract",
+      "tsName": "workerSlowSqlContract",
+      "lane": "query",
+      "httpPath": "/api/v1/workbench/{assetId}/slow-sql",
+      "requestType": "WorkerSlowSqlRequest",
+      "responseType": "WorkerSlowSqlResponse",
+      "doc": "Queries recent slow SQL records using bounded limits."
+    },
+    {
+      "rpcMethod": "worker.kill_session",
+      "name": "WorkerKillSessionContract",
+      "tsName": "workerKillSessionContract",
+      "lane": "query",
+      "httpPath": "/api/v1/workbench/{assetId}/kill-session",
+      "requestType": "WorkerKillSessionRequest",
+      "responseType": "WorkerKillSessionResponse",
+      "doc": "Terminates a target database session by identifier."
+    }
+  ]
+}

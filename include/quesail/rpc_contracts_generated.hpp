@@ -38,10 +38,13 @@ inline constexpr const char *kMethodConvertSqlContract = "worker.convert_sql";
 inline constexpr const char *kMethodColumnLineage = "engine.column_lineage";
 inline constexpr const char *kMethodRollbackPlanContract = "worker.rollback_plan";
 inline constexpr const char *kMethodPolicyCheckContract = "worker.policy_check";
+inline constexpr const char *kMethodWorkerHealthInspectContract = "worker.health_inspect";
+inline constexpr const char *kMethodWorkerSlowSqlContract = "worker.slow_sql";
+inline constexpr const char *kMethodWorkerKillSessionContract = "worker.kill_session";
 
 inline QVector<RpcMethodDescriptor> allGeneratedRpcMethods() {
     QVector<RpcMethodDescriptor> out;
-    out.reserve(15);
+    out.reserve(18);
     out.append(RpcMethodDescriptor{kMethodVerifyChangePlan, "fast", "/api/v1/workbench/{assetId}/change-plan/verify", "VerifyChangePlanRequest", "VerifyChangePlanResponse"});
     out.append(RpcMethodDescriptor{kMethodDatabaseStorageSnapshot, "query", "/api/v1/workbench/{assetId}/storage-usage", "DatabaseStorageSnapshotRequest", "DatabaseStorageSnapshotResponse"});
     out.append(RpcMethodDescriptor{kMethodGraphStats, "fast", "/api/v1/workbench/{assetId}/semantic-graph/stats", "GraphStatsRequest", "GraphStatsResponse"});
@@ -57,6 +60,9 @@ inline QVector<RpcMethodDescriptor> allGeneratedRpcMethods() {
     out.append(RpcMethodDescriptor{kMethodColumnLineage, "fast", "/api/v1/workbench/{assetId}/column-lineage", "ColumnLineageRequest", "ColumnLineageResponse"});
     out.append(RpcMethodDescriptor{kMethodRollbackPlanContract, "fast", "/api/v1/workbench/{assetId}/rollback-plan", "RollbackPlanRequest", "RollbackPlanResponse"});
     out.append(RpcMethodDescriptor{kMethodPolicyCheckContract, "fast", "/api/v1/workbench/{assetId}/policy-check", "PolicyCheckRequest", "PolicyCheckResponse"});
+    out.append(RpcMethodDescriptor{kMethodWorkerHealthInspectContract, "query", "/api/v1/workbench/{assetId}/health-inspect", "WorkerHealthInspectRequest", "WorkerHealthInspectResponse"});
+    out.append(RpcMethodDescriptor{kMethodWorkerSlowSqlContract, "query", "/api/v1/workbench/{assetId}/slow-sql", "WorkerSlowSqlRequest", "WorkerSlowSqlResponse"});
+    out.append(RpcMethodDescriptor{kMethodWorkerKillSessionContract, "query", "/api/v1/workbench/{assetId}/kill-session", "WorkerKillSessionRequest", "WorkerKillSessionResponse"});
     return out;
 }
 
@@ -65,7 +71,7 @@ inline bool isGeneratedFastLaneMethod(const QString &method) {
 }
 
 inline bool isGeneratedQueryLaneMethod(const QString &method) {
-    return method == QLatin1String(kMethodDatabaseStorageSnapshot);
+    return method == QLatin1String(kMethodDatabaseStorageSnapshot) || method == QLatin1String(kMethodWorkerHealthInspectContract) || method == QLatin1String(kMethodWorkerSlowSqlContract) || method == QLatin1String(kMethodWorkerKillSessionContract);
 }
 
 /** Structured diagnostic emitted by a ChangePlan verification stage. */
@@ -2116,6 +2122,169 @@ struct PolicyCheckResponse {
                 out.violations.append(SqlPolicyViolationDto::fromJson(arr.at(i).toObject()));
             }
         }
+        return out;
+    }
+};
+
+/** Request payload for worker.health_inspect. */
+struct WorkerHealthInspectRequest {
+    QString connectionId;
+    QString driver;
+    QString database;
+    QString schema;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        if (!connectionId.isEmpty()) {
+            obj.insert(QStringLiteral("connectionId"), connectionId);
+        }
+        if (!driver.isEmpty()) {
+            obj.insert(QStringLiteral("driver"), driver);
+        }
+        if (!database.isEmpty()) {
+            obj.insert(QStringLiteral("database"), database);
+        }
+        if (!schema.isEmpty()) {
+            obj.insert(QStringLiteral("schema"), schema);
+        }
+        return obj;
+    }
+
+    static WorkerHealthInspectRequest fromJson(const QJsonObject &obj) {
+        WorkerHealthInspectRequest out;
+        out.connectionId = obj.value(QStringLiteral("connectionId")).toString(out.connectionId);
+        out.driver = obj.value(QStringLiteral("driver")).toString(out.driver);
+        out.database = obj.value(QStringLiteral("database")).toString(out.database);
+        out.schema = obj.value(QStringLiteral("schema")).toString(out.schema);
+        return out;
+    }
+};
+
+/** Health inspection summary returned by worker.health_inspect. */
+struct WorkerHealthInspectResponse {
+    bool healthy = false;
+    QString serverVersion;
+    QString summary;
+    qint32 issueCount = 0;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("healthy"), healthy);
+        if (!serverVersion.isEmpty()) {
+            obj.insert(QStringLiteral("serverVersion"), serverVersion);
+        }
+        if (!summary.isEmpty()) {
+            obj.insert(QStringLiteral("summary"), summary);
+        }
+        obj.insert(QStringLiteral("issueCount"), static_cast<qint64>(issueCount));
+        return obj;
+    }
+
+    static WorkerHealthInspectResponse fromJson(const QJsonObject &obj) {
+        WorkerHealthInspectResponse out;
+        out.healthy = obj.value(QStringLiteral("healthy")).toBool(out.healthy);
+        out.serverVersion = obj.value(QStringLiteral("serverVersion")).toString(out.serverVersion);
+        out.summary = obj.value(QStringLiteral("summary")).toString(out.summary);
+        out.issueCount = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("issueCount")), out.issueCount));
+        return out;
+    }
+};
+
+/** Request payload for worker.slow_sql. */
+struct WorkerSlowSqlRequest {
+    QString connectionId;
+    QString driver;
+    qint32 limit = 50;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        if (!connectionId.isEmpty()) {
+            obj.insert(QStringLiteral("connectionId"), connectionId);
+        }
+        if (!driver.isEmpty()) {
+            obj.insert(QStringLiteral("driver"), driver);
+        }
+        obj.insert(QStringLiteral("limit"), static_cast<qint64>(limit));
+        return obj;
+    }
+
+    static WorkerSlowSqlRequest fromJson(const QJsonObject &obj) {
+        WorkerSlowSqlRequest out;
+        out.connectionId = obj.value(QStringLiteral("connectionId")).toString(out.connectionId);
+        out.driver = obj.value(QStringLiteral("driver")).toString(out.driver);
+        out.limit = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("limit")), out.limit));
+        return out;
+    }
+};
+
+/** Slow SQL summary returned by worker.slow_sql. */
+struct WorkerSlowSqlResponse {
+    bool supported = false;
+    qint32 rowCount = 0;
+    bool truncated = false;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("supported"), supported);
+        obj.insert(QStringLiteral("rowCount"), static_cast<qint64>(rowCount));
+        obj.insert(QStringLiteral("truncated"), truncated);
+        return obj;
+    }
+
+    static WorkerSlowSqlResponse fromJson(const QJsonObject &obj) {
+        WorkerSlowSqlResponse out;
+        out.supported = obj.value(QStringLiteral("supported")).toBool(out.supported);
+        out.rowCount = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("rowCount")), out.rowCount));
+        out.truncated = obj.value(QStringLiteral("truncated")).toBool(out.truncated);
+        return out;
+    }
+};
+
+/** Request payload for worker.kill_session. */
+struct WorkerKillSessionRequest {
+    QString connectionId;
+    QString sessionId;
+    QString driver;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        if (!connectionId.isEmpty()) {
+            obj.insert(QStringLiteral("connectionId"), connectionId);
+        }
+        obj.insert(QStringLiteral("sessionId"), sessionId);
+        if (!driver.isEmpty()) {
+            obj.insert(QStringLiteral("driver"), driver);
+        }
+        return obj;
+    }
+
+    static WorkerKillSessionRequest fromJson(const QJsonObject &obj) {
+        WorkerKillSessionRequest out;
+        out.connectionId = obj.value(QStringLiteral("connectionId")).toString(out.connectionId);
+        out.sessionId = obj.value(QStringLiteral("sessionId")).toString(out.sessionId);
+        out.driver = obj.value(QStringLiteral("driver")).toString(out.driver);
+        return out;
+    }
+};
+
+/** Session termination result returned by worker.kill_session. */
+struct WorkerKillSessionResponse {
+    bool killed = false;
+    QString message;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("killed"), killed);
+        if (!message.isEmpty()) {
+            obj.insert(QStringLiteral("message"), message);
+        }
+        return obj;
+    }
+
+    static WorkerKillSessionResponse fromJson(const QJsonObject &obj) {
+        WorkerKillSessionResponse out;
+        out.killed = obj.value(QStringLiteral("killed")).toBool(out.killed);
+        out.message = obj.value(QStringLiteral("message")).toString(out.message);
         return out;
     }
 };

@@ -441,6 +441,9 @@ set(quesail_core_sources
     src/core/worker_table_child_batch_rpc.hpp
     src/core/worker_table_child_batch_rpc.cpp
     src/core/worker_protocol.cpp
+    src/core/worker_ops_rpc_handlers.cpp
+    src/core/worker_catalog_rpc_handlers.cpp
+    src/core/worker_data_rpc_handlers.cpp
     src/core/zookeeper_commands.cpp
 
     # Migration, compare, BI, ER, collaboration & app infrastructure

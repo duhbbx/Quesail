@@ -31,7 +31,13 @@ import type {
   SymbolInfoRequest,
   SymbolInfoResponse,
   VerifyChangePlanRequest,
-  VerifyChangePlanResponse
+  VerifyChangePlanResponse,
+  WorkerHealthInspectRequest,
+  WorkerHealthInspectResponse,
+  WorkerKillSessionRequest,
+  WorkerKillSessionResponse,
+  WorkerSlowSqlRequest,
+  WorkerSlowSqlResponse
 } from '../types/generated';
 
 export const GENERATED_RPC_METHODS = {
@@ -49,7 +55,10 @@ export const GENERATED_RPC_METHODS = {
   convertSqlContract: 'worker.convert_sql',
   columnLineage: 'engine.column_lineage',
   rollbackPlanContract: 'worker.rollback_plan',
-  policyCheckContract: 'worker.policy_check'
+  policyCheckContract: 'worker.policy_check',
+  workerHealthInspectContract: 'worker.health_inspect',
+  workerSlowSqlContract: 'worker.slow_sql',
+  workerKillSessionContract: 'worker.kill_session'
 } as const;
 
 async function generatedRpcPost<T>(url: string, body: unknown): Promise<T> {
@@ -109,5 +118,11 @@ export const generatedRpcApi = {
   rollbackPlanContract: (assetId: string, payload: RollbackPlanRequest) =>
     generatedRpcPost<RollbackPlanResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/rollback-plan`, payload),
   policyCheckContract: (assetId: string, payload: PolicyCheckRequest) =>
-    generatedRpcPost<PolicyCheckResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/policy-check`, payload)
+    generatedRpcPost<PolicyCheckResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/policy-check`, payload),
+  workerHealthInspectContract: (assetId: string, payload: WorkerHealthInspectRequest) =>
+    generatedRpcPost<WorkerHealthInspectResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/health-inspect`, payload),
+  workerSlowSqlContract: (assetId: string, payload: WorkerSlowSqlRequest) =>
+    generatedRpcPost<WorkerSlowSqlResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/slow-sql`, payload),
+  workerKillSessionContract: (assetId: string, payload: WorkerKillSessionRequest) =>
+    generatedRpcPost<WorkerKillSessionResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/kill-session`, payload)
 };

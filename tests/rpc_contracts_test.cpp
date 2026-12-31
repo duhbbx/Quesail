@@ -16,7 +16,7 @@ class RpcContractsTest final : public QObject {
 private slots:
     void methodCatalogAndLanes() {
         const auto methods = allGeneratedRpcMethods();
-        QCOMPARE(int(methods.size()), 15);
+        QCOMPARE(int(methods.size()), 18);
 
         QVERIFY(isGeneratedFastLaneMethod(QString::fromLatin1(kMethodVerifyChangePlan)));
         QVERIFY(isGeneratedFastLaneMethod(QString::fromLatin1(kMethodRollbackPlanContract)));

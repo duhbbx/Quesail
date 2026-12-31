@@ -5,21 +5,24 @@ package worker
 import "context"
 
 const (
-	MethodVerifyChangePlan        = "worker.verify_change_plan"
-	MethodDatabaseStorageSnapshot = "worker.database_storage_snapshot"
-	MethodGraphStats              = "engine.graph_stats"
-	MethodSemanticImpact          = "engine.impact"
-	MethodSummarizeEntity         = "engine.summarize_entity"
-	MethodFormatSqlContract       = "worker.format_sql"
-	MethodOutlineSqlContract      = "worker.outline_sql"
-	MethodDiagnoseSqlContract     = "worker.diagnose_sql"
-	MethodCompleteSqlContract     = "worker.complete_sql"
-	MethodSymbolInfoContract      = "worker.symbol_info"
-	MethodOptimizeSqlContract     = "worker.optimize_sql"
-	MethodConvertSqlContract      = "worker.convert_sql"
-	MethodColumnLineage           = "engine.column_lineage"
-	MethodRollbackPlanContract    = "worker.rollback_plan"
-	MethodPolicyCheckContract     = "worker.policy_check"
+	MethodVerifyChangePlan            = "worker.verify_change_plan"
+	MethodDatabaseStorageSnapshot     = "worker.database_storage_snapshot"
+	MethodGraphStats                  = "engine.graph_stats"
+	MethodSemanticImpact              = "engine.impact"
+	MethodSummarizeEntity             = "engine.summarize_entity"
+	MethodFormatSqlContract           = "worker.format_sql"
+	MethodOutlineSqlContract          = "worker.outline_sql"
+	MethodDiagnoseSqlContract         = "worker.diagnose_sql"
+	MethodCompleteSqlContract         = "worker.complete_sql"
+	MethodSymbolInfoContract          = "worker.symbol_info"
+	MethodOptimizeSqlContract         = "worker.optimize_sql"
+	MethodConvertSqlContract          = "worker.convert_sql"
+	MethodColumnLineage               = "engine.column_lineage"
+	MethodRollbackPlanContract        = "worker.rollback_plan"
+	MethodPolicyCheckContract         = "worker.policy_check"
+	MethodWorkerHealthInspectContract = "worker.health_inspect"
+	MethodWorkerSlowSqlContract       = "worker.slow_sql"
+	MethodWorkerKillSessionContract   = "worker.kill_session"
 )
 
 // ChangePlanDiagnosticDto — Structured diagnostic emitted by a ChangePlan verification stage.
@@ -522,6 +525,49 @@ type PolicyCheckResponse struct {
 	Violations           []SqlPolicyViolationDto `json:"violations,omitempty"`
 }
 
+// WorkerHealthInspectRequest — Request payload for worker.health_inspect.
+type WorkerHealthInspectRequest struct {
+	ConnectionId string `json:"connectionId,omitempty"`
+	Driver       string `json:"driver,omitempty"`
+	Database     string `json:"database,omitempty"`
+	Schema       string `json:"schema,omitempty"`
+}
+
+// WorkerHealthInspectResponse — Health inspection summary returned by worker.health_inspect.
+type WorkerHealthInspectResponse struct {
+	Healthy       bool   `json:"healthy"`
+	ServerVersion string `json:"serverVersion,omitempty"`
+	Summary       string `json:"summary,omitempty"`
+	IssueCount    int32  `json:"issueCount,omitempty"`
+}
+
+// WorkerSlowSqlRequest — Request payload for worker.slow_sql.
+type WorkerSlowSqlRequest struct {
+	ConnectionId string `json:"connectionId,omitempty"`
+	Driver       string `json:"driver,omitempty"`
+	Limit        int32  `json:"limit,omitempty"`
+}
+
+// WorkerSlowSqlResponse — Slow SQL summary returned by worker.slow_sql.
+type WorkerSlowSqlResponse struct {
+	Supported bool  `json:"supported"`
+	RowCount  int32 `json:"rowCount,omitempty"`
+	Truncated bool  `json:"truncated,omitempty"`
+}
+
+// WorkerKillSessionRequest — Request payload for worker.kill_session.
+type WorkerKillSessionRequest struct {
+	ConnectionId string `json:"connectionId,omitempty"`
+	SessionId    string `json:"sessionId"`
+	Driver       string `json:"driver,omitempty"`
+}
+
+// WorkerKillSessionResponse — Session termination result returned by worker.kill_session.
+type WorkerKillSessionResponse struct {
+	Killed  bool   `json:"killed"`
+	Message string `json:"message,omitempty"`
+}
+
 // VerifyChangePlan — Runs the 4-stage verifiable ChangePlan pipeline against SQL/DDL proposals.
 func (c *UDSClient) VerifyChangePlan(ctx context.Context, p VerifyChangePlanRequest) (VerifyChangePlanResponse, error) {
 	var res VerifyChangePlanResponse
@@ -624,5 +670,26 @@ func (c *UDSClient) RollbackPlanContract(ctx context.Context, p RollbackPlanRequ
 func (c *UDSClient) PolicyCheckContract(ctx context.Context, p PolicyCheckRequest) (PolicyCheckResponse, error) {
 	var res PolicyCheckResponse
 	err := c.call(ctx, MethodPolicyCheckContract, p, &res, "")
+	return res, err
+}
+
+// WorkerHealthInspectContract — Runs lightweight database health inspection for an active connection.
+func (c *UDSClient) WorkerHealthInspectContract(ctx context.Context, p WorkerHealthInspectRequest) (WorkerHealthInspectResponse, error) {
+	var res WorkerHealthInspectResponse
+	err := c.call(ctx, MethodWorkerHealthInspectContract, p, &res, "")
+	return res, err
+}
+
+// WorkerSlowSqlContract — Queries recent slow SQL records using bounded limits.
+func (c *UDSClient) WorkerSlowSqlContract(ctx context.Context, p WorkerSlowSqlRequest) (WorkerSlowSqlResponse, error) {
+	var res WorkerSlowSqlResponse
+	err := c.call(ctx, MethodWorkerSlowSqlContract, p, &res, "")
+	return res, err
+}
+
+// WorkerKillSessionContract — Terminates a target database session by identifier.
+func (c *UDSClient) WorkerKillSessionContract(ctx context.Context, p WorkerKillSessionRequest) (WorkerKillSessionResponse, error) {
+	var res WorkerKillSessionResponse
+	err := c.call(ctx, MethodWorkerKillSessionContract, p, &res, "")
 	return res, err
 }

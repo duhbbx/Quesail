@@ -93,6 +93,7 @@ quesail_add_desktop_test(quesail-semantic-graph-workspace-tests quesail-semantic
 quesail_add_core_test(quesail-capability-catalog-tests quesail-capability-catalog SOURCES tests/capability_catalog_test.cpp)
 quesail_add_core_test(quesail-change-plan-tests quesail-change-plan SOURCES tests/change_plan_pipeline_test.cpp LIBS ${QUESAIL_QT}::Network)
 quesail_add_core_test(quesail-change-plan-live-probe-tests quesail-change-plan-live-probe SOURCES tests/change_plan_live_probe_test.cpp)
+quesail_add_core_test(quesail-change-plan-eval-tests quesail-change-plan-eval SOURCES tests/change_plan_eval_benchmark_test.cpp)
 quesail_add_desktop_test(quesail-change-plan-card-tests quesail-change-plan-card
     SOURCES tests/change_plan_card_test.cpp
     PCH
