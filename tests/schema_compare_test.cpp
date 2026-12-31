@@ -790,6 +790,8 @@ private slots:
             QString serverVersion() override { return "10.0.6000"; }
             QStringList tables() override { return {}; }
             QueryResult execute(const QString &sql,QueryLimits,const Cancellation&) override {
+                if (!sql.contains("sys.computed_columns"))
+                    return {};
                 request = sql;
                 QueryResult r;
                 r.rows = {

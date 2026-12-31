@@ -356,8 +356,8 @@ private slots:
         const QString html = QString::fromUtf8(htmlBytes);
 
         QVERIFY(html.contains(QStringLiteral("<!DOCTYPE html>")));
-        QVERIFY(html.contains(QStringLiteral("grid-template-columns: repeat(2")));
-        QVERIFY(html.contains(QStringLiteral("card span-2")));
+        QVERIFY(html.contains(QStringLiteral("grid-template-columns:repeat(12")));
+        QVERIFY(html.contains(QStringLiteral("card span-3")));
 
         // Verify XSS payloads are escaped and raw <script>/<img tags are not injected.
         QVERIFY(!html.contains(QStringLiteral("<script>alert('desc')</script>")));

@@ -268,7 +268,6 @@ void AiAgent::start(const QString &workspace, const AgentScope &scope, const AiM
     maxRounds_ = std::clamp(rounds, 1, aiMaxToolRounds);
     roundsLeft_ = maxRounds_;
     consecutiveErrors_ = 0;
-    changePlanPreflightRejects_ = 0;
     inputTokens_ = outputTokens_ = 0;
     estimatedUsage_ = false;
     active_ = true;
@@ -518,18 +517,6 @@ void AiAgent::receive(const QJsonObject &message) {
             sendNext();
             return;
         }
-        if (changePlanPreflightRejects_ < 2) {
-            if (auto rejected = preflightAgentSqlExecution(scope_, sql, runtime_ ? &*runtime_ : nullptr,
-                                                           semanticGraph_, isProduction_)) {
-                ++changePlanPreflightRejects_;
-                emit toolProgress(quesail::trText(QStringLiteral("预检失败")));
-                appendToolResult(call.id, executeSqlTool, *rejected);
-                const bool trimmed = compactRejectedSqlAttempts(true);
-                sendNext(trimmed);
-                return;
-            }
-        }
-        changePlanPreflightRejects_ = 0;
         pendingSqlCall_ = call.id;
         const auto execute = executeSql_;
         const QPointer<AiAgent> self(this);

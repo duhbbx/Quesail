@@ -4779,7 +4779,7 @@ void UiTest::memoryMonitorActionOpensDialogAndShowsBreakdown() {
     QVERIFY(processLabel && table && tabs);
     QTRY_VERIFY_WITH_TIMEOUT(processLabel->text().contains("PID"), 3000);
     QVERIFY(table->rowCount() >= 5);
-    QCOMPARE(tabs->count(), 4);
+    QCOMPARE(tabs->count(), 5);
     tabs->setCurrentIndex(1);
     QVERIFY(dialog->findChild<QWidget*>("flameGraphWidget") != nullptr);
     tabs->setCurrentIndex(2);

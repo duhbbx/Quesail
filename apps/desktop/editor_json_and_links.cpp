@@ -4,6 +4,7 @@
 #include "editor_completion_popup.hpp"
 #include "editor_smart_indent.hpp"
 #include "quesail/search_index.hpp"
+#include "quesail/namespace_design.hpp"
 #include "components.hpp"
 #include "json_code_view.hpp"
 #include "sql_i18n_adapter.hpp"
@@ -103,6 +104,8 @@ EditorSnapshotMatch classifyEditorMetadataSnapshot(
     quesail::DatabaseKind kind,
     const QString &database,
     const QString &schema) {
+  if (database.isEmpty() && schema.isEmpty())
+    return EditorSnapshotMatch::Exact;
   const bool dbExact = snapshot.database == database;
   const bool dbCaseMatch = !dbExact && !snapshot.caseSensitive &&
                            snapshot.database.compare(database, Qt::CaseInsensitive) == 0;
@@ -110,6 +113,10 @@ EditorSnapshotMatch classifyEditorMetadataSnapshot(
     return EditorSnapshotMatch::Reject;
   if (snapshot.schema == schema)
     return dbExact ? EditorSnapshotMatch::Exact : EditorSnapshotMatch::CompletionOnlyFallback;
+  if (dbExact && snapshot.schema.isEmpty() && !schema.isEmpty() &&
+      schema.compare(database, Qt::CaseInsensitive) == 0 &&
+      !quesail::supportsNamespace(kind, quesail::NamespaceKind::Schema))
+    return EditorSnapshotMatch::Exact;
   if (!schema.isEmpty() && snapshot.schema.isEmpty() &&
       quesail::metadataSnapshotCoversSchema(snapshot, schema))
     return EditorSnapshotMatch::CompletionOnlyFallback;

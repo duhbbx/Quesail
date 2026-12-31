@@ -77,7 +77,6 @@ private:
     int maxRounds_ = 0;
     int roundsLeft_ = 0;
     int consecutiveErrors_ = 0;
-    int changePlanPreflightRejects_ = 0;
     bool sqlDispatched_ = false;
     bool active_ = false;
     bool requestWriteReview_ = false;

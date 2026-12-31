@@ -38,12 +38,12 @@ QColor withAlpha(const QColor &c, int alpha) {
 }
 
 QColor harmonizeSeriesColor(const QColor &base, bool isDark, double hueShift, double satFloor, double lightTarget) {
-    float h = 0.0f, s = 0.0f, l = 0.0f, a = 1.0f;
-    base.getHslF(&h, &s, &l, &a);
-    if (h < 0.0f)
-        h = 0.58f;
-    double nh = std::fmod(double(h) + hueShift + 1.0, 1.0);
-    double ns = std::clamp(std::max(double(s), satFloor), 0.42, isDark ? 0.78 : 0.74);
+    double h = base.hslHueF();
+    const double s = base.hslSaturationF();
+    if (h < 0.0)
+        h = 0.58;
+    double nh = std::fmod(h + hueShift + 1.0, 1.0);
+    double ns = std::clamp(std::max(s, satFloor), 0.42, isDark ? 0.78 : 0.74);
     double nl = isDark ? std::clamp(lightTarget + 0.14, 0.56, 0.72)
                        : std::clamp(lightTarget, 0.36, 0.52);
     return QColor::fromHslF(float(nh), float(ns), float(nl), 1.0f);

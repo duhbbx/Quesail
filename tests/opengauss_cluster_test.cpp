@@ -306,10 +306,12 @@ private slots:
                 QueryResult res;
                 if (sql.contains(QStringLiteral("c.parttype"))) {
                     res.rows = {{QStringLiteral("16384"), QStringLiteral("p"), QStringLiteral("r")}};
+                } else if (sql.contains(QStringLiteral("pg_attribute"))) {
+                    res.rows = {{1, QStringLiteral("order_id")}, {2, QStringLiteral("created_at")}};
                 } else if (sql.contains(QStringLiteral("pgxc_class"))) {
-                    res.rows = {{QStringLiteral("H"), QStringLiteral("\"order_id\"")}};
+                    res.rows = {{QStringLiteral("H"), QStringLiteral("1")}};
                 } else if (sql.contains(QStringLiteral("partstrategy"))) {
-                    res.rows = {{QStringLiteral("r"), QString{}, QStringLiteral("created_at")}};
+                    res.rows = {{QStringLiteral("r"), QString{}, QStringLiteral("2")}};
                 } else if (sql.contains(QStringLiteral("parttype = 'p'")) && sql.contains(QStringLiteral("pg_partition_size"))) {
                     res.rows = {
                         {QStringLiteral("p_2026_01"), QStringLiteral("{'2026-02-01'}"), QStringLiteral("ts_hot"), 1200, 65536, 1},
