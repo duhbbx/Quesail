@@ -88,7 +88,7 @@ quesail_add_core_test(quesail-engine-registry-traits-tests quesail-engine-regist
 quesail_add_core_test(quesail-semantic-graph-tests quesail-semantic-graph SOURCES tests/semantic_graph_test.cpp)
 quesail_add_desktop_test(quesail-semantic-graph-workspace-tests quesail-semantic-graph-workspace SOURCES tests/semantic_graph_workspace_test.cpp PCH TIMEOUT 30)
 quesail_add_core_test(quesail-capability-catalog-tests quesail-capability-catalog SOURCES tests/capability_catalog_test.cpp)
-quesail_add_core_test(quesail-change-plan-tests quesail-change-plan SOURCES tests/change_plan_pipeline_test.cpp)
+quesail_add_core_test(quesail-change-plan-tests quesail-change-plan SOURCES tests/change_plan_pipeline_test.cpp LIBS ${QUESAIL_QT}::Network)
 quesail_add_core_test(quesail-change-plan-card-tests quesail-change-plan-card
     SOURCES tests/change_plan_card_test.cpp ${quesail_icon_resources}
     LIBS quesail_desktop_ui

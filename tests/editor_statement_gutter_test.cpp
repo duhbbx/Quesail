@@ -3,6 +3,7 @@
 #include "application_settings.hpp"
 #include "editor.hpp"
 #include "editor_indent_guides.hpp"
+#include "editor_internal.hpp"
 #include "editor_statement_gutter.hpp"
 #include "metadata_controller.hpp"
 #include "query_pane.hpp"
@@ -605,6 +606,68 @@ private slots:
         const auto selVis = diagnosticVisualRange(editor.document(), multiDiag.begin, multiDiag.end);
         QCOMPARE(editor.document()->findBlock(selVis.first).blockNumber(), 0);
         QCOMPARE(editor.document()->findBlock(selVis.second - 1).blockNumber(), 0);
+    }
+
+    void classifyEditorMetadataSnapshotMatrix() {
+        auto makeSnapshot = [](const QString &database, const QString &schema,
+                               bool caseSensitive = true, const QString &objectSchema = QString()) {
+            MetadataSnapshot snap;
+            snap.database = database;
+            snap.schema = schema;
+            snap.caseSensitive = caseSensitive;
+            if (!objectSchema.isEmpty()) {
+                MetadataObject table;
+                table.kind = QStringLiteral("table");
+                table.name = QStringLiteral("orders");
+                table.schema = objectSchema;
+                snap.objects.append(table);
+            }
+            return snap;
+        };
+
+        // 1. Uninitialized context (empty database & schema) -> Exact.
+        QCOMPARE(classifyEditorMetadataSnapshot(
+                     makeSnapshot(QStringLiteral("app"), QStringLiteral("public")),
+                     DatabaseKind::PostgreSQL, QString(), QString()),
+                 EditorSnapshotMatch::Exact);
+
+        // 2. Non-schema engines (MySQL/MariaDB/SQLite): empty snapshot.schema with schema == database -> Exact.
+        for (const auto kind : {DatabaseKind::MySQL, DatabaseKind::MariaDB, DatabaseKind::SQLite}) {
+            QCOMPARE(classifyEditorMetadataSnapshot(
+                         makeSnapshot(QStringLiteral("app"), QString()),
+                         kind, QStringLiteral("app"), QStringLiteral("app")),
+                     EditorSnapshotMatch::Exact);
+        }
+
+        // 3. Schema-aware engines (PostgreSQL/Oracle/Dameng).
+        for (const auto kind : {DatabaseKind::PostgreSQL, DatabaseKind::Oracle, DatabaseKind::Dameng}) {
+            // Exact database + schema.
+            QCOMPARE(classifyEditorMetadataSnapshot(
+                         makeSnapshot(QStringLiteral("app"), QStringLiteral("public")),
+                         kind, QStringLiteral("app"), QStringLiteral("public")),
+                     EditorSnapshotMatch::Exact);
+            // Same database, empty snapshot.schema covering requested schema.
+            QCOMPARE(classifyEditorMetadataSnapshot(
+                         makeSnapshot(QStringLiteral("app"), QString(), true, QStringLiteral("public")),
+                         kind, QStringLiteral("app"), QStringLiteral("public")),
+                     EditorSnapshotMatch::CompletionOnlyFallback);
+            // Same database, different schema -> Reject.
+            QCOMPARE(classifyEditorMetadataSnapshot(
+                         makeSnapshot(QStringLiteral("app"), QStringLiteral("public")),
+                         kind, QStringLiteral("app"), QStringLiteral("analytics")),
+                     EditorSnapshotMatch::Reject);
+            // Case-insensitive database match -> CompletionOnlyFallback.
+            QCOMPARE(classifyEditorMetadataSnapshot(
+                         makeSnapshot(QStringLiteral("APP"), QStringLiteral("public"), false),
+                         kind, QStringLiteral("app"), QStringLiteral("public")),
+                     EditorSnapshotMatch::CompletionOnlyFallback);
+        }
+
+        // 4. Different database -> Reject.
+        QCOMPARE(classifyEditorMetadataSnapshot(
+                     makeSnapshot(QStringLiteral("other_db"), QStringLiteral("public")),
+                     DatabaseKind::PostgreSQL, QStringLiteral("app"), QStringLiteral("public")),
+                 EditorSnapshotMatch::Reject);
     }
 };
 

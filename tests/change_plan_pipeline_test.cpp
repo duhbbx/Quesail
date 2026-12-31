@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include <QtTest>
+#include <QHostAddress>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSignalSpy>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTemporaryDir>
+#include <memory>
 
 #include "quesail/ai_agent.hpp"
 #include "quesail/change_plan.hpp"
@@ -308,6 +317,106 @@ private slots:
         const auto ok = preflightAgentSqlExecution(
             scope, QStringLiteral("SELECT id FROM users;"), &runtime, &graph, false);
         QVERIFY(!ok.has_value());
+    }
+
+    void aiAgentExecuteSqlDispatchesEvenWhenSemanticGraphIsStale() {
+        SemanticGraph graph;
+        populateSampleGraph(graph);
+
+        const QString sql = QStringLiteral("INSERT INTO temp_new_table VALUES (1);");
+        AgentScope scope;
+        scope.connection = QStringLiteral("p1");
+        scope.database = QStringLiteral("app_db");
+        scope.schema = QStringLiteral("public");
+        ConnectionProfile runtime;
+        runtime.id = QStringLiteral("p1");
+        runtime.driver = DatabaseKind::PostgreSQL;
+
+        // ChangePlan verification tool still flags missing table in SemanticGraph.
+        const auto planRes = runAgentChangePlanTool(
+            scope, QJsonObject{{QStringLiteral("sql"), sql}}, &runtime, &graph, false);
+        QVERIFY(planRes);
+        QVERIFY(planRes.data.value(QStringLiteral("verdict")).toString() != QStringLiteral("ready"));
+        QVERIFY(!planRes.data.value(QStringLiteral("semanticPassed")).toBool());
+
+        // Mock OpenAI-compatible server: turn 1 calls quesail_execute_sql, turn 2 finishes.
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        int requestCount = 0;
+        QObject::connect(&server, &QTcpServer::newConnection, &server, [&] {
+            auto *socket = server.nextPendingConnection();
+            const auto buf = std::make_shared<QByteArray>();
+            QObject::connect(socket, &QTcpSocket::readyRead, socket, [&, socket, buf] {
+                *buf += socket->readAll();
+                const int headerEnd = int(buf->indexOf("\r\n\r\n"));
+                if (headerEnd < 0)
+                    return;
+                int contentLength = 0;
+                const auto lines = buf->left(headerEnd).split('\n');
+                for (const auto &line : lines) {
+                    const int colon = int(line.indexOf(':'));
+                    if (colon > 0 && line.left(colon).trimmed().compare("content-length", Qt::CaseInsensitive) == 0)
+                        contentLength = line.mid(colon + 1).trimmed().toInt();
+                }
+                if (buf->size() < headerEnd + 4 + contentLength)
+                    return;
+                ++requestCount;
+                QJsonObject message;
+                if (requestCount == 1) {
+                    const QString args = QString::fromUtf8(
+                        QJsonDocument(QJsonObject{{QStringLiteral("sql"), sql}}).toJson(QJsonDocument::Compact));
+                    const QJsonObject fn{{QStringLiteral("name"), AiAgent::executeSqlTool},
+                                         {QStringLiteral("arguments"), args}};
+                    const QJsonObject call{{QStringLiteral("id"), QStringLiteral("call-1")},
+                                           {QStringLiteral("type"), QStringLiteral("function")},
+                                           {QStringLiteral("function"), fn}};
+                    message = QJsonObject{{QStringLiteral("tool_calls"), QJsonArray{call}}};
+                } else {
+                    message = QJsonObject{{QStringLiteral("content"), QStringLiteral("done")}};
+                }
+                const QJsonObject body{{QStringLiteral("choices"),
+                                        QJsonArray{QJsonObject{{QStringLiteral("message"), message}}}}};
+                const QByteArray payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
+                socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                              QByteArray::number(payload.size()) + "\r\nConnection: close\r\n\r\n" + payload);
+                socket->disconnectFromHost();
+            });
+        });
+
+        QTemporaryDir workspace;
+        QVERIFY(workspace.isValid());
+        AiModelRequest model;
+        model.endpoint = aiCompletionEndpoint(QStringLiteral("http://127.0.0.1:%1/v1").arg(server.serverPort()));
+        model.model = QStringLiteral("fixture");
+        model.contextTokens = 16000;
+        model.outputTokens = 256;
+
+        AiAgent agent;
+        agent.setSemanticGraph(&graph);
+        QSignalSpy completed(&agent, &AiAgent::completed);
+        QSignalSpy failures(&agent, &AiAgent::failed);
+
+        int dispatchedCount = 0;
+        QString dispatchedSql;
+        const QJsonArray messages = QJsonArray{
+            QJsonObject{{QStringLiteral("role"), QStringLiteral("user")},
+                        {QStringLiteral("content"), QStringLiteral("Insert row into temp_new_table.")}}
+        };
+        agent.start(workspace.path(), scope, model, messages, 4, {}, runtime, false,
+                    [&](const QString &execSql, AiAgent::SqlCompletion complete) {
+                        ++dispatchedCount;
+                        dispatchedSql = execSql;
+                        const QJsonObject receipt{{QStringLiteral("state"), QStringLiteral("executed")},
+                                                  {QStringLiteral("dispatched"), true}};
+                        complete(AgentToolResult{receipt, {}, {}}, true);
+                    });
+
+        QTRY_VERIFY(completed.size() + failures.size() > 0);
+        if (!failures.isEmpty())
+            QFAIL(qPrintable(failures.first().first().toString()));
+        QCOMPARE(completed.size(), 1);
+        QCOMPARE(dispatchedCount, 1);
+        QCOMPARE(dispatchedSql, sql);
     }
 };
 
