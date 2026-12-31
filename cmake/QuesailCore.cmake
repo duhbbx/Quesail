@@ -261,6 +261,7 @@ set(quesail_core_sources
     src/core/dba_health_report.cpp
     src/core/database_storage_usage.cpp
     src/core/engine_registry.cpp
+    src/core/semantic_graph.cpp
     src/core/database_storage_memory.cpp
     src/core/storage_waste_advisor.cpp
     src/core/snowflake_dba.cpp
