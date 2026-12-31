@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include <QtTest>
 
+#include "ai_change_plan_bridge.hpp"
 #include "change_plan_card.hpp"
 #include "chrome_buttons.hpp"
 #include "quesail/change_plan.hpp"
@@ -12,11 +13,14 @@
 #include "quesail/ui_theme.hpp"
 #include "theme_style.hpp"
 
+#include <QFrame>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QToolButton>
+#include <QVBoxLayout>
 
 using namespace quesail;
 using namespace quesail::ui;
@@ -297,6 +301,108 @@ private slots:
             QVERIFY(card.changePlan().verdict == ChangePlanVerdict::Ready);
         }
         quesail::setCurrentThemeId(originalTheme);
+    }
+
+    void aiChangePlanBridgeAutoShowsDdlAndTogglesReadOnly() {
+        SemanticGraph graph;
+        populateSampleGraph(graph);
+
+        AiChangePlanInput selectInput;
+        selectInput.profileId = QStringLiteral("p1");
+        selectInput.driver = DatabaseKind::PostgreSQL;
+        selectInput.database = QStringLiteral("app_db");
+        selectInput.schema = QStringLiteral("public");
+        selectInput.sql = QStringLiteral("SELECT 1;");
+        selectInput.semanticGraph = &graph;
+
+        const ChangePlan selectPlan = evaluateAiSqlChangePlan(selectInput);
+        QVERIFY(!shouldAutoShowChangePlanCard(selectPlan));
+
+        // A query touching a large/PII table in SemanticGraph auto-shows the card
+        AiChangePlanInput piiSelectInput = selectInput;
+        piiSelectInput.sql = QStringLiteral("SELECT id FROM users;");
+        QVERIFY(shouldAutoShowChangePlanCard(evaluateAiSqlChangePlan(piiSelectInput)));
+
+        QWidget selectContainer;
+        auto *selectLayout = new QVBoxLayout(&selectContainer);
+        auto *selectActions = new QHBoxLayout();
+        selectLayout->addLayout(selectActions);
+        attachAiChangePlanUi(selectLayout, selectActions, selectInput, {}, &selectContainer);
+
+        auto *inspectBtn = selectContainer.findChild<QPushButton *>(QStringLiteral("aiChangePlanInspect"));
+        QVERIFY(inspectBtn);
+        QVERIFY(!selectContainer.findChild<ChangePlanCard *>());
+        inspectBtn->setChecked(true);
+        auto *toggledCard = selectContainer.findChild<ChangePlanCard *>();
+        QVERIFY(toggledCard);
+        QVERIFY(!toggledCard->isHidden());
+
+        // DDL auto-shows card with impact and fires approve/preview callbacks
+        AiChangePlanInput ddlInput = selectInput;
+        ddlInput.sql = QStringLiteral("DROP TABLE users;");
+        const ChangePlan ddlPlan = evaluateAiSqlChangePlan(ddlInput);
+        QVERIFY(shouldAutoShowChangePlanCard(ddlPlan));
+
+        QString approvedSql;
+        QString previewedSql;
+        AiChangePlanCardCallbacks callbacks;
+        callbacks.approveAndExecute = [&approvedSql](const QString &s) { approvedSql = s; };
+        callbacks.previewSql = [&previewedSql](const QString &s) { previewedSql = s; };
+
+        QWidget ddlContainer;
+        auto *ddlLayout = new QVBoxLayout(&ddlContainer);
+        attachAiChangePlanUi(ddlLayout, nullptr, ddlInput, callbacks, &ddlContainer);
+
+        auto *ddlCard = ddlContainer.findChild<ChangePlanCard *>();
+        QVERIFY(ddlCard);
+        auto *impactLabel = ddlCard->findChild<QLabel *>(QStringLiteral("changePlanImpact"));
+        QVERIFY(impactLabel && !impactLabel->isHidden());
+        auto *approveBtn = ddlCard->findChild<QPushButton *>(QStringLiteral("changePlanApproveBtn"));
+        auto *previewBtn = ddlCard->findChild<QToolButton *>(QStringLiteral("changePlanPreviewBtn"));
+        QVERIFY(approveBtn && previewBtn);
+        approveBtn->click();
+        previewBtn->click();
+        QCOMPARE(approvedSql, ddlInput.sql);
+        QCOMPARE(previewedSql, ddlInput.sql);
+    }
+
+    void aiReviewCardEmbedsChangePlanWhilePreservingLegacyButtons() {
+        QFrame reviewFrame;
+        auto *layout = new QVBoxLayout(&reviewFrame);
+        auto *legacyRow = new QHBoxLayout();
+        auto *rejectBtn = new QPushButton(QStringLiteral("reject"), &reviewFrame);
+        rejectBtn->setObjectName(QStringLiteral("aiSqlReject"));
+        auto *confirmBtn = new QPushButton(QStringLiteral("confirm"), &reviewFrame);
+        confirmBtn->setObjectName(QStringLiteral("aiSqlConfirm"));
+        legacyRow->addWidget(rejectBtn);
+        legacyRow->addWidget(confirmBtn);
+        layout->addLayout(legacyRow);
+
+        QSignalSpy confirmSpy(confirmBtn, &QPushButton::clicked);
+        QSignalSpy rejectSpy(rejectBtn, &QPushButton::clicked);
+
+        AiChangePlanInput input;
+        input.profileId = QStringLiteral("p1");
+        input.driver = DatabaseKind::PostgreSQL;
+        input.database = QStringLiteral("app_db");
+        input.schema = QStringLiteral("public");
+        input.sql = QStringLiteral("CREATE TABLE review_probe (id INT);");
+
+        AiChangePlanCardCallbacks callbacks;
+        callbacks.approveAndExecute = [confirmBtn](const QString &) { confirmBtn->click(); };
+        callbacks.cancelled = [rejectBtn]() { rejectBtn->click(); };
+
+        embedReviewChangePlanCard(&reviewFrame, input, callbacks);
+
+        auto *embedded = reviewFrame.findChild<ChangePlanCard *>();
+        QVERIFY(embedded);
+        QVERIFY(reviewFrame.findChild<QPushButton *>(QStringLiteral("aiSqlConfirm")) == confirmBtn);
+        QVERIFY(reviewFrame.findChild<QPushButton *>(QStringLiteral("aiSqlReject")) == rejectBtn);
+
+        embedded->findChild<QPushButton *>(QStringLiteral("changePlanApproveBtn"))->click();
+        embedded->findChild<QToolButton *>(QStringLiteral("changePlanCancelBtn"))->click();
+        QCOMPARE(confirmSpy.count(), 1);
+        QCOMPARE(rejectSpy.count(), 1);
     }
 };
 

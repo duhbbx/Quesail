@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#include "ai_change_plan_bridge.hpp"
+
+#include "change_plan_card.hpp"
+#include "chrome_buttons.hpp"
+#include "quesail/i18n.hpp"
+#include "quick_action_icons.hpp"
+
+#include <QFrame>
+#include <QHBoxLayout>
+#include <QPointer>
+#include <QPushButton>
+#include <QVBoxLayout>
+
+namespace quesail::ui {
+
+ChangePlan evaluateAiSqlChangePlan(const AiChangePlanInput &input) {
+    ChangePlanRequest request;
+    request.profileId = input.profileId;
+    request.driver = input.driver;
+    request.database = input.database;
+    request.schema = input.schema;
+    request.sql = input.sql;
+    request.permission = input.permission;
+    request.isProduction = input.isProduction;
+    request.requireWriteConfirmation = input.requireWriteConfirmation;
+    request.semanticGraph = input.semanticGraph;
+    return verifyChangePlan(request);
+}
+
+bool shouldAutoShowChangePlanCard(const ChangePlan &plan) {
+    return plan.riskTier != CapabilityRiskTier::ReadOnly ||
+           plan.verdict != ChangePlanVerdict::Ready ||
+           !plan.compilerPassed ||
+           !plan.semanticPassed ||
+           plan.touchesSensitiveData ||
+           plan.largeTableLockRisk;
+}
+
+ChangePlanCard *createAiChangePlanCard(const ChangePlan &plan,
+                                       const AiChangePlanCardCallbacks &callbacks,
+                                       QWidget *parent) {
+    auto *card = new ChangePlanCard(parent);
+    card->setChangePlan(plan);
+    if (callbacks.approveAndExecute) {
+        QObject::connect(card, &ChangePlanCard::approveAndExecuteRequested,
+                         card, callbacks.approveAndExecute);
+    }
+    if (callbacks.previewSql) {
+        QObject::connect(card, &ChangePlanCard::previewSqlRequested,
+                         card, callbacks.previewSql);
+    }
+    if (callbacks.copySql) {
+        QObject::connect(card, &ChangePlanCard::copySqlRequested,
+                         card, callbacks.copySql);
+    }
+    if (callbacks.copyRollbackSql) {
+        QObject::connect(card, &ChangePlanCard::copyRollbackSqlRequested,
+                         card, callbacks.copyRollbackSql);
+    }
+    if (callbacks.cancelled) {
+        QObject::connect(card, &ChangePlanCard::cancelled,
+                         card, callbacks.cancelled);
+    }
+    return card;
+}
+
+void attachAiChangePlanUi(QVBoxLayout *turnLayout,
+                          QHBoxLayout *actionRow,
+                          const AiChangePlanInput &input,
+                          const AiChangePlanCardCallbacks &callbacks,
+                          QWidget *parent) {
+    if (!turnLayout || input.sql.trimmed().isEmpty())
+        return;
+
+    const ChangePlan plan = evaluateAiSqlChangePlan(input);
+    if (shouldAutoShowChangePlanCard(plan)) {
+        auto *card = createAiChangePlanCard(plan, callbacks, parent);
+        QPointer<ChangePlanCard> cardRef(card);
+        QObject::connect(card, &ChangePlanCard::cancelled, card, [cardRef]() {
+            if (cardRef)
+                cardRef->setVisible(false);
+        });
+        turnLayout->addWidget(card);
+        return;
+    }
+
+    if (!actionRow)
+        return;
+
+    auto *toggle = new PushButton(quickActionIcon(QuickActionIcon::Check, false),
+                                  quesail::trText(QStringLiteral("预检")),
+                                  parent);
+    toggle->setObjectName(QStringLiteral("aiChangePlanInspect"));
+    toggle->setCheckable(true);
+    actionRow->addWidget(toggle);
+
+    auto cardPtr = QPointer<ChangePlanCard>();
+    QPointer<QVBoxLayout> layoutRef(turnLayout);
+    QPointer<QWidget> parentRef(parent);
+    QObject::connect(toggle, &QPushButton::toggled, toggle,
+                     [plan, callbacks, layoutRef, parentRef, toggle, cardPtr](bool checked) mutable {
+                         if (!cardPtr && checked) {
+                             if (!layoutRef)
+                                 return;
+                             auto *created = createAiChangePlanCard(plan, callbacks, parentRef.data());
+                             cardPtr = created;
+                             QPointer<QPushButton> toggleRef(toggle);
+                             QObject::connect(created, &ChangePlanCard::cancelled, created, [toggleRef]() {
+                                 if (toggleRef)
+                                     toggleRef->setChecked(false);
+                             });
+                             layoutRef->addWidget(created);
+                             return;
+                         }
+                         if (cardPtr)
+                             cardPtr->setVisible(checked);
+                     });
+}
+
+void embedReviewChangePlanCard(QFrame *reviewCard,
+                               const AiChangePlanInput &input,
+                               const AiChangePlanCardCallbacks &callbacks) {
+    if (!reviewCard || input.sql.trimmed().isEmpty())
+        return;
+    auto *layout = qobject_cast<QVBoxLayout *>(reviewCard->layout());
+    if (!layout)
+        return;
+
+    const ChangePlan plan = evaluateAiSqlChangePlan(input);
+    auto *card = createAiChangePlanCard(plan, callbacks, reviewCard);
+    const int insertPos = layout->count() > 0 ? layout->count() - 1 : 0;
+    layout->insertWidget(insertPos, card);
+}
+
+} // namespace quesail::ui

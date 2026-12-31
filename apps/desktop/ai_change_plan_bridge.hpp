@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#pragma once
+
+#include "quesail/agent_access.hpp"
+#include "quesail/change_plan.hpp"
+#include "quesail/database_types.hpp"
+
+#include <QString>
+
+#include <functional>
+
+class QFrame;
+class QHBoxLayout;
+class QVBoxLayout;
+class QWidget;
+
+namespace quesail {
+class SemanticGraph;
+namespace ui {
+class ChangePlanCard;
+} // namespace ui
+} // namespace quesail
+
+namespace quesail::ui {
+
+struct AiChangePlanInput {
+    QString profileId;
+    DatabaseKind driver = DatabaseKind::PostgreSQL;
+    QString database;
+    QString schema;
+    QString sql;
+    AgentPermission permission = AgentPermission::FullAccess;
+    bool isProduction = false;
+    bool requireWriteConfirmation = true;
+    const SemanticGraph *semanticGraph = nullptr;
+};
+
+struct AiChangePlanCardCallbacks {
+    std::function<void(const QString &sql)> approveAndExecute;
+    std::function<void(const QString &sql)> previewSql;
+    std::function<void(const QString &sql)> copySql;
+    std::function<void(const QString &rollbackSql)> copyRollbackSql;
+    std::function<void()> cancelled;
+};
+
+ChangePlan evaluateAiSqlChangePlan(const AiChangePlanInput &input);
+
+bool shouldAutoShowChangePlanCard(const ChangePlan &plan);
+
+ChangePlanCard *createAiChangePlanCard(const ChangePlan &plan,
+                                       const AiChangePlanCardCallbacks &callbacks,
+                                       QWidget *parent = nullptr);
+
+void attachAiChangePlanUi(QVBoxLayout *turnLayout,
+                          QHBoxLayout *actionRow,
+                          const AiChangePlanInput &input,
+                          const AiChangePlanCardCallbacks &callbacks,
+                          QWidget *parent);
+
+void embedReviewChangePlanCard(QFrame *reviewCard,
+                               const AiChangePlanInput &input,
+                               const AiChangePlanCardCallbacks &callbacks);
+
+} // namespace quesail::ui

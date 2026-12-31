@@ -1,4 +1,5 @@
 #include "ai_assistant.hpp"
+#include "ai_change_plan_bridge.hpp"
 #include "quesail/i18n.hpp"
 #include "ai_model_dialog.hpp"
 #include "agent_mcp_settings.hpp"
@@ -3410,6 +3411,8 @@ QWidget *AiAssistant::appendTranscriptTurn(const Turn &turn, bool waiting) {
         const auto sql = turn.error.isEmpty() && directSql.isEmpty() ? aiSqlDraft(turn.answer) : QString{};
         if (!sql.isEmpty())
             actionRow->addWidget(sqlDraftButton(turn.context, sql));
+        if (!sql.isEmpty())
+            quesail::ui::attachAiChangePlanUi(layout, actionRow, {turn.context.profileId, turn.context.driver, turn.context.database, turn.context.schema, sql, quesail::AgentPermission::FullAccess, isProduction_ && isProduction_(turn.context.profileId), true, semanticGraph_}, {[this, ctx = turn.context](const QString &s) { if (!isBusy() && executeReplySql_ && !executeReplySql_(ctx, s)) setStatus("当前无法执行此 SQL。可复制代码并在选定的查询页运行。"); }, [this, ctx = turn.context](const QString &s) { if (openDraft_) openDraft_(ctx, s, quesail::AiDraftTarget::NewQuery); }, {}, {}, {}}, entry);
         if (!turn.trace.isEmpty()) {
             auto *details = iconButton(Icon::Tasks, "查看此轮执行过程");
             details->setObjectName("aiTurnTrace");
@@ -3780,6 +3783,7 @@ QFrame *AiAssistant::createReviewCard(const QJsonObject &record) {
     });
     const auto driver = profile == profiles.cend() ? DatabaseKind::Unknown : profile->driver;
     auto *card = createSqlCard("SQL 写入申请", target, sql, driver, id, false, record.value("reason").toString());
+    quesail::ui::embedReviewChangePlanCard(card, {record.value("connection").toString(), driver, database, schema, sql, quesail::AgentPermission::FullAccess, isProduction_ && isProduction_(record.value("connection").toString()), true, semanticGraph_}, {[card](const QString &) { if (auto *btn = card->findChild<QPushButton *>("aiSqlConfirm")) btn->click(); }, [this, record, database, schema, driver](const QString &s) { if (openDraft_) openDraft_({record.value("connection").toString(), record.value("name").toString(), {}, database, schema, {}, {}, {}, {}, {}, {}, false, driver}, s, quesail::AiDraftTarget::NewQuery); }, {}, {}, [card]() { if (auto *btn = card->findChild<QPushButton *>("aiSqlReject")) btn->click(); }});
     card->setToolTip(database.toHtmlEscaped());
     updateSqlCard(card, record.value("state").toString());
     connect(card->findChild<QPushButton *>("aiSqlReject"), &QPushButton::clicked, card, [this, id, sql] {

@@ -19,7 +19,7 @@ class QFrame;
 class QLineEdit;
 class QListWidget;
 class QTimer;
-namespace quesail { class AiAgent; class AiLocalCli; namespace ui { class ContextSelect; class Select; } }
+namespace quesail { class AiAgent; class AiLocalCli; class SemanticGraph; namespace ui { class ContextSelect; class Select; } }
 
 struct AiQueryContext {
     QString profileId, profileName, identity, database, schema, selection;
@@ -58,6 +58,8 @@ public:
     void setReplySqlExecutor(std::function<bool(const AiQueryContext &, const QString &)> execute);
     void setSystemObjectVisibility(std::function<bool()> visible);
     void setAuthorizationPreferences(std::function<void(const AiQueryContext &)> open);
+    void setSemanticGraph(const quesail::SemanticGraph *graph) { semanticGraph_ = graph; }
+    void setProductionChecker(std::function<bool(const QString &)> checker) { isProduction_ = std::move(checker); }
     void includeEditorSelection(bool fixError = false);
     void setPromptDraft(const QString &prompt);
     void setExpanded(bool expanded);
@@ -225,6 +227,8 @@ private:
     QPushButton *modelReasoning_ = nullptr;
     QPushButton *preview_, *send_, *stop_, *clear_, *newChat_, *attach_, *export_;
     std::function<bool(const AiQueryContext &, const QString &)> executeReplySql_;
+    const quesail::SemanticGraph *semanticGraph_ = nullptr;
+    std::function<bool(const QString &)> isProduction_;
     std::function<bool()> showSystemObjects_ = [] { return true; };
     bool appLocked_ = false;
 };

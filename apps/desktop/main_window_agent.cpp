@@ -409,6 +409,14 @@ void MainWindow::openAiAssistant() {
         aiAssistant_->setAuthorizationPreferences([this](const AiQueryContext &context) {
             showSettings(mcpSettingsCategory, context.profileId, context.database);
         });
+        if (metadata_)
+            aiAssistant_->setSemanticGraph(&metadata_->semanticGraph());
+        aiAssistant_->setProductionChecker([this](const QString &id) {
+            const auto it = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                         [&id](const auto &p) { return p.id == id; });
+            return it != profiles_.cend() &&
+                   connectionController_->sshEnvironment(*it) == quesail::SshEnvironment::Production;
+        });
         aiAssistant_->setDirectExecutor([this, runChatSql](const AiQueryContext &context, const QString &sql,
                                                            QuerySessionController::SqlFinished finished,
                                                            AiAssistant::RegisterSqlCancel registerCancel) -> QString {
