@@ -20,6 +20,7 @@
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QVBoxLayout>
+#include <algorithm>
 
 namespace quesail::ui {
 
@@ -234,7 +235,15 @@ void SemanticGraphInspectorDialog::searchNodes(const QString &query) {
     detailsTree_->clear();
     if (!graph_)
         return;
-    const QVector<quesail::SemanticNode> hits = graph_->searchByName({}, query.trimmed(), 120);
+    QVector<quesail::SemanticNode> hits = graph_->searchByName({}, query.trimmed(), 120);
+    std::sort(hits.begin(), hits.end(), [](const quesail::SemanticNode &a, const quesail::SemanticNode &b) {
+        if (a.id.kind != b.id.kind)
+            return int(a.id.kind) < int(b.id.kind);
+        const int cmp = formatNodeDisplayName(a.id).compare(formatNodeDisplayName(b.id), Qt::CaseInsensitive);
+        if (cmp != 0)
+            return cmp < 0;
+        return a.id.canonicalKey() < b.id.canonicalKey();
+    });
     for (int i = 0; i < int(hits.size()); ++i) {
         const quesail::SemanticNode &n = hits.at(i);
         auto *item = new QTreeWidgetItem(nodesTree_);

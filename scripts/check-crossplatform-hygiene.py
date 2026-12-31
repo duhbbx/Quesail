@@ -213,6 +213,31 @@ def check_std_headers_text(
                     )
                 )
                 reported.add(header)
+
+    if pathlib.PurePosixPath(rel).suffix in (".hpp", ".h") and "QStringList" not in reported:
+        has_local_include = bool(re.search(r'^\s*#\s*include\s*"', content, re.MULTILINE))
+        has_qt_umbrella = bool(
+            re.search(r"^\s*#\s*include\s*<Qt(?:Core|Gui|Widgets|Network)>", content, re.MULTILINE)
+        )
+        if not has_local_include and not has_qt_umbrella and not has_header(includes, "QStringList"):
+            for lineno, raw_line in enumerate(raw_lines, start=1):
+                if target_lines is not None and lineno not in target_lines:
+                    continue
+                if ALLOW_MARKER_RE.search(raw_line):
+                    continue
+                code_line = code_lines[lineno - 1] if lineno - 1 < len(code_lines) else ""
+                if not code_line.strip() or code_line.lstrip().startswith("#"):
+                    continue
+                if re.search(r"\bQStringList\b", code_line):
+                    findings.append(
+                        (
+                            rel,
+                            lineno,
+                            "Missing explicit #include <QStringList> in leaf header (Qt 5.15 / MinGW without PCH may not pull it in transitively)",
+                        )
+                    )
+                    reported.add("QStringList")
+                    break
     return findings
 
 
