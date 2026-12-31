@@ -486,7 +486,16 @@ std::optional<quesail::ConnectionProfile> ConnectionController::authenticatedPro
             !resolveSshRoute(authenticated, true)) {
             return {};
         }
-        if (!promptPassword(authenticated)) return {};
+        if (!promptPassword(authenticated, false)) return {};
+        const bool credentialsChanged =
+            profile->password != authenticated.password ||
+            profile->secretsLoaded != authenticated.secretsLoaded ||
+            profile->ssh.password != authenticated.ssh.password ||
+            profile->ssh.passphrase != authenticated.ssh.passphrase ||
+            profile->http.password != authenticated.http.password ||
+            profile->proxy.password != authenticated.proxy.password ||
+            profile->ssl.damengKeystorePassword != authenticated.ssl.damengKeystorePassword ||
+            profile->redis.sentinelPassword != authenticated.redis.sentinelPassword;
         // Keep unlocked credentials in memory for this session only (never persisted unless saved explicitly).
         profile->password = authenticated.password;
         profile->secretsLoaded = authenticated.secretsLoaded;
@@ -499,13 +508,24 @@ std::optional<quesail::ConnectionProfile> ConnectionController::authenticatedPro
         if (quesail::isRedisFamily(authenticated.driver) &&
             sshEnvironment(authenticated) == quesail::SshEnvironment::Production)
             authenticated.readOnly = true;
-        quesail::ui::ScopeCatalogService::instance().notifyProfileAuthenticated(profile->id);
+        if (credentialsChanged)
+            quesail::ui::ScopeCatalogService::instance().notifyProfileAuthenticated(profile->id);
         return authenticated;
     }
     auto ssh = *profile;
-    if (!resolveSshRoute(ssh, true) || !promptPassword(ssh)) return {};
+    if (!resolveSshRoute(ssh, true) || !promptPassword(ssh, false)) return {};
+    const bool credentialsChanged =
+        profile->secretsLoaded != ssh.secretsLoaded ||
+        profile->ssh.password != ssh.ssh.password ||
+        profile->ssh.passphrase != ssh.ssh.passphrase ||
+        profile->proxy.password != ssh.proxy.password;
+    profile->secretsLoaded = ssh.secretsLoaded;
+    profile->ssh.password = ssh.ssh.password;
+    profile->ssh.passphrase = ssh.ssh.passphrase;
+    profile->proxy.password = ssh.proxy.password;
     ssh.ssh.environment = sshEnvironment(ssh);
-    quesail::ui::ScopeCatalogService::instance().notifyProfileAuthenticated(ssh.id);
+    if (credentialsChanged)
+        quesail::ui::ScopeCatalogService::instance().notifyProfileAuthenticated(ssh.id);
     return ssh;
 }
 
@@ -795,7 +815,7 @@ bool ConnectionController::updateSavedDatabasePassword(const QString &profileId,
     return true;
 }
 
-bool ConnectionController::promptPassword(quesail::ConnectionProfile &p) {
+bool ConnectionController::promptPassword(quesail::ConnectionProfile &p, bool notifyOnUnlock) {
     quesail::useSessionCredentialsOnly(p);
     if (p.credentialStorePath.isEmpty())
         p.credentialStorePath = storePath_;
@@ -935,7 +955,7 @@ bool ConnectionController::promptPassword(quesail::ConnectionProfile &p) {
     p.password = dialog.password();
     if (canRemember && dialog.rememberPassword() && !p.password.isEmpty())
         persistRememberedPassword(p);
-    if (!p.id.isEmpty())
+    if (notifyOnUnlock && !p.id.isEmpty())
         quesail::ui::ScopeCatalogService::instance().notifyProfileAuthenticated(p.id);
     return true;
 }

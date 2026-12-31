@@ -11,6 +11,7 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QScopeGuard>
 #include <QThread>
 #include <algorithm>
 
@@ -179,8 +180,12 @@ void ScopeCatalogService::invalidateProfile(const QString &profileId) {
 }
 
 void ScopeCatalogService::notifyProfileAuthenticated(const QString &profileId) {
-    if (profileId.isEmpty() || shuttingDown_)
+    if (profileId.isEmpty() || shuttingDown_ || activeAuthNotifications_.contains(profileId))
         return;
+    activeAuthNotifications_.insert(profileId);
+    const auto guard = qScopeGuard([this, profileId] {
+        activeAuthNotifications_.remove(profileId);
+    });
     emit profileAuthenticated(profileId);
 }
 
@@ -189,15 +194,18 @@ void ScopeCatalogService::syncConnectedProfiles(const QVector<ConnectionProfile>
     if (shuttingDown_ || !isConnected)
         return;
     QSet<QString> nowConnected;
+    QStringList newlyConnected;
     for (int i = 0; i < int(profiles.size()); ++i) {
         const QString &pid = profiles.at(i).id;
         if (isConnected(pid)) {
             nowConnected.insert(pid);
             if (!lastConnectedProfiles_.contains(pid))
-                emit profileAuthenticated(pid);
+                newlyConnected.append(pid);
         }
     }
     lastConnectedProfiles_ = nowConnected;
+    for (int i = 0; i < int(newlyConnected.size()); ++i)
+        notifyProfileAuthenticated(newlyConnected.at(i));
 }
 
 void ScopeCatalogService::trackThread(QThread *thread, const Cancellation &cancel) {

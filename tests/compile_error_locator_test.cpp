@@ -4,28 +4,38 @@
 #include "../apps/desktop/batch_compile_pane.hpp"
 #include "../apps/desktop/catalog_surface_spec.hpp"
 #include "../apps/desktop/compile_error_locator.hpp"
+#include "../apps/desktop/connection_controller.hpp"
 #include "../apps/desktop/data_compare_pane.hpp"
 #include "../apps/desktop/data_generator_pane.hpp"
 #include "../apps/desktop/data_transfer_pane.hpp"
+#include "../apps/desktop/dictionary_wizard.hpp"
 #include "../apps/desktop/editor.hpp"
 #include "../apps/desktop/fulltext_data_search_pane.hpp"
 #include "../apps/desktop/pii_compliance_pane.hpp"
 #include "../apps/desktop/referential_subset_pane.hpp"
 #include "../apps/desktop/save_result_as_table_dialog.hpp"
 #include "../apps/desktop/schema_compare_pane.hpp"
+#include "../apps/desktop/scope_cascade_controller.hpp"
 #include "../apps/desktop/scope_catalog_service.hpp"
 #include "../apps/desktop/source_pane.hpp"
 #include "../apps/desktop/storage_waste_pane.hpp"
 #include "../apps/desktop/visual_query_builder_pane.hpp"
 #include "quesail/credentials.hpp"
+#include "quesail/local_store.hpp"
+#include "quesail/profile_store.hpp"
+#include "quesail/secret_store.hpp"
 #include "../apps/desktop/trigger_header_bar.hpp"
 #include "quesail/metadata_cache.hpp"
 #include "quesail/query_service.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
 
+#include <QAbstractButton>
 #include <QApplication>
+#include <QComboBox>
 #include <QDateTime>
+#include <QDialog>
 #include <QLabel>
+#include <QTemporaryDir>
 #include <QTextCursor>
 #include <QToolButton>
 #include <QtTest>
@@ -723,6 +733,41 @@ private slots:
         QCOMPARE(spy.count(), 1);
         QCOMPARE(spy.takeFirst().at(0).toString(), QStringLiteral("p-auth-test"));
 
+        int reentrantCalls = 0;
+        const QString reentryId = QStringLiteral("p-auth-reentry");
+        const auto conn = QObject::connect(
+            &svc, &quesail::ui::ScopeCatalogService::profileAuthenticated, this,
+            [&svc, &reentrantCalls, reentryId](const QString &pid) {
+                if (pid != reentryId)
+                    return;
+                ++reentrantCalls;
+                svc.notifyProfileAuthenticated(pid);
+            });
+        svc.notifyProfileAuthenticated(reentryId);
+        QCOMPARE(reentrantCalls, 1);
+        svc.notifyProfileAuthenticated(reentryId);
+        QCOMPARE(reentrantCalls, 2);
+        QObject::disconnect(conn);
+
+        ConnectionProfile syncProf;
+        syncProf.id = QStringLiteral("p-sync-reentry");
+        QVector<ConnectionProfile> syncProfiles{syncProf};
+        int syncCalls = 0;
+        const auto syncConn = QObject::connect(
+            &svc, &quesail::ui::ScopeCatalogService::profileAuthenticated, this,
+            [&svc, &syncCalls, &syncProfiles](const QString &pid) {
+                if (pid != syncProfiles.at(0).id)
+                    return;
+                ++syncCalls;
+                svc.syncConnectedProfiles(syncProfiles, [](const QString &) { return true; });
+            });
+        svc.syncConnectedProfiles(syncProfiles, [](const QString &) { return true; });
+        QCOMPARE(syncCalls, 1);
+        svc.syncConnectedProfiles(syncProfiles, [](const QString &) { return true; });
+        QCOMPARE(syncCalls, 1);
+        QObject::disconnect(syncConn);
+        svc.syncConnectedProfiles(syncProfiles, [](const QString &) { return false; });
+
         ConnectionProfile pg;
         pg.id = QStringLiteral("pg-needs-auth");
         pg.name = QStringLiteral("PG Needs Auth");
@@ -734,6 +779,262 @@ private slots:
         });
         QVERIFY(gotNeedsCreds);
         svc.invalidateProfile(pg.id);
+    }
+
+    void dictionaryWizardProfileAuthenticatedNoRecursion() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        ConnectionProfile og;
+        og.id = QStringLiteral("og-dict-reentry");
+        og.name = QStringLiteral("OpenGauss Dict Reentry");
+        og.driver = DatabaseKind::OpenGauss;
+        og.database = QStringLiteral("postgres");
+        QVector<ConnectionProfile> profiles{og};
+
+        CatalogNode dbNode;
+        dbNode.kind = QStringLiteral("database");
+        dbNode.name = QStringLiteral("postgres");
+        dbNode.database = QStringLiteral("postgres");
+
+        CatalogNode schemaNode;
+        schemaNode.kind = QStringLiteral("schema");
+        schemaNode.name = QStringLiteral("public");
+        schemaNode.database = QStringLiteral("postgres");
+        schemaNode.schema = QStringLiteral("public");
+
+        QWidget owner;
+        int resolveCalls = 0;
+        quesail::ui::showDictionaryWizard(
+            &owner, profiles, og.id, schemaNode, dir.filePath(QStringLiteral("presets.sqlite")),
+            [&resolveCalls](const QString &pid, const CatalogNode &) -> std::optional<ConnectionProfile> {
+                ++resolveCalls;
+                quesail::ui::ScopeCatalogService::instance().notifyProfileAuthenticated(pid);
+                return std::nullopt;
+            },
+            [dbNode, schemaNode](const QString &) {
+                return QVector<CatalogNode>{dbNode, schemaNode};
+            });
+
+        auto *wizard = owner.findChild<QDialog *>(QStringLiteral("databaseDictionary"));
+        QVERIFY(wizard != nullptr);
+        auto *nextButton = wizard->findChild<QAbstractButton *>(QStringLiteral("dictionaryNext"));
+        QVERIFY(nextButton != nullptr);
+        QVERIFY(nextButton->isEnabled());
+
+        nextButton->click();
+        QCoreApplication::processEvents();
+        QVERIFY(resolveCalls >= 1 && resolveCalls <= 2);
+
+        wizard->reject();
+        QCoreApplication::processEvents();
+    }
+
+    void connectionControllerAuthenticatedProfileIdempotentAndOrdered() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString storePath = quesail::localStorePath(dir.path());
+        quesail::ProfileStore store(dir.filePath(QStringLiteral("profiles.json")));
+        quesail::QueryService service;
+        QWidget owner;
+
+        ConnectionController::WorkspaceAccess access;
+        access.groups = [] { return QVector<quesail::ConnectionGroup>{}; };
+        access.closingTabs = [] { return true; };
+        access.prepareEdit = [](const QString &) { return true; };
+        access.openDrivers = [](quesail::DatabaseKind, std::function<void(QString)>, bool) {};
+
+        ConnectionProfile authed;
+        authed.id = QStringLiteral("og-already-authed");
+        authed.name = QStringLiteral("OpenGauss Authed");
+        authed.driver = DatabaseKind::OpenGauss;
+        authed.host = QStringLiteral("127.0.0.1");
+        authed.port = 5432;
+        authed.database = QStringLiteral("postgres");
+        authed.user = QStringLiteral("gauss");
+        authed.password = QStringLiteral("ephemeral-session-pass");
+        authed.secretsLoaded = true;
+
+        ConnectionProfile passwordless;
+        passwordless.id = QStringLiteral("og-passwordless");
+        passwordless.name = QStringLiteral("OpenGauss Passwordless");
+        passwordless.driver = DatabaseKind::OpenGauss;
+        passwordless.host = QStringLiteral("127.0.0.1");
+        passwordless.port = 5432;
+        passwordless.database = QStringLiteral("postgres");
+        passwordless.credentialSource = quesail::CredentialSource::Passwordless;
+
+        QVector<ConnectionProfile> profiles{authed, passwordless};
+        ConnectionController controller(service, store, profiles, storePath, access, &owner);
+
+        auto &svc = quesail::ui::ScopeCatalogService::instance();
+        QSignalSpy spy(&svc, &quesail::ui::ScopeCatalogService::profileAuthenticated);
+
+        const auto a1 = controller.authenticatedProfile(authed.id);
+        const auto a2 = controller.authenticatedProfile(authed.id);
+        QVERIFY(a1.has_value() && a2.has_value());
+        QCOMPARE(a1->password, QStringLiteral("ephemeral-session-pass"));
+        QCOMPARE(a2->password, QStringLiteral("ephemeral-session-pass"));
+        QCOMPARE(spy.count(), 0);
+
+        const auto p1 = controller.authenticatedProfile(passwordless.id);
+        const auto p2 = controller.authenticatedProfile(passwordless.id);
+        QVERIFY(p1.has_value() && p2.has_value());
+        QCOMPARE(spy.count(), 0);
+
+        if (quesail::localSecretStoreAvailable()) {
+            ConnectionProfile stored;
+            stored.id = QStringLiteral("og-local-secret-unlock");
+            stored.name = QStringLiteral("OpenGauss Stored");
+            stored.driver = DatabaseKind::OpenGauss;
+            stored.host = QStringLiteral("127.0.0.1");
+            stored.port = 5432;
+            stored.database = QStringLiteral("postgres");
+            stored.user = QStringLiteral("gauss");
+            stored.credentialSource = quesail::CredentialSource::LocalEncrypted;
+            stored.savePassword = true;
+            stored.credentialStorePath = storePath;
+            stored.password = QStringLiteral("local-encrypted-token");
+            quesail::saveConnectionSecrets(stored);
+
+            ConnectionProfile unloaded = stored;
+            unloaded.password.clear();
+            unloaded.secretsLoaded = false;
+            profiles.push_back(unloaded);
+
+            int unlockEmits = 0;
+            QString passwordDuringEmit;
+            bool secretsLoadedDuringEmit = false;
+            const auto conn = QObject::connect(
+                &svc, &quesail::ui::ScopeCatalogService::profileAuthenticated, this,
+                [&](const QString &pid) {
+                    if (pid != stored.id)
+                        return;
+                    ++unlockEmits;
+                    passwordDuringEmit = profiles.at(2).password;
+                    secretsLoadedDuringEmit = profiles.at(2).secretsLoaded;
+                    // Re-entrant lookup during signal delivery must not recurse.
+                    const auto inner = controller.authenticatedProfile(pid);
+                    QVERIFY(inner.has_value());
+                });
+
+            const auto first = controller.authenticatedProfile(stored.id);
+            QVERIFY(first.has_value());
+            QCOMPARE(first->password, QStringLiteral("local-encrypted-token"));
+            QCOMPARE(unlockEmits, 1);
+            QCOMPARE(passwordDuringEmit, QStringLiteral("local-encrypted-token"));
+            QVERIFY(secretsLoadedDuringEmit);
+
+            const auto second = controller.authenticatedProfile(stored.id);
+            QVERIFY(second.has_value());
+            QCOMPARE(second->password, QStringLiteral("local-encrypted-token"));
+            QCOMPARE(unlockEmits, 1);
+
+            QObject::disconnect(conn);
+        }
+    }
+
+    void allProfileAuthenticatedListenersSurviveReentrancyStorm() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        ConnectionProfile og;
+        og.id = QStringLiteral("og-storm-profile");
+        og.name = QStringLiteral("OpenGauss Storm");
+        og.driver = DatabaseKind::OpenGauss;
+        og.host = QStringLiteral("127.0.0.1");
+        og.port = 5432;
+        og.database = QStringLiteral("postgres");
+        og.credentialSource = quesail::CredentialSource::Prompt;
+
+        CatalogNode dbNode;
+        dbNode.kind = QStringLiteral("database");
+        dbNode.name = QStringLiteral("postgres");
+        dbNode.database = QStringLiteral("postgres");
+
+        CatalogNode schemaNode;
+        schemaNode.kind = QStringLiteral("schema");
+        schemaNode.name = QStringLiteral("public");
+        schemaNode.database = QStringLiteral("postgres");
+        schemaNode.schema = QStringLiteral("public");
+
+        QVector<ConnectionProfile> profiles{og};
+        quesail::QueryService service;
+        QWidget owner;
+
+        int authCalls = 0;
+        auto reentrantAuth = [&authCalls](const QString &pid) -> std::optional<ConnectionProfile> {
+            ++authCalls;
+            quesail::ui::ScopeCatalogService::instance().notifyProfileAuthenticated(pid);
+            return std::nullopt;
+        };
+        auto cachedNs = [dbNode, schemaNode](const QString &) {
+            return QVector<CatalogNode>{dbNode, schemaNode};
+        };
+
+        BatchCompilePane batchCompile(&profiles, reentrantAuth, {}, {}, {}, {}, cachedNs, &owner);
+        batchCompile.configureScope(og.id, schemaNode, false);
+
+        DataComparePane dataCompare(&profiles, reentrantAuth, cachedNs, &owner);
+        dataCompare.setSourceSelection(og.id, dbNode.database, schemaNode.schema);
+        dataCompare.setTargetSelection(og.id, dbNode.database, schemaNode.schema);
+
+        SchemaComparePane schemaCompare(&profiles, reentrantAuth, cachedNs, &owner);
+        schemaCompare.setSourceSelection(og.id, schemaNode.schema, dbNode.database);
+        schemaCompare.setTargetSelection(og.id, schemaNode.schema, dbNode.database);
+
+        DataGeneratorPane dataGen(&profiles, reentrantAuth, service, dir.path(), {}, {}, {}, &owner);
+        dataGen.configureTarget(og.id, schemaNode, false);
+
+        DataTransferPane dataTransfer(&profiles, reentrantAuth, dir.path(), &owner);
+        dataTransfer.setSourceSelection(og.id, schemaNode.schema);
+        dataTransfer.setTargetSelection(og.id, schemaNode.schema);
+
+        quesail::ui::FullTextDataSearchPane fullText(profiles, reentrantAuth, cachedNs, og.id, dbNode.database, schemaNode.schema, &owner);
+
+        quesail::QueryResult dummyResult;
+        quesail::ui::SaveResultAsTableDialog saveDlg(DatabaseKind::OpenGauss, og.name, dummyResult,
+                                        QStringLiteral("SELECT 1"), schemaNode.schema,
+                                        QStringLiteral("t_out"), &owner);
+        saveDlg.bindProfileForAutoSchemas(og, dbNode.database);
+
+        QComboBox connBox(&owner), dbBox(&owner), schemaBox(&owner);
+        connBox.addItem(og.name, og.id);
+        quesail::ui::ScopeCascadeBindings bindings;
+        bindings.connection = &connBox;
+        bindings.database = &dbBox;
+        bindings.schema = &schemaBox;
+        bindings.autoLoadOnInit = false;
+        bindings.profileLookup = reentrantAuth;
+        bindings.cachedNamespaces = cachedNs;
+        quesail::ui::ScopeCascadeController cascade(bindings, &owner);
+        cascade.onConnectionChanged(dbNode.database, schemaNode.schema, {}, false);
+
+        VisualQueryBuilderPane vqPane(&owner);
+        vqPane.connectionsProvider = [&profiles] { return profiles; };
+        vqPane.setConnection(og, schemaNode.schema);
+
+        quesail::ui::showDictionaryWizard(
+            &owner, profiles, og.id, schemaNode, dir.filePath(QStringLiteral("dict_storm.sqlite")),
+            [&reentrantAuth](const QString &pid, const CatalogNode &) { return reentrantAuth(pid); },
+            cachedNs);
+
+        QCoreApplication::processEvents();
+        auto &svc = quesail::ui::ScopeCatalogService::instance();
+        for (int i = 0; i < 5; ++i)
+            svc.notifyProfileAuthenticated(og.id);
+        QCoreApplication::processEvents();
+        for (int i = 0; i < 5; ++i)
+            svc.notifyProfileAuthenticated(og.id);
+        QCoreApplication::processEvents();
+
+        QVERIFY2(authCalls < 50, qPrintable(QStringLiteral("authCalls grew unbounded: %1").arg(authCalls)));
+
+        if (auto *wizard = owner.findChild<QDialog *>(QStringLiteral("databaseDictionary"))) {
+            wizard->reject();
+            QCoreApplication::processEvents();
+        }
+        svc.invalidateProfile(og.id);
     }
 
     void scopeCascadeControllerAndUpgradedPanes() {

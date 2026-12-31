@@ -28,6 +28,7 @@
 #include <QJsonDocument>
 #include "message_dialog.hpp"
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QScrollArea>
 #include <QSplitter>
 #include <QStackedWidget>
@@ -298,9 +299,12 @@ public:
         previewTimer_.setInterval(80);
         connect(&previewTimer_,&QTimer::timeout,this,[this] { updatePaper(); });
         connect(&ScopeCatalogService::instance(),&ScopeCatalogService::profileAuthenticated,this,[this](const QString& pid) {
-            if (step_ != Scope) return;
-            if (auto* root = profileRoots_.value(pid); root && !root->data(0,Fetched).toBool() && (root->isExpanded() || scopeTree_->currentItem() == root))
-                fetchScope(root);
+            if (step_ != Scope || resolving_ || cancel_) return;
+            QTimer::singleShot(0,this,[this,pid] {
+                if (step_ != Scope || resolving_ || cancel_) return;
+                if (auto* root = profileRoots_.value(pid); root && !root->data(0,Fetched).toBool() && (root->isExpanded() || scopeTree_->currentItem() == root))
+                    fetchScope(root);
+            });
         });
         rebuildScopes(profile);
         loadLayout();
@@ -346,6 +350,7 @@ private:
     QString exportJob_;
     Cancellation cancel_;
     bool loadingControls_ = false;
+    bool resolving_ = false;
     Step step_ = Scope;
     QString missingScopes_;
     QLabel *steps_, *heading_, *status_;
@@ -525,13 +530,18 @@ private:
     }
 
     void fetchScope(QTreeWidgetItem* item) {
-        if (cancel_ || item->data(0,Fetched).toBool()) return;
+        if (cancel_ || resolving_ || item->data(0,Fetched).toBool()) return;
         const auto id = item->data(0,Connection).toString();
         const auto kind = profiles_.value(id).driver;
         auto node = nodeFor(item);
         if (!(rowType(item) == Row::Profile && kind != K::SQLite) &&
             !(rowType(item) == Row::Namespace && node.kind == "database" && separateSchemas(kind))) return;
-        const auto profile = resolve_(id,node);
+        std::optional<ConnectionProfile> profile;
+        {
+            resolving_ = true;
+            const auto resolveGuard = qScopeGuard([this] { resolving_ = false; });
+            profile = resolve_(id,node);
+        }
         if (!profile) return;
         const auto key = item->data(0,Key).toString();
         beginWork("正在读取目录…");
@@ -594,17 +604,22 @@ private:
     }
 
     void readObjects() {
+        if (cancel_ || resolving_) return;
         const auto scopes = selectedScopes();
         if (scopes.isEmpty()) return;
         config_.scopes = scopes;
         QVector<QPair<DictionaryScopeChoice,ConnectionProfile>> todo;
-        for (const auto& scope : scopes) {
-            CatalogNode node;
-            node.database = scope.database;
-            node.schema = scope.schema;
-            const auto profile = resolve_(scope.id,node);
-            if (!profile) return;
-            todo.push_back({scope,*profile});
+        {
+            resolving_ = true;
+            const auto resolveGuard = qScopeGuard([this] { resolving_ = false; });
+            for (const auto& scope : scopes) {
+                CatalogNode node;
+                node.database = scope.database;
+                node.schema = scope.schema;
+                const auto profile = resolve_(scope.id,node);
+                if (!profile) return;
+                todo.push_back({scope,*profile});
+            }
         }
         beginWork(quesail::trText(QStringLiteral("正在读取所选范围的对象和注释…")));
         runDatabaseJob(this,[todo,cancel = cancel_] {

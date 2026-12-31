@@ -144,6 +144,7 @@ private:
     QVector<QPointer<QThread>> activeThreads_;
     QVector<Cancellation> activeCancels_;
     QSet<QString> lastConnectedProfiles_;
+    QSet<QString> activeAuthNotifications_;
     bool shuttingDown_ = false;
 };
 

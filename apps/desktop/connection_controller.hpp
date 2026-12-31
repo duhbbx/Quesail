@@ -92,7 +92,7 @@ public:
         DamengKeystorePassword,
     };
 
-    bool promptPassword(quesail::ConnectionProfile &);
+    bool promptPassword(quesail::ConnectionProfile &, bool notifyOnUnlock = true);
     bool prepareSilentCredentials(quesail::ConnectionProfile &);
     bool persistRememberedPassword(quesail::ConnectionProfile &);
     bool persistRememberedSecret(quesail::ConnectionProfile &, RememberedSecretKind kind);

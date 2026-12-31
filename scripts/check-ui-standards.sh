@@ -126,6 +126,9 @@ run_check "[25/25] Checking navigation menu capability boundary & handler covera
 run_check "[26/26] Checking SQL dialect compatibility & folded-driver hygiene..." \
   python3 scripts/check-sql-compat.py "${DIFF_ARGS[@]}"
 
+run_check "[27/27] Checking global event-bus re-entrancy & auth notification hygiene..." \
+  python3 scripts/check-event-bus-reentrancy.py
+
 echo ""
 echo "=== UI / i18n / Theme Standards Summary ==="
 for line in "${SUMMARY_LINES[@]}"; do
