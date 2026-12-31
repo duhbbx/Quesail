@@ -16,6 +16,8 @@ namespace quesail {
 
 struct MetadataSnapshot;
 struct DatabaseStorageSnapshot;
+struct CatalogDependencyResult;
+struct ComplianceScanReport;
 
 enum class EntityKind : quint8 {
     Unknown = 0,
@@ -56,6 +58,7 @@ enum class SemanticEdgeKind : quint8 {
     ViewSource,
     RoutineReference,
     ScriptReference,
+    ObjectReference,
 };
 
 struct SemanticEdge {
@@ -76,6 +79,22 @@ struct StorageAspect {
     qint64 capturedAtMs = 0;
 };
 
+enum class GovernanceSensitivity : quint8 {
+    None = 0,
+    Low = 1,
+    Medium = 2,
+    High = 3,
+    Critical = 4,
+};
+
+struct GovernanceAspect {
+    bool present = false;
+    GovernanceSensitivity highestRisk = GovernanceSensitivity::None;
+    QStringList findingKinds;
+    qint64 matchedRows = 0;
+    QString scannedAtIso;
+};
+
 struct SemanticNode {
     EntityId id;
     QString canonicalKey;
@@ -88,6 +107,14 @@ struct SemanticNode {
     quint64 revision = 0;
     QString sourceScopeKey;
     StorageAspect storage;
+    GovernanceAspect governance;
+};
+
+struct EntitySemanticSummary {
+    std::optional<SemanticNode> node;
+    QVector<SemanticEdge> upstreamSources;
+    QVector<SemanticEdge> directDependents;
+    quint64 graphRevision = 0;
 };
 
 struct ImpactSubgraph {
@@ -107,6 +134,26 @@ public:
 
     quint64 ingestMetadataSnapshot(const MetadataSnapshot &snapshot);
     quint64 attachStorageSnapshot(const DatabaseStorageSnapshot &snapshot);
+    quint64 ingestCatalogDependencies(const QString &profileId,
+                                      DatabaseKind driver,
+                                      const CatalogDependencyResult &deps,
+                                      const QString &sourceScopeKey = {});
+    quint64 ingestViewLineage(const QString &profileId,
+                              DatabaseKind driver,
+                              const QString &database,
+                              const QString &schema,
+                              const QString &viewName,
+                              const QString &viewSql);
+    quint64 ingestSnapshotViewLineage(const MetadataSnapshot &snapshot);
+    quint64 attachComplianceReport(const QString &profileId,
+                                   const ComplianceScanReport &report);
+    quint64 ingestSqlScript(const QString &profileId,
+                            DatabaseKind driver,
+                            const QString &database,
+                            const QString &schema,
+                            const QString &scriptId,
+                            const QString &sql);
+    quint64 removeSqlScript(const QString &profileId, const QString &scriptId);
     quint64 addEdge(const EntityId &from,
                     const EntityId &to,
                     SemanticEdgeKind kind,
@@ -128,9 +175,13 @@ public:
     ImpactSubgraph collectImpactSubgraph(const EntityId &seed,
                                          int maxDepth = 2,
                                          int maxNodes = 128) const;
+    EntitySemanticSummary summarizeEntity(const EntityId &id) const;
+    QVector<EntityId> traceViewColumnOrigins(const EntityId &viewColumnId,
+                                             int maxDepth = 4) const;
 
 private:
     void removeScopeLocked(const QString &scopeKey);
+    void removeEdgeScopeLocked(const QString &scopeKey);
     void rebuildAdjacencyLocked();
     void ensurePlaceholderLocked(const EntityId &id, DatabaseKind driver, quint64 rev);
     void addEdgeLocked(const QString &fromKey,

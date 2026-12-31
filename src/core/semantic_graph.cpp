@@ -22,7 +22,8 @@ bool isDependencyEdge(SemanticEdgeKind kind) {
     return kind == SemanticEdgeKind::ForeignKey ||
            kind == SemanticEdgeKind::ViewSource ||
            kind == SemanticEdgeKind::RoutineReference ||
-           kind == SemanticEdgeKind::ScriptReference;
+           kind == SemanticEdgeKind::ScriptReference ||
+           kind == SemanticEdgeKind::ObjectReference;
 }
 
 QString deriveScopeKey(const MetadataSnapshot &snapshot) {
@@ -161,6 +162,19 @@ void SemanticGraph::removeScopeLocked(const QString &scopeKey) {
     edges_ = std::move(kept);
 }
 
+void SemanticGraph::removeEdgeScopeLocked(const QString &scopeKey) {
+    QVector<SemanticEdge> kept;
+    kept.reserve(int(edges_.size()));
+    for (int i = 0; i < int(edges_.size()); ++i) {
+        const SemanticEdge &e = edges_.at(i);
+        if (e.sourceScopeKey == scopeKey)
+            continue;
+        kept.append(e);
+    }
+    edges_ = std::move(kept);
+    rebuildAdjacencyLocked();
+}
+
 void SemanticGraph::rebuildAdjacencyLocked() {
     outgoingIdx_.clear();
     incomingIdx_.clear();
@@ -218,9 +232,14 @@ quint64 SemanticGraph::ingestMetadataSnapshot(const MetadataSnapshot &snapshot) 
     const QString scopeKey = deriveScopeKey(snapshot);
 
     QHash<QString, StorageAspect> preservedStorage;
+    QHash<QString, GovernanceAspect> preservedGovernance;
     for (auto it = nodes_.constBegin(); it != nodes_.constEnd(); ++it) {
-        if (it.value().sourceScopeKey == scopeKey && it.value().storage.present)
+        if (it.value().sourceScopeKey != scopeKey)
+            continue;
+        if (it.value().storage.present)
             preservedStorage.insert(it.key(), it.value().storage);
+        if (it.value().governance.present)
+            preservedGovernance.insert(it.key(), it.value().governance);
     }
 
     removeScopeLocked(scopeKey);
@@ -256,6 +275,10 @@ quint64 SemanticGraph::ingestMetadataSnapshot(const MetadataSnapshot &snapshot) 
             objNode.storage = preservedStorage.value(objKey);
         else if (nodes_.contains(objKey) && nodes_.value(objKey).storage.present)
             objNode.storage = nodes_.value(objKey).storage;
+        if (preservedGovernance.contains(objKey))
+            objNode.governance = preservedGovernance.value(objKey);
+        else if (nodes_.contains(objKey) && nodes_.value(objKey).governance.present)
+            objNode.governance = nodes_.value(objKey).governance;
         nodes_.insert(objKey, std::move(objNode));
 
         QSet<QString> pkCols;
@@ -286,6 +309,10 @@ quint64 SemanticGraph::ingestMetadataSnapshot(const MetadataSnapshot &snapshot) 
             colNode.placeholder = false;
             colNode.revision = revision_;
             colNode.sourceScopeKey = scopeKey;
+            if (preservedGovernance.contains(colKey))
+                colNode.governance = preservedGovernance.value(colKey);
+            else if (nodes_.contains(colKey) && nodes_.value(colKey).governance.present)
+                colNode.governance = nodes_.value(colKey).governance;
             nodes_.insert(colKey, std::move(colNode));
 
             addEdgeLocked(objKey, colKey, SemanticEdgeKind::Contains, {}, scopeKey);

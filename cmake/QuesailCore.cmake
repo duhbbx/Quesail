@@ -262,6 +262,8 @@ set(quesail_core_sources
     src/core/database_storage_usage.cpp
     src/core/engine_registry.cpp
     src/core/semantic_graph.cpp
+    src/core/semantic_graph_layers.cpp
+    src/core/semantic_graph_queries.cpp
     src/core/database_storage_memory.cpp
     src/core/storage_waste_advisor.cpp
     src/core/snowflake_dba.cpp
