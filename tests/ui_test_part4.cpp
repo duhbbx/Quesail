@@ -5494,8 +5494,8 @@ void UiTest::compactCheckboxesZeroNavMarginAndThinScrollbars() {
 
     const QString css = qApp->styleSheet();
     QVERIFY(css.contains(QStringLiteral("QCheckBox::indicator { width:12px; height:12px;")));
-    QVERIFY(css.contains(QStringLiteral("QScrollBar:vertical { width:8px;")));
-    QVERIFY(css.contains(QStringLiteral("QScrollBar:horizontal { height:8px;")));
+    QVERIFY(css.contains(QStringLiteral("QScrollBar:vertical { width:6px;")));
+    QVERIFY(css.contains(QStringLiteral("QScrollBar:horizontal { height:6px;")));
 }
 
 void UiTest::connectionTypeSearchSupportsChinesePinyinOnlyInChineseUi() {
@@ -6522,19 +6522,17 @@ void UiTest::unifiedDataGeneratorAndSearchContextMenus() {
     });
     const QRect idxRect = indicesTable->visualItemRect(indicesTable->item(0, 1));
     emit indicesTable->customContextMenuRequested(idxRect.center());
-    QTRY_VERIFY_WITH_TIMEOUT(triggeredIndexGen && tabs->currentWidget() == pane, 5000);
-    QVERIFY(indexMenuActions.contains(trText(QStringLiteral("浏览文档"))));
-    QVERIFY(indexMenuActions.contains(trText(QStringLiteral("删除索引"))));
+    QTRY_VERIFY_WITH_TIMEOUT(triggeredIndexGen && qobject_cast<DataGeneratorPane *>(tabs->currentWidget()) != nullptr && tabs->currentWidget() != pane, 5000);
+    auto *esPane = qobject_cast<DataGeneratorPane *>(tabs->currentWidget());
+    QVERIFY(esPane && indexMenuActions.contains(trText(QStringLiteral("浏览文档"))) && indexMenuActions.contains(trText(QStringLiteral("删除索引"))));
 
     // Verify DataGeneratorPane received ES index + inferred mapping fields and executes real Bulk write
-    QCOMPARE(connSelect->currentData().toString(), es.id);
-    QCOMPARE(objectSelect->currentText().trimmed(), QStringLiteral("orders-gen"));
-    QTRY_VERIFY_WITH_TIMEOUT(fieldsTable->rowCount() == 3, 5000);
-    for (int r = 0; r < fieldsTable->rowCount(); ++r) {
-        for (int c = 0; c < fieldsTable->columnCount(); ++c)
-            QVERIFY(fieldsTable->cellWidget(r, c) == nullptr);
-    }
-    pane->findChild<QLineEdit *>(QStringLiteral("dgEsCount"))->setText(QStringLiteral("4"));
+    connSelect = esPane->findChild<QComboBox *>(QStringLiteral("dgConnectionSelect")); objectSelect = esPane->findChild<QComboBox *>(QStringLiteral("dgObjectSelect"));
+    fieldsTable = esPane->findChild<QTableWidget *>(QStringLiteral("dgFieldsTable")); runBtn = esPane->findChild<QToolButton *>(QStringLiteral("dgRunBtn"));
+    QVERIFY(connSelect && objectSelect && fieldsTable && runBtn); QCOMPARE(connSelect->currentData().toString(), es.id);
+    QCOMPARE(objectSelect->currentText().trimmed(), QStringLiteral("orders-gen")); QTRY_VERIFY_WITH_TIMEOUT(fieldsTable->rowCount() == 3, 5000);
+    for (int r = 0; r < fieldsTable->rowCount(); ++r) for (int c = 0; c < fieldsTable->columnCount(); ++c) QVERIFY(!fieldsTable->cellWidget(r, c));
+    esPane->findChild<QLineEdit *>(QStringLiteral("dgEsCount"))->setText(QStringLiteral("4"));
     runBtn->click();
     QTRY_VERIFY_WITH_TIMEOUT(bulkWrites == 1 && !lastBulkBody.isEmpty(), 5000);
     QVERIFY(lastBulkBody.contains("\"orders-gen\""));

@@ -290,13 +290,29 @@ SourcePane::SourcePane(const quesail::ConnectionProfile& p,const quesail::Catalo
     connect(editSyncTimer_, &QTimer::timeout, this, [this] {
         if (triggerHeaderBar_ && editor) triggerHeaderBar_->updatePreview(editor->toPlainText());
         const bool isDirty = dirty();
-        const bool nonEmpty = editor && !editor->document()->isEmpty();
-        if (triggerHeaderBar_ || isDirty != lastReportedDirty_ || nonEmpty != lastReportedNonEmpty_) {
+        const bool hasText = editor && editor->document() && !editor->document()->isEmpty() &&
+            (editor->document()->blockCount() > 1 || !editor->document()->firstBlock().text().trimmed().isEmpty());
+        if (triggerHeaderBar_ || isDirty != lastReportedDirty_ || hasText != lastReportedNonEmpty_) {
             setBusy(serviceBusy_);
             emit draftChanged();
         }
     });
-    connect(save,&QToolButton::clicked,this,&SourcePane::saveRequested);connect(reload,&QToolButton::clicked,this,&SourcePane::reloadRequested);connect(stop,&QToolButton::clicked,this,&SourcePane::stopRequested);connect(run,&QToolButton::clicked,this,&SourcePane::callRequested);connect(saveLocal,&QToolButton::clicked,this,[this]{saveSourceToLocalFile();});connect(copy,&QToolButton::clicked,this,[this]{QApplication::clipboard()->setText(exportableSourceSql());});connect(editor,&QPlainTextEdit::textChanged,this,[this]{if(editSyncTimer_)editSyncTimer_->start();if(showModifiedLineHighlights_ && diffHighlightTimer_)diffHighlightTimer_->start();});connect(name,&QLineEdit::textChanged,this,[this]{node.object=node.name=name->text().trimmed();if(triggerHeaderBar_)triggerHeaderBar_->setTriggerName(node.object);if(!baseline.exists && !(triggerHeaderBar_ && triggerHeaderBar_->isBodyMode())){try{auto text=quesail::rewriteSourceTarget(editor->toPlainText(),profile,node);QSignalBlocker blocker(editor);editor->setPlainText(text);}catch(...){} }setBusy(serviceBusy_);emit draftChanged();});setBusy(false);
+    connect(save,&QToolButton::clicked,this,&SourcePane::saveRequested);connect(reload,&QToolButton::clicked,this,&SourcePane::reloadRequested);connect(stop,&QToolButton::clicked,this,&SourcePane::stopRequested);connect(run,&QToolButton::clicked,this,&SourcePane::callRequested);connect(saveLocal,&QToolButton::clicked,this,[this]{saveSourceToLocalFile();});connect(copy,&QToolButton::clicked,this,[this]{QApplication::clipboard()->setText(exportableSourceSql());});
+    connect(editor,&QPlainTextEdit::textChanged,this,[this]{
+        if(showModifiedLineHighlights_ && diffHighlightTimer_)diffHighlightTimer_->start();
+        const bool smallDoc = editor && editor->document() && editor->document()->characterCount() <= 65536;
+        if(smallDoc || !lastReportedDirty_){
+            const bool isDirty = dirty();
+            const bool hasText = editor && editor->document() && !editor->document()->isEmpty() &&
+                (editor->document()->blockCount() > 1 || !editor->document()->firstBlock().text().trimmed().isEmpty());
+            if(isDirty != lastReportedDirty_ || hasText != lastReportedNonEmpty_){
+                setBusy(serviceBusy_);
+                emit draftChanged();
+            }
+        }
+        if(editSyncTimer_)editSyncTimer_->start();
+    });
+    connect(name,&QLineEdit::textChanged,this,[this]{node.object=node.name=name->text().trimmed();if(triggerHeaderBar_)triggerHeaderBar_->setTriggerName(node.object);if(!baseline.exists && !(triggerHeaderBar_ && triggerHeaderBar_->isBodyMode())){try{auto text=quesail::rewriteSourceTarget(editor->toPlainText(),profile,node);QSignalBlocker blocker(editor);editor->setPlainText(text);}catch(...){} }setBusy(serviceBusy_);emit draftChanged();});setBusy(false);
 }
 bool SourcePane::dirty() const {
     if (triggerHeaderBar_ && triggerHeaderBar_->isHeaderDirty())
@@ -524,8 +540,11 @@ void SourcePane::setBusy(bool busy){serviceBusy_=busy;
         triggerHeaderBar_->setReadOnly(readOnly || !genericWritable || effectiveBusy || profile.readOnly || profile.http.enabled,
                                        baseline.creationContext.value("readOnlyReason").toString());
     copy->setEnabled(editor && editor->document() && !editor->document()->isEmpty());
-    editor->setReadOnly(readOnly || !genericWritable || !editableSequence || !quesail::supportsSourceDesign(profile.driver,node) ||
-        activeDebug || effectiveBusy || (baseline.exists && !loaded));name->setEnabled(!effectiveBusy);
+    const bool targetReadOnly = readOnly || !genericWritable || !editableSequence || !quesail::supportsSourceDesign(profile.driver,node) ||
+        activeDebug || effectiveBusy || (baseline.exists && !loaded);
+    if (editor->isReadOnly() != targetReadOnly)
+        editor->setReadOnly(targetReadOnly);
+    name->setEnabled(!effectiveBusy);
     const bool objectScript=quesail::isInterSystems(profile.driver) && baseline.creationContext.value("sourceFormat").toString()!="iris-query";
     const bool toolsAvail = sqlToolsAvailable();
     if (format_) format_->setVisible(toolsAvail);

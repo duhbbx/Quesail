@@ -360,7 +360,7 @@ private slots:
         // 1 partition query + 1 table list + 2 batched queries (columns + foreign keys) = 4
         QCOMPARE(int(ssDb.queries.size()), 4);
 
-        // 2. Batch compile fast path: 10 Oracle objects (incl. PACKAGE) -> 10 ALTER + 2 batch queries = 12 queries total.
+        // 2. Batch compile fast path: 10 Oracle objects (incl. PACKAGE) -> 1 spec pre-compile + 10 ALTER + 2 batch queries = 13 queries total.
         MockDb cmpDb;
         cmpDb.handler = [](const QString &sql) {
             if (sql.contains(QStringLiteral("FROM all_objects"))) {
@@ -395,7 +395,7 @@ private slots:
         bool cancelled = false;
         compileNativeOracleBatchPass(cmpDb, makeProf(DatabaseKind::Oracle), items, idxs, cancellation(), {}, 10, false, cancelled);
         QVERIFY(!cancelled);
-        QCOMPARE(int(cmpDb.queries.size()), 12);
+        QCOMPARE(int(cmpDb.queries.size()), 13);
         QCOMPARE(items[0].statusAfter, QStringLiteral("BODY_INVALID"));
         QVERIFY(items[0].diagnostics.contains(QStringLiteral("PLS-00103")));
         QCOMPARE(items[1].statusAfter, QStringLiteral("VALID"));

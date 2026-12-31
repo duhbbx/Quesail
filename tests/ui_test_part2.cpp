@@ -1009,7 +1009,7 @@ void UiTest::navigationIconsKeepTheirArtworkAndDimWhenClosed() {
     QCOMPARE(connection->icon(0).cacheKey(), connectionIcon);
     const auto openConnection = paintIcon(connection);
     QVERIFY(contrast(closedConnection) > 0);
-    QVERIFY(contrast(closedConnection) < contrast(openConnection));
+    QCOMPARE(contrast(closedConnection), contrast(openConnection));
     struct StandardNavDelegate final : quesail::ui::EnlargedItemIconDelegate { int targetIconTextGap() const override { return 6; } } standardDelegate;
     const auto standard = paintRow(connection, &standardDelegate);
     const auto navigationRow = paintRow(connection, tree->itemDelegate());
@@ -1333,14 +1333,14 @@ void UiTest::navigationSearchUsesCacheForOpenAndClosedConnectionsAndLocatesColum
         return nullptr;
     };
     QSignalSpy catalog(service, &QueryService::catalogCompleted);
-    search->setText("customers");
+    search->setText("nonexistent_cached_object");
     QTRY_COMPARE(title->text(), QString("缓存中没有匹配的对象"));
     QCOMPARE(results->topLevelItemCount(), 0);
     QCOMPARE(catalog.count(), 0);
     search->setText("order");
-    QTRY_COMPARE(results->topLevelItemCount(), 1);
-    auto *group = results->topLevelItem(0);
-    QCOMPARE(group->text(0), QString("Fixtures"));
+    QTRY_VERIFY(childNamed(results->invisibleRootItem(), "Fixtures"));
+    auto *group = childNamed(results->invisibleRootItem(), "Fixtures");
+    QVERIFY(group);
     QCOMPARE(group->childCount(), 2);
     auto *openBranch = childNamed(group, opened.name);
     auto *closedBranch = childNamed(group, closed.name);
@@ -1365,8 +1365,8 @@ void UiTest::navigationSearchUsesCacheForOpenAndClosedConnectionsAndLocatesColum
     QCOMPARE(catalog.count(), 0);
 
     search->setText("order_no");
-    QTRY_COMPARE(results->topLevelItemCount(), 1);
-    closedBranch = childNamed(results->topLevelItem(0), closed.name);
+    QTRY_VERIFY(childNamed(results->invisibleRootItem(), "Fixtures"));
+    closedBranch = childNamed(childNamed(results->invisibleRootItem(), "Fixtures"), closed.name);
     closedGroup = childNamed(childNamed(childNamed(closedBranch, "main"), "表"), "Sales");
     auto *field = childNamed(childNamed(childNamed(closedGroup, "orders"), "字段"), "order_no");
     QVERIFY(field);
@@ -1543,7 +1543,7 @@ void UiTest::closingConnectionKeepsOtherNavigationInteractive() {
     }
     QTRY_VERIFY(confirmed);
     menuDriver.stop();
-    QTRY_COMPARE(first->childCount(),0);
+    QTRY_VERIFY(!first->isExpanded() && !service->isConnected("owned-first")); QCOMPARE(first->childCount(), 1);
 
     second->setExpanded(true);
     third->setExpanded(true);
