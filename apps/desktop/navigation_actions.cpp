@@ -195,9 +195,9 @@ Icon nodeActionIcon(quesail::NodeAction action, const QString &nodeKind = {}) {
   case A::ViewDependencies: return Icon::Network;
   case A::ViewDependents: return Icon::Link;
   case A::DatabaseConsole: return Icon::Terminal;
-  case A::RunDatabaseSqlFile:
   case A::CompileObject:
-  case A::BatchCompileInvalid:
+  case A::BatchCompileInvalid: return Icon::Compile;
+  case A::RunDatabaseSqlFile:
   case A::RefreshMaterializedView:
   case A::CallSource: return Icon::Run;
   case A::DatabaseDictionary:
@@ -2307,8 +2307,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::BatchCompileInvalid: {
-      if (kind == "connection") { added = addIconAction(menu, Icon::Run, "全库编译", this, [this, id] { quesail::CatalogNode s; s.kind = QStringLiteral("connection"); openBatchCompile(id, s); }); added->setObjectName("contextFullDatabaseCompile"); added->setEnabled(idle); added = nullptr; break; }
-      auto *compileMenu = addIconMenu(menu, Icon::Run, "批量编译");
+      if (kind == "connection") { added = addIconAction(menu, Icon::Compile, "全库编译", this, [this, id] { quesail::CatalogNode s; s.kind = QStringLiteral("connection"); openBatchCompile(id, s); }); added->setObjectName("contextFullDatabaseCompile"); added->setEnabled(idle); added = nullptr; break; }
+      auto *compileMenu = addIconMenu(menu, Icon::Compile, "批量编译");
       compileMenu->setObjectName("contextBatchCompileMenu");
       compileMenu->setEnabled(idle && sourceWritable);
 
@@ -2408,12 +2408,12 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         });
       };
 
-      auto *invalidAct = addIconAction(*compileMenu, Icon::Run, "编译无效对象", this, [runFolderCompile] { runFolderCompile(true); });
+      auto *invalidAct = addIconAction(*compileMenu, Icon::Compile, "编译无效对象", this, [runFolderCompile] { runFolderCompile(true); });
       invalidAct->setObjectName("contextBatchCompileInvalid"); invalidAct->setEnabled(idle && sourceWritable);
-      auto *allAct = addIconAction(*compileMenu, Icon::Run, "编译全部对象", this, [runFolderCompile] { runFolderCompile(false); });
+      auto *allAct = addIconAction(*compileMenu, Icon::Compile, "编译全部对象", this, [runFolderCompile] { runFolderCompile(false); });
       allAct->setObjectName("contextBatchCompileAll"); allAct->setEnabled(idle && sourceWritable);
       compileMenu->addSeparator();
-      auto *openToolAct = addIconAction(*compileMenu, Icon::Repair, "打开批量编译工具", this, [this, id, node] { openBatchCompile(id, node); });
+      auto *openToolAct = addIconAction(*compileMenu, Icon::Compile, "打开批量编译工具", this, [this, id, node] { openBatchCompile(id, node); });
       openToolAct->setObjectName("contextOpenBatchCompileTool"); openToolAct->setEnabled(idle);
 
       added = nullptr;

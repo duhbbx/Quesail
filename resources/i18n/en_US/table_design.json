@@ -1825,6 +1825,7 @@
     "本地 BI · 按 %1 分组的记录数（前 20 组）": "Local BI · Record Count Grouped by %1 (Top 20)",
     "本地 KV 浏览器": "Local KV Browser",
     "本地二级索引": "Local Secondary Index",
+    "本地源码有未保存修改，服务器报错行号可能与当前内容存在偏移": "Local source has unsaved changes; server error line numbers may be offset from the current content",
     "本地目录 → 云端": "Local Folder → Cloud",
     "本批参数超过 8 MiB，请分批执行": "This batch of parameters exceeds 8 MiB; please execute in smaller batches",
     "本文档记录所选数据库的对象结构、字段和约束。": "This document records the object structures, columns, and constraints of the selected database.",

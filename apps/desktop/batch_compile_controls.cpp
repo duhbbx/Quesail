@@ -25,6 +25,7 @@
 #include <QStyleOptionComboBox>
 #include <QStylePainter>
 #include <QVBoxLayout>
+#include <algorithm>
 
 namespace quesail::ui {
 
@@ -76,6 +77,114 @@ QString formatBatchCompileDiagnosticsBody(const CatalogNode &node,
     if (error.isEmpty() && diagnostics.isEmpty() && !node.detail.isEmpty())
         sections << trText(QStringLiteral("\n[对象详情]\n%1")).arg(node.detail);
     return sections.join(QLatin1Char('\n'));
+}
+
+QString batchCompileStatusDisplayText(const BatchCompileRow &row) {
+    if (row.compiling)
+        return trText(QStringLiteral("编译中"));
+    if (row.attempted)
+        return row.succeeded ? trText(QStringLiteral("编译成功")) : trText(QStringLiteral("编译失败"));
+    const QString upper = row.status.trimmed().toUpper();
+    if (row.health == CatalogObjectHealth::Invalid) {
+        return upper.isEmpty() || upper == QLatin1String("INVALID")
+            ? trText(QStringLiteral("无效"))
+            : trText(QStringLiteral("无效 (%1)")).arg(upper);
+    }
+    if (row.health == CatalogObjectHealth::Warning) {
+        return upper.isEmpty()
+            ? trText(QStringLiteral("告警"))
+            : trText(QStringLiteral("告警 (%1)")).arg(upper);
+    }
+    return trText(QStringLiteral("有效"));
+}
+
+QString batchCompileFirstLineSummary(const BatchCompileRow &row) {
+    QString text = (!row.error.isEmpty() ? row.error : row.diagnostics).trimmed();
+    if (!text.isEmpty()) {
+        const int nl = text.indexOf(QLatin1Char('\n'));
+        return nl >= 0 ? text.left(nl).trimmed() : text;
+    }
+    if (row.attempted && row.succeeded)
+        return trText(QStringLiteral("编译通过"));
+    return row.node.detail;
+}
+
+int batchCompileStatusSortRank(const BatchCompileRow &row) {
+    if (row.compiling)
+        return 3;
+    if (row.attempted)
+        return row.succeeded ? 4 : 0;
+    if (row.health == CatalogObjectHealth::Invalid)
+        return 1;
+    if (row.health == CatalogObjectHealth::Warning)
+        return 2;
+    return 5;
+}
+
+void sortBatchCompileVisibleIndices(const QVector<BatchCompileRow> &rows,
+                                    QVector<int> &visible,
+                                    int matchedCount,
+                                    int sortColumn,
+                                    Qt::SortOrder sortOrder) {
+    if (sortColumn < 0 || int(visible.size()) <= 1)
+        return;
+    const bool desc = (sortOrder == Qt::DescendingOrder);
+    auto cmpStr = [desc](const QString &a, const QString &b) -> int {
+        const int c = a.compare(b, Qt::CaseInsensitive);
+        return desc ? -c : c;
+    };
+    auto less = [&](int ia, int ib) {
+        const BatchCompileRow &a = rows.at(ia);
+        const BatchCompileRow &b = rows.at(ib);
+        int c = 0;
+        switch (sortColumn) {
+        case 0:
+            c = cmpStr(a.node.name, b.node.name);
+            break;
+        case 1:
+            c = cmpStr(trText(catalogObjectTypeName(a.node.kind)),
+                       trText(catalogObjectTypeName(b.node.kind)));
+            break;
+        case 2:
+            c = cmpStr(a.node.database, b.node.database);
+            break;
+        case 3:
+            c = cmpStr(a.node.schema, b.node.schema);
+            break;
+        case 4: {
+            const int ra = batchCompileStatusSortRank(a);
+            const int rb = batchCompileStatusSortRank(b);
+            c = (ra != rb) ? (desc ? (rb - ra) : (ra - rb))
+                           : cmpStr(batchCompileStatusDisplayText(a), batchCompileStatusDisplayText(b));
+            break;
+        }
+        case 5: {
+            const bool ha = a.elapsedMs >= 0;
+            const bool hb = b.elapsedMs >= 0;
+            if (ha != hb)
+                return ha;
+            if (ha && a.elapsedMs != b.elapsedMs)
+                return desc ? (a.elapsedMs > b.elapsedMs) : (a.elapsedMs < b.elapsedMs);
+            break;
+        }
+        case 6:
+            c = cmpStr(batchCompileFirstLineSummary(a), batchCompileFirstLineSummary(b));
+            break;
+        default:
+            break;
+        }
+        if (c != 0)
+            return c < 0;
+        const int nc = a.node.name.compare(b.node.name, Qt::CaseInsensitive);
+        if (nc != 0)
+            return nc < 0;
+        const int sc = a.node.schema.compare(b.node.schema, Qt::CaseInsensitive);
+        return sc != 0 ? (sc < 0) : (ia < ib);
+    };
+    const int split = qBound(0, matchedCount, int(visible.size()));
+    std::stable_sort(visible.begin(), visible.begin() + split, less);
+    if (split < int(visible.size()))
+        std::stable_sort(visible.begin() + split, visible.end(), less);
 }
 
 namespace {
@@ -319,6 +428,9 @@ void MultiSelectComboBox::leaveEvent(QEvent *event) {
 bool MultiSelectComboBox::eventFilter(QObject *watched, QEvent *event) {
     if (watched == popup_ && event->type() == QEvent::Hide) {
         update();
+    } else if (listWidget_ && watched == listWidget_->viewport() &&
+               event->type() == QEvent::MouseButtonPress) {
+        toggledByCheckBoxInClick_ = false;
     }
     return QComboBox::eventFilter(watched, event);
 }
@@ -359,6 +471,7 @@ void MultiSelectComboBox::ensurePopup() {
     listWidget_->setFrameShape(QFrame::NoFrame);
     listWidget_->setMinimumHeight(140);
     listWidget_->setMaximumHeight(280);
+    listWidget_->viewport()->installEventFilter(this);
     layout->addWidget(listWidget_, 1);
 
     connect(filterInput_, &QLineEdit::textChanged, this, &MultiSelectComboBox::applyPopupFilter);
@@ -368,6 +481,7 @@ void MultiSelectComboBox::ensurePopup() {
     connect(listWidget_, &QListWidget::itemChanged, this, [this](QListWidgetItem *item) {
         if (syncingList_ || !item)
             return;
+        toggledByCheckBoxInClick_ = true;
         const QString val = item->data(Qt::UserRole).toString();
         const bool checked = (item->checkState() == Qt::Checked);
         const bool already = selected_.contains(val);
@@ -454,7 +568,12 @@ void MultiSelectComboBox::setAllFilteredChecked(bool checked) {
 void MultiSelectComboBox::toggleItemChecked(QListWidgetItem *item) {
     if (!item || syncingList_)
         return;
+    if (toggledByCheckBoxInClick_) {
+        toggledByCheckBoxInClick_ = false;
+        return;
+    }
     item->setCheckState(item->checkState() == Qt::Checked ? Qt::Unchecked : Qt::Checked);
+    toggledByCheckBoxInClick_ = false;
 }
 
 void MultiSelectComboBox::showPopup() {

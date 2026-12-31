@@ -66,7 +66,7 @@ quesail::ConnectionProfile effectiveSourceSyntaxProfile(const quesail::Connectio
 SourcePane::SourcePane(const quesail::ConnectionProfile& p,const quesail::CatalogNode& n,bool existing,QWidget* parent):WorkspacePane(parent),profile(p),node(n),syntaxDriver_(p.driver){
     setObjectName("sourceDesigner");profileId=p.id;database=n.database;requestId=QUuid::createUuid().toString(QUuid::Id128);baseline.node=n;baseline.exists=existing;loaded=!existing;kind=quesail::WorkspaceTabKind::Definition;
     auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);auto* tools=new QWidget;auto* toolbar=toolbar_=new QHBoxLayout(tools);quesail::ui::compactToolbarRow(toolbar,6,6);save=new quesail::ui::Button("保存","saveSource",quesail::ui::QuickActionIcon::Save);reload=new quesail::ui::Button("重新读取","reloadSource",quesail::ui::QuickActionIcon::Refresh);run=new quesail::ui::Button(quesail::isSourceRelation(n.kind)?"查看数据":(quesail::usesSchemaOnlyJdbc(p.driver) || quesail::supportsNativeMySqlRoutineCall(p.driver))?"调用例程":"生成调用 SQL","callSource");stop=new quesail::ui::Button("停止","stopSource",quesail::ui::QuickActionIcon::Stop);copy=new quesail::ui::Button("复制定义","copySource",quesail::ui::QuickActionIcon::Copy);toolbar->addWidget(save);toolbar->addWidget(reload);
-    compile=new quesail::ui::Button("编译","compileSource");
+    compile=new quesail::ui::Button("编译","compileSource",quesail::ui::QuickActionIcon::Compile);
     if (p.driver==quesail::DatabaseKind::Db2) compile->setText(
         n.kind=="packageBody" ? "重新编译包体" :
         quesail::isPackageObject(n.kind) || quesail::isPackageMember(n) ? "重新验证整个包" : "重新验证");
@@ -248,7 +248,7 @@ SourcePane::SourcePane(const quesail::ConnectionProfile& p,const quesail::Catalo
     connect(outlineToggle, &QToolButton::toggled, tabs, [tabs, area = editorArea_](bool open) {
         if (open) tabs->setCurrentWidget(area);
     });auto* parameterPage=new QWidget(tabs);auto* parameterLayout=new QVBoxLayout(parameterPage);parameterLayout->setContentsMargins(0,0,0,0);auto* table=new QTableView;parameters=new QStandardItemModel(table);parameters->setHorizontalHeaderLabels({"参数","类型 / 模式"});table->setModel(parameters);table->setSelectionBehavior(QAbstractItemView::SelectItems);table->setEditTriggers(QAbstractItemView::NoEditTriggers);table->setAlternatingRowColors(true);table->horizontalHeader()->setStretchLastSection(true);table->horizontalHeader()->setDefaultSectionSize(220);parameterLayout->addWidget(table);auto* help=new QLabel(quesail::isInterSystems(p.driver) && existing ? "参数和成员属性由所属类维护；此页显示当前签名，定义页编辑成员源码体。" : "在完整定义中修改参数，保存后重新读取。例程内部变量可在定义中查看和编辑。");help->setContentsMargins(12,8,12,8);parameterLayout->addWidget(help);if(quesail::isRoutineObject(n.kind))tabs->addTab(parameterPage,"参数");else parameterPage->hide();
-    if(!quesail::isPackageMember(n) && quesail::isRoutineObject(n.kind) && (quesail::debugCapabilities(p.driver,p.serverVersion).backend!=quesail::DebugBackend::None || quesail::supportsAssistedRoutineDebug(p.driver))){debugger=new DebugPane(editor,this);tabs->addTab(debugger,quesail::debugCapabilities(p.driver,p.serverVersion).backend==quesail::DebugBackend::None?"辅助调试":"调试");editor->setDebugAssistanceEnabled(true);
+    if(!quesail::isPackageMember(n) && quesail::isRoutineObject(n.kind) && (quesail::debugCapabilities(p.driver,p.serverVersion).backend!=quesail::DebugBackend::None || quesail::supportsAssistedRoutineDebug(p.driver))){debugger=new DebugPane(editor,tabs);tabs->addTab(debugger,quesail::debugCapabilities(p.driver,p.serverVersion).backend==quesail::DebugBackend::None?"辅助调试":"调试");editor->setDebugAssistanceEnabled(true);
     connect(debugger,&DebugPane::activated,this,[this]{sections_->setCurrentWidget(debugger);});
     connect(debugger,&DebugPane::changed,this,&SourcePane::draftChanged);
     connect(debugger,&DebugPane::activityChanged,this,[this]{setBusy(serviceBusy_);});
@@ -706,27 +706,62 @@ void SourcePane::jumpToRoutineOutline(int index) {
     editor->setFocus();
 }
 
-bool SourcePane::jumpToSourceLocation(int line, int column) {
-    if (!editor || !editor->document() || line <= 0)
+bool SourcePane::jumpToSourceLocation(int line, int column, const QString &errorContext) {
+    if (!editor || !editor->document())
         return false;
+    const QString initialText = editor->toPlainText();
+    quesail::ui::CompileErrorCalibrationContext ctx;
+    ctx.driver = profile.driver;
+    ctx.objectKind = node.kind;
+    ctx.editorText = initialText;
+    ctx.serverDebugSql = baseline.debugSql;
+    ctx.triggerBodyMode = triggerHeaderBar_ && triggerHeaderBar_->isBodyMode();
+    ctx.fullDdlText = ctx.triggerBodyMode ? triggerHeaderBar_->composeFullDdl(initialText) : initialText;
+    ctx.errorText = errorContext;
+
+    const auto calibrated = quesail::ui::calibrateCompileErrorLocation(line, column, ctx);
+    if (calibrated.line <= 0)
+        return false;
+
+    if (calibrated.requiresFullDdlMode && triggerHeaderBar_ && triggerHeaderBar_->isBodyMode()) {
+        triggerHeaderBar_->updatePreview(initialText);
+        triggerHeaderBar_->setBodyMode(false);
+    }
+
     if (sections_ && editorArea_)
         sections_->setCurrentWidget(editorArea_);
     const int maxLine = qMax(0, editor->document()->blockCount() - 1);
-    const int targetLine = qBound(0, line - 1, maxLine);
+    const int targetLine = qBound(0, calibrated.line - 1, maxLine);
     const QTextBlock block = editor->document()->findBlockByLineNumber(targetLine);
     if (!block.isValid())
         return false;
-    const int col = column > 0
-        ? qBound(0, column - 1, int(block.text().size()))
+    const int col = calibrated.column > 0
+        ? qBound(0, calibrated.column - 1, int(block.text().size()))
         : 0;
-    editor->centerRangeInViewport(block.position() + col,
-                                  block.position() + int(block.text().size()), false);
+    const int startPos = block.position() + col;
+    const int blockEnd = block.position() + int(block.text().size());
+    const int endPos = calibrated.highlightLength > 0
+        ? qMin(startPos + calibrated.highlightLength, blockEnd)
+        : blockEnd;
+    editor->centerRangeInViewport(startPos, endPos, false);
     QTextCursor cursor(block);
-    cursor.setPosition(block.position() + col);
+    cursor.setPosition(startPos);
+    if (calibrated.highlightLength > 0 && endPos > startPos)
+        cursor.setPosition(endPos, QTextCursor::KeepAnchor);
     editor->setTextCursor(cursor);
     editor->centerCursor();
     editor->ensureCursorVisible();
     editor->setFocus();
+
+    if (dirty() && message) {
+        const QString warn = quesail::trText(
+            QStringLiteral("本地源码有未保存修改，服务器报错行号可能与当前内容存在偏移"));
+        const QString existingMsg = message->text().trimmed();
+        if (existingMsg.isEmpty())
+            message->setText(warn);
+        else if (!existingMsg.contains(warn))
+            message->setText(existingMsg + QStringLiteral(" · ") + warn);
+    }
     return true;
 }
 
@@ -737,8 +772,9 @@ void SourcePane::showCompileErrors(const QList<quesail::SourceCompileError> &err
     if (!formatted.isEmpty() && message)
         message->setText(formatted);
     const auto &first = errors.first();
-    if (first.line > 0)
-        jumpToSourceLocation(first.line, first.position);
+    const QString ctx = !first.text.isEmpty() ? first.text : formatted;
+    if (first.line > 0 || !ctx.trimmed().isEmpty())
+        jumpToSourceLocation(first.line, first.position, ctx);
 }
 
 void SourcePane::toggleTrigger(bool enable) {
@@ -923,4 +959,25 @@ WorkspacePane *sourceWorkspace(SourcePane *source) {
         if (auto *split = dynamic_cast<PackageSplitPane *>(parent))
             return split;
     return source;
+}
+
+SqlEditor *resolveActiveSearchEditor(QWidget *tabWidget) {
+    if (!tabWidget)
+        return nullptr;
+    for (QWidget *w = QApplication::focusWidget(); w; w = w->parentWidget()) {
+        if (auto *ed = qobject_cast<SqlEditor *>(w); ed && ed->isVisible())
+            return ed;
+        if (w == tabWidget)
+            break;
+    }
+    if (auto *src = activeSourceEditor(tabWidget); src && src->editor && src->editor->isVisible())
+        return src->editor;
+    const auto editors = tabWidget->findChildren<SqlEditor *>();
+    for (auto *ed : editors) {
+        if (ed && ed->isVisible())
+            return ed;
+    }
+    if (auto *src = activeSourceEditor(tabWidget); src && src->editor)
+        return src->editor;
+    return tabWidget->findChild<SqlEditor *>();
 }

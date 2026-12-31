@@ -649,6 +649,19 @@ void TriggerHeaderBar::toggleCollapsed() {
     updateCollapseButtonText();
 }
 
+void TriggerHeaderBar::setBodyMode(bool bodyMode) {
+    if (bodyMode_ == bodyMode)
+        return;
+    if (!bodyMode && bodyMode_) {
+        const QString full = composeFullDdl(lastBodyText_);
+        bodyMode_ = false;
+        applyCapabilitiesVisibility();
+        emit editorModeSwitched(false, full);
+        return;
+    }
+    toggleEditorMode();
+}
+
 void TriggerHeaderBar::toggleEditorMode() {
     if (!bodyEditable_ || readOnly_)
         return;

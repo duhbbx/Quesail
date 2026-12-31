@@ -236,6 +236,10 @@ quesail_add_desktop_test(quesail-status-label-tests quesail-status-label
     SOURCES tests/status_label_test.cpp
     PCH
     TIMEOUT 30)
+quesail_add_desktop_test(quesail-compile-error-locator-tests quesail-compile-error-locator
+    SOURCES tests/compile_error_locator_test.cpp
+    PCH
+    TIMEOUT 30)
 quesail_add_core_test(quesail-table-child-batch-tests quesail-table-child-batch
     SOURCES tests/table_child_batch_test.cpp
     TIMEOUT 30)

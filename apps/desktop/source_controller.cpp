@@ -749,7 +749,7 @@ void MainWindow::changeObject(const QString& id, const quesail::CatalogNode& nod
                         const QString detail = result.error + (result.diagnostics.isEmpty() ? QString{} : "\n" + result.diagnostics);
                         status_->setText(title);
                         const bool canLocate = change == Change::Compile && (quesail::supportsSourceDesign(driver, node) || ((driver == quesail::DatabaseKind::OpenGauss || driver == quesail::DatabaseKind::GaussDb) && quesail::isRoutineObject(node.kind)));
-                        if (!finished) { if (canLocate) showErrorWithJumps(title, detail, quesail::ui::buildCompileErrorJumpTargets(detail, [this, id, node](int line, int col) { openSource(id, node, true); if (auto *p = findSourceEditor(id, node, node.kind == QLatin1String("packageBody"))) quesail::ui::scheduleSourcePaneLocationJump(p, line, col); })); else showError(title, detail); }
+                        if (!finished) { if (canLocate) showErrorWithJumps(title, detail, quesail::ui::buildCompileErrorJumpTargets(detail, [this, id, node, detail](int line, int col) { openSource(id, node, true); if (auto *p = findSourceEditor(id, node, node.kind == QLatin1String("packageBody"))) quesail::ui::scheduleSourcePaneLocationJump(p, line, col, detail); })); else showError(title, detail); }
                     } else if (change == Change::Compile) {
                         status_->setText(driver==quesail::DatabaseKind::SQLServer ? "已通过服务器模块刷新验证" :
                             driver==quesail::DatabaseKind::Db2 ? (node.kind=="packageBody" ? "Db2 包体已重新编译" : "Db2 对象已通过重验证") :
@@ -758,7 +758,7 @@ void MainWindow::changeObject(const QString& id, const quesail::CatalogNode& nod
                             driver==quesail::DatabaseKind::PolarDbPostgres && !quesail::isPackageObject(node.kind) && !quesail::isPackageMember(node) ? "服务器已处理例程定义" : "服务器已编译对象");
                         if (!result.diagnostics.isEmpty()) {
                             if (quesail::supportsSourceDesign(driver, node) || ((driver == quesail::DatabaseKind::OpenGauss || driver == quesail::DatabaseKind::GaussDb) && quesail::isRoutineObject(node.kind)))
-                                showErrorWithJumps("服务器编译信息", result.diagnostics, quesail::ui::buildCompileErrorJumpTargets(result.diagnostics, [this, id, node](int line, int col) { openSource(id, node, true); if (auto *p = findSourceEditor(id, node, node.kind == QLatin1String("packageBody"))) quesail::ui::scheduleSourcePaneLocationJump(p, line, col); }));
+                                showErrorWithJumps("服务器编译信息", result.diagnostics, quesail::ui::buildCompileErrorJumpTargets(result.diagnostics, [this, id, node, diag = result.diagnostics](int line, int col) { openSource(id, node, true); if (auto *p = findSourceEditor(id, node, node.kind == QLatin1String("packageBody"))) quesail::ui::scheduleSourcePaneLocationJump(p, line, col, diag); }));
                             else showError("服务器编译信息", result.diagnostics);
                         }
                     } else if(result.applied && (change==Change::EnableTrigger || change==Change::DisableTrigger)){status_->setText(change==Change::EnableTrigger?"触发器已启用":"触发器已禁用");

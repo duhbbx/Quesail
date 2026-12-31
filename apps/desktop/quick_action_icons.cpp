@@ -100,7 +100,8 @@ const std::unordered_map<Icon, Glyph> glyphs{
     {Icon::MaximizePanel, {"scan", Tone::Slate}},
     {Icon::RestorePanel, {"restore-panel", Tone::Slate}},
     {Icon::Type, {":/navigation-icons/type.png", Tone::Teal}},
-    {Icon::ConnectionLink, {"connection-link", Tone::Slate}}
+    {Icon::ConnectionLink, {"connection-link", Tone::Slate}},
+    {Icon::Compile, {"compile", Tone::Teal}}
 };
 
 struct Palette {
@@ -268,6 +269,47 @@ void drawConnectionLinkArtwork(QPainter& painter, const QRectF& box, const QColo
     // Center horizontal bar connecting the two links
     painter.drawLine(pt(8.0 / 24.0, 12.0 / 24.0), pt(16.0 / 24.0, 12.0 / 24.0));
 }
+
+void drawCompileArtwork(QPainter& painter, const QRectF& box, const QColor& stroke) {
+    const qreal size = qMin(box.width(), box.height());
+    const QPointF center = box.center();
+    const qreal outerR = size * 0.43;
+    const qreal rootR = size * 0.31;
+    const qreal innerR = size * 0.14;
+    const qreal penW = qMax<qreal>(1.5, size * 0.075);
+    painter.setPen(QPen(stroke, penW, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.setBrush(Qt::NoBrush);
+
+    // Crisp 8-tooth symmetric gear outline.
+    constexpr int kTeeth = 8;
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr double kStep = (2.0 * kPi) / kTeeth;
+    constexpr double kTipHalf = kStep * 0.16;
+    constexpr double kBaseHalf = kStep * 0.25;
+    const auto polar = [&](qreal r, double angle) {
+        return QPointF(center.x() + std::cos(angle) * r,
+                       center.y() + std::sin(angle) * r);
+    };
+
+    QPainterPath gear;
+    for (int i = 0; i < kTeeth; ++i) {
+        const double a = i * kStep - kPi / 2.0;
+        const QPointF p0 = polar(rootR, a - kBaseHalf);
+        const QPointF p1 = polar(outerR, a - kTipHalf);
+        const QPointF p2 = polar(outerR, a + kTipHalf);
+        const QPointF p3 = polar(rootR, a + kBaseHalf);
+        if (i == 0)
+            gear.moveTo(p0);
+        else
+            gear.lineTo(p0);
+        gear.lineTo(p1);
+        gear.lineTo(p2);
+        gear.lineTo(p3);
+    }
+    gear.closeSubpath();
+    painter.drawPath(gear);
+    painter.drawEllipse(center, innerR, innerR);
+}
 } // namespace
 
 QIcon quickActionIcon(QuickActionIcon action, bool withTile, const QColor& foreground) {
@@ -289,7 +331,7 @@ QIcon quickActionIcon(QuickActionIcon action, bool withTile, const QColor& foreg
     const QColor effectiveStroke = foreground.isValid() ? foreground : palette.stroke;
     const bool customArtwork = (action == Icon::Transpose || action == Icon::Dashboard ||
                                 action == Icon::RestorePanel || action == Icon::ConnectionLink ||
-                                action == Icon::Minus);
+                                action == Icon::Minus || action == Icon::Compile);
     const auto symbol = customArtwork ? QPixmap{} : tintedGlyph(path, effectiveStroke);
     if (!customArtwork && symbol.isNull()) return {};
 
@@ -315,6 +357,8 @@ QIcon quickActionIcon(QuickActionIcon action, bool withTile, const QColor& foreg
             drawConnectionLinkArtwork(painter, QRectF(area), effectiveStroke);
         else if (action == Icon::Minus)
             drawMinusArtwork(painter, QRectF(area), effectiveStroke);
+        else if (action == Icon::Compile)
+            drawCompileArtwork(painter, QRectF(area), effectiveStroke);
         else
             painter.drawPixmap(area, symbol);
         if (action == Icon::NewTable || action == Icon::EditTable) {

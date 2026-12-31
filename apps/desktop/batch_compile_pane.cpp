@@ -30,57 +30,13 @@
 #include <algorithm>
 
 namespace {
-struct CompileRow {
-    quesail::CatalogNode node;
-    QString objectType;
-    QString status;
-    quesail::CatalogObjectHealth health = quesail::CatalogObjectHealth::Normal;
-    bool checked = false;
-    bool compiling = false;
-    bool attempted = false;
-    bool succeeded = false;
-    qint64 elapsedMs = -1;
-    QString sql;
-    QString error;
-    QString diagnostics;
-};
-
-QString statusDisplayText(const CompileRow &row) {
-    if (row.compiling)
-        return quesail::trText(QStringLiteral("编译中"));
-    if (row.attempted) {
-        if (row.succeeded)
-            return quesail::trText(QStringLiteral("编译成功"));
-        return quesail::trText(QStringLiteral("编译失败"));
-    }
-    const QString upper = row.status.trimmed().toUpper();
-    if (row.health == quesail::CatalogObjectHealth::Invalid) {
-        return upper.isEmpty() || upper == QLatin1String("INVALID")
-            ? quesail::trText(QStringLiteral("无效"))
-            : quesail::trText(QStringLiteral("无效 (%1)")).arg(upper);
-    }
-    if (row.health == quesail::CatalogObjectHealth::Warning) {
-        return upper.isEmpty()
-            ? quesail::trText(QStringLiteral("告警"))
-            : quesail::trText(QStringLiteral("告警 (%1)")).arg(upper);
-    }
-    return quesail::trText(QStringLiteral("有效"));
+using CompileRow = quesail::ui::BatchCompileRow;
+inline QString statusDisplayText(const CompileRow &row) {
+    return quesail::ui::batchCompileStatusDisplayText(row);
 }
-
-QString firstLineSummary(const CompileRow &row) {
-    QString text = !row.error.isEmpty() ? row.error : row.diagnostics;
-    text = text.trimmed();
-    if (!text.isEmpty()) {
-        const int nl = text.indexOf(QLatin1Char('\n'));
-        if (nl >= 0)
-            text = text.left(nl).trimmed();
-        return text;
-    }
-    if (row.attempted && row.succeeded)
-        return quesail::trText(QStringLiteral("编译通过"));
-    return row.node.detail;
+inline QString firstLineSummary(const CompileRow &row) {
+    return quesail::ui::batchCompileFirstLineSummary(row);
 }
-
 using NamespaceCaps = quesail::ui::BatchCompileNamespaceCaps;
 inline NamespaceCaps namespaceCapsForDriver(quesail::DatabaseKind driver) {
     return quesail::ui::batchCompileNamespaceCapsForDriver(driver);
@@ -327,15 +283,23 @@ public:
     int totalCount() const { return rows_.size(); }
     int visibleCount() const { return visible_.size(); }
     int invalidCount() const {
-        return int(std::count_if(rows_.cbegin(), rows_.cend(), [](const CompileRow &r) {
-            return r.health != quesail::CatalogObjectHealth::Normal;
-        }));
+        return int(std::count_if(rows_.cbegin(), rows_.cend(), [](const CompileRow &r) { return r.health != quesail::CatalogObjectHealth::Normal; }));
     }
     int checkedCount() const {
         return int(std::count_if(rows_.cbegin(), rows_.cend(), [](const CompileRow &r) { return r.checked; }));
     }
+    void sort(int column, Qt::SortOrder order = Qt::AscendingOrder) override {
+        sortColumn_ = column;
+        sortOrder_ = order;
+        emit layoutAboutToBeChanged();
+        sortVisibleRows();
+        emit layoutChanged();
+    }
 
 private:
+    void sortVisibleRows() {
+        quesail::ui::sortBatchCompileVisibleIndices(rows_, visible_, matchedCount_, sortColumn_, sortOrder_);
+    }
     void rebuildVisible() {
         const auto part = quesail::ui::partitionMatchedIndices(
             int(rows_.size()), !keyword_.isEmpty(), onlyShowMatches_,
@@ -353,6 +317,7 @@ private:
             });
         visible_ = part.ordered;
         matchedCount_ = part.matchedCount;
+        sortVisibleRows();
     }
 
     QVector<CompileRow> rows_;
@@ -361,6 +326,8 @@ private:
     QString kindFilter_, keyword_;
     bool onlyShowMatches_ = true;
     int matchedCount_ = 0;
+    int sortColumn_ = -1;
+    Qt::SortOrder sortOrder_ = Qt::AscendingOrder;
 };
 
 BatchCompilePane::BatchCompilePane(
@@ -480,7 +447,7 @@ BatchCompilePane::BatchCompilePane(
 
     compileAllInvalidButton_ = new quesail::ui::Button(
         QStringLiteral("编译全部无效"), QStringLiteral("batchCompileRunInvalid"),
-        quesail::ui::QuickActionIcon::Run, topCard_);
+        quesail::ui::QuickActionIcon::Compile, topCard_);
 
     stopButton_ = new quesail::ui::Button(
         QStringLiteral("停止"), QStringLiteral("batchCompileStop"),
@@ -514,6 +481,9 @@ BatchCompilePane::BatchCompilePane(
     objectTable_->verticalHeader()->setDefaultSectionSize(26);
     objectTable_->horizontalHeader()->setHighlightSections(false);
     objectTable_->horizontalHeader()->setStretchLastSection(true);
+    objectTable_->setSortingEnabled(true);
+    objectTable_->horizontalHeader()->setSortIndicatorShown(true);
+    objectTable_->horizontalHeader()->setSortIndicator(-1, Qt::AscendingOrder);
     objectTable_->setColumnWidth(0, 220);
     objectTable_->setColumnWidth(1, 100);
     objectTable_->setColumnWidth(2, 120);
@@ -537,18 +507,15 @@ BatchCompilePane::BatchCompilePane(
     diagObjectLabel_->setProperty("i18nSkip", true);
     diagObjectLabel_->setTextFormat(Qt::PlainText);
 
-    openErrorButton_ = new quesail::ui::Button(
-        quesail::trText(QStringLiteral("打开并定位错误")), QStringLiteral("batchCompileLocateError"),
-        quesail::ui::QuickActionIcon::Edit, diagCard_);
-    copyDiagButton_ = new quesail::ui::Button(
-        QStringLiteral("复制诊断信息"), QStringLiteral("batchCompileCopyDiag"),
-        quesail::ui::QuickActionIcon::Copy, diagCard_);
-    openSqlButton_ = new quesail::ui::Button(
-        QStringLiteral("在查询中打开 SQL"), QStringLiteral("batchCompileOpenSql"),
-        quesail::ui::QuickActionIcon::Query, diagCard_);
-
+    showSummaryButton_ = new quesail::ui::Button(quesail::trText(QStringLiteral("整体汇总")), QStringLiteral("batchCompileShowSummary"), quesail::ui::QuickActionIcon::Info, diagCard_);
+    showSummaryButton_->setCheckable(true);
+    showSummaryButton_->setEnabled(false);
+    openErrorButton_ = new quesail::ui::Button(quesail::trText(QStringLiteral("打开并定位错误")), QStringLiteral("batchCompileLocateError"), quesail::ui::QuickActionIcon::Edit, diagCard_);
+    copyDiagButton_ = new quesail::ui::Button(QStringLiteral("复制诊断信息"), QStringLiteral("batchCompileCopyDiag"), quesail::ui::QuickActionIcon::Copy, diagCard_);
+    openSqlButton_ = new quesail::ui::Button(QStringLiteral("在查询中打开 SQL"), QStringLiteral("batchCompileOpenSql"), quesail::ui::QuickActionIcon::Query, diagCard_);
     diagToolbar->addWidget(diagHeaderLabel_);
     diagToolbar->addWidget(diagObjectLabel_, 1);
+    diagToolbar->addWidget(showSummaryButton_);
     diagToolbar->addWidget(openErrorButton_);
     diagToolbar->addWidget(copyDiagButton_);
     diagToolbar->addWidget(openSqlButton_);
@@ -626,14 +593,16 @@ BatchCompilePane::BatchCompilePane(
         else
             openCurrentRowAtLocation(0, 0);
     });
+    connect(showSummaryButton_, &QToolButton::clicked, this, [this](bool checked) {
+        showingBatchSummary_ = checked && !lastBatchSummary_.isEmpty();
+        renderDiagnosticsPane();
+    });
     connect(copyDiagButton_, &QToolButton::clicked, this, &BatchCompilePane::copyDiagnostics);
     connect(openSqlButton_, &QToolButton::clicked, this, &BatchCompilePane::openSelectedCompileSql);
-    quesail::ui::installClickableCompileErrorLinks(diagText_, [this](int line, int col) {
-        openCurrentRowAtLocation(line, col);
-    });
-
-    connect(objectTable_->selectionModel(), &QItemSelectionModel::selectionChanged, this,
-            [this](const QItemSelection &, const QItemSelection &) { onRowSelectionChanged(); });
+    quesail::ui::installClickableCompileErrorLinks(diagText_, [this](int line, int col) { openCurrentRowAtLocation(line, col); });
+    connect(objectTable_->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this](const QItemSelection &, const QItemSelection &) { onRowSelectionChanged(); });
+    connect(objectTable_, &QTableView::clicked, this, [this](const QModelIndex &idx) { if (idx.isValid()) { showingBatchSummary_ = false; renderDiagnosticsPane(); } });
+    connect(objectModel_, &QAbstractItemModel::layoutChanged, this, [this] { if (!showingBatchSummary_) renderDiagnosticsPane(); });
     connect(objectModel_, &QAbstractItemModel::dataChanged, this, [this] { updateSummaryAndActions(); });
     connect(objectTable_, &QWidget::customContextMenuRequested, this, &BatchCompilePane::onTableContextMenu);
     connect(objectTable_, &QTableView::doubleClicked, this, &BatchCompilePane::onTableDoubleClicked);
@@ -668,7 +637,10 @@ void BatchCompilePane::applyThemeStyling() {
         objectModel_->refreshThemeIcons();
     if (objectTable_ && objectTable_->viewport())
         objectTable_->viewport()->update();
-    quesail::ui::refreshClickableCompileErrorLinks(diagText_);
+    if (showingBatchSummary_ && !lastBatchSummary_.isEmpty())
+        renderDiagnosticsPane();
+    else
+        quesail::ui::refreshClickableCompileErrorLinks(diagText_);
 }
 
 void BatchCompilePane::setBusy(bool busy) {
@@ -735,12 +707,9 @@ void BatchCompilePane::setLoadedObjects(const QString &profileId,
     loadedProfileId_ = profileId;
     loadedDatabase_ = currentDatabaseName();
     loadedSchemas_ = currentSchemaNames();
-    this->profileId = profileId;
-    this->database = loadedDatabase_;
-    objectModel_->setEntries(entries);
-    applyFilters();
-    applyNamespaceVisibility(findProfile(profileId));
-    updateSummaryAndActions();
+    this->profileId = profileId; this->database = loadedDatabase_;
+    lastBatchSummary_.clear(); lastBatchFailedEntries_.clear(); lastBatchSummaryDoc_ = {}; showingBatchSummary_ = false;
+    objectModel_->setEntries(entries); applyFilters(); applyNamespaceVisibility(findProfile(profileId)); renderDiagnosticsPane(); updateSummaryAndActions();
 }
 
 void BatchCompilePane::updateTypeFilterOptions() {
@@ -1115,11 +1084,8 @@ void BatchCompilePane::startLoadObjects() {
         guarded->loadedSchemas_ = schemas;
         guarded->profileId = id;
         guarded->database = dbName;
-        guarded->lastBatchSummary_.clear();
-        guarded->objectModel_->setEntries(resultPtr->objects);
-        guarded->applyFilters();
-        guarded->onRowSelectionChanged();
-        guarded->updateSummaryAndActions();
+        guarded->lastBatchSummary_.clear(); guarded->lastBatchFailedEntries_.clear(); guarded->lastBatchSummaryDoc_ = {}; guarded->showingBatchSummary_ = false;
+        guarded->objectModel_->setEntries(resultPtr->objects); guarded->applyFilters(); guarded->renderDiagnosticsPane(); guarded->updateSummaryAndActions();
     });
     connect(activeThread_, &QThread::finished, activeThread_, &QObject::deleteLater);
     activeThread_->start();
@@ -1200,20 +1166,20 @@ void BatchCompilePane::startCompile(bool onlyInvalid) {
         guarded->activeThread_ = nullptr;
         guarded->objectModel_->clearCompilingFlags();
 
-        QStringList summary;
-        summary << quesail::trText(QStringLiteral("批量编译结果：尝试 %1 个，成功 %2 个，失败 %3 个"))
-                       .arg(outcome->attempted).arg(outcome->succeeded).arg(outcome->failed);
-        if (outcome->cancelled)
-            summary << quesail::trText(QStringLiteral("（操作已手动停止）"));
+        QVector<quesail::ui::BatchCompileSummaryEntry> failedEntries;
         for (const auto &item : outcome->items) {
-            if (!item.attempted || item.succeeded)
-                continue;
-            const QString reason = !item.error.isEmpty() ? item.error : item.diagnostics;
-            summary << QStringLiteral("× %1: %2").arg(item.node.name, reason);
+            if (!item.attempted || item.succeeded) continue;
+            quesail::ui::BatchCompileSummaryEntry entry;
+            entry.node = item.node;
+            entry.displayName = item.node.schema.isEmpty() ? item.node.name : item.node.schema + QLatin1Char('.') + item.node.name;
+            entry.errorText = !item.error.isEmpty() ? item.error : item.diagnostics;
+            failedEntries.push_back(std::move(entry));
         }
-        guarded->lastBatchSummary_ = summary.join(QLatin1Char('\n'));
-        guarded->onRowSelectionChanged();
-        guarded->updateSummaryAndActions();
+        guarded->lastBatchFailedEntries_ = std::move(failedEntries);
+        guarded->lastBatchSummaryDoc_ = quesail::ui::buildBatchCompileSummaryDocument(outcome->attempted, outcome->succeeded, outcome->failed, outcome->cancelled, guarded->lastBatchFailedEntries_);
+        guarded->lastBatchSummary_ = guarded->lastBatchSummaryDoc_.text;
+        guarded->showingBatchSummary_ = true;
+        guarded->renderDiagnosticsPane(); guarded->updateSummaryAndActions();
         guarded->statusLabel_->setText(
             outcome->cancelled
                 ? quesail::trText(QStringLiteral("批量编译已停止：成功 %1 个，失败 %2 个"))
@@ -1274,28 +1240,55 @@ void BatchCompilePane::selectOnlyInvalid() {
 }
 
 void BatchCompilePane::onRowSelectionChanged() {
+    if (objectTable_ && objectTable_->currentIndex().isValid()) showingBatchSummary_ = false;
+    renderDiagnosticsPane();
+}
+
+void BatchCompilePane::renderDiagnosticsPane() {
     const QModelIndex current = objectTable_->currentIndex();
     const CompileRow *row = current.isValid() ? objectModel_->rowAtVisible(current.row()) : nullptr;
-    if (!row) {
-        diagObjectLabel_->clear();
-        diagText_->setPlainText(lastBatchSummary_);
-        quesail::ui::refreshClickableCompileErrorLinks(diagText_);
-        if (openErrorButton_)
-            openErrorButton_->setEnabled(false);
+    const bool hasSummary = !lastBatchSummary_.isEmpty();
+    if (showSummaryButton_) showSummaryButton_->setEnabled(hasSummary);
+    if ((showingBatchSummary_ || !row) && hasSummary) {
+        if (diagHeaderLabel_) diagHeaderLabel_->setText(quesail::trText(QStringLiteral("整体编译汇总")));
+        diagObjectLabel_->setText(lastBatchFailedEntries_.isEmpty() ? QString{} : quesail::trText(QStringLiteral("点击报错行可打开对应对象源码并定位")));
+        if (showSummaryButton_) { QSignalBlocker b(showSummaryButton_); showSummaryButton_->setChecked(true); }
+        diagText_->setPlainText(lastBatchSummaryDoc_.text);
+        QHash<int, QPair<int, int>> blockLocs;
+        for (auto it = lastBatchSummaryDoc_.blockTargets.cbegin(); it != lastBatchSummaryDoc_.blockTargets.cend(); ++it)
+            blockLocs.insert(it.key(), qMakePair(it.value().line, it.value().column));
+        quesail::ui::setCustomCompileErrorBlockLinks(diagText_, blockLocs, [this](int blockNum, int line, int col) { openSummaryEntryAtBlock(blockNum, line, col); });
+        if (openErrorButton_) openErrorButton_->setEnabled(false);
         openSqlButton_->setEnabled(false);
-        copyDiagButton_->setEnabled(!diagText_->toPlainText().trimmed().isEmpty());
+        copyDiagButton_->setEnabled(true);
         return;
     }
-    diagObjectLabel_->setText(row->node.schema.isEmpty()
-                                  ? row->node.name
-                                  : row->node.schema + QLatin1Char('.') + row->node.name);
-    diagText_->setPlainText(quesail::ui::formatBatchCompileDiagnosticsBody(
-        row->node, statusDisplayText(*row), row->sql, row->error, row->diagnostics));
+    if (diagHeaderLabel_) diagHeaderLabel_->setText(quesail::trText(QStringLiteral("编译详情")));
+    if (showSummaryButton_) { QSignalBlocker b(showSummaryButton_); showSummaryButton_->setChecked(false); }
+    quesail::ui::clearCustomCompileErrorBlockLinks(diagText_);
+    if (!row) {
+        diagObjectLabel_->clear(); diagText_->clear(); quesail::ui::refreshClickableCompileErrorLinks(diagText_);
+        if (openErrorButton_) openErrorButton_->setEnabled(false);
+        openSqlButton_->setEnabled(false); copyDiagButton_->setEnabled(false); return;
+    }
+    diagObjectLabel_->setText(row->node.schema.isEmpty() ? row->node.name : row->node.schema + QLatin1Char('.') + row->node.name);
+    diagText_->setPlainText(quesail::ui::formatBatchCompileDiagnosticsBody(row->node, statusDisplayText(*row), row->sql, row->error, row->diagnostics));
     quesail::ui::refreshClickableCompileErrorLinks(diagText_);
-    if (openErrorButton_)
-        openErrorButton_->setEnabled(!externalBusy_);
+    if (openErrorButton_) openErrorButton_->setEnabled(!externalBusy_);
     openSqlButton_->setEnabled(!row->sql.isEmpty() && !externalBusy_);
     copyDiagButton_->setEnabled(!diagText_->toPlainText().trimmed().isEmpty());
+}
+
+void BatchCompilePane::openSummaryEntryAtBlock(int blockNumber, int line, int column) {
+    const auto it = lastBatchSummaryDoc_.blockTargets.constFind(blockNumber);
+    if (it == lastBatchSummaryDoc_.blockTargets.cend()) return;
+    const int idx = it.value().entryIndex;
+    if (idx < 0 || idx >= int(lastBatchFailedEntries_.size())) return;
+    const QString id = loadedProfileId_.isEmpty() ? currentProfileId() : loadedProfileId_;
+    if (id.isEmpty()) return;
+    const auto &entry = lastBatchFailedEntries_.at(idx);
+    if (openObjectAtLocation_) openObjectAtLocation_(id, entry.node, line, column, entry.errorText);
+    else if (openObject_) openObject_(id, entry.node);
 }
 
 void BatchCompilePane::openCurrentRowAtLocation(int line, int column) {
@@ -1307,7 +1300,7 @@ void BatchCompilePane::openCurrentRowAtLocation(int line, int column) {
     if (id.isEmpty())
         return;
     if (openObjectAtLocation_)
-        openObjectAtLocation_(id, row->node, line, column);
+        openObjectAtLocation_(id, row->node, line, column, !row->error.isEmpty() ? row->error : row->diagnostics);
     else if (openObject_)
         openObject_(id, row->node);
 }
@@ -1323,12 +1316,11 @@ void BatchCompilePane::onTableDoubleClicked(const QModelIndex &index) {
         return;
     const QString errText = !row->error.isEmpty() ? row->error : row->diagnostics;
     const auto locs = quesail::ui::parseCompileErrorLocations(errText);
-    if (!locs.isEmpty() && openObjectAtLocation_)
-        openObjectAtLocation_(id, row->node, locs.first().line, locs.first().column);
+    if (openObjectAtLocation_)
+        openObjectAtLocation_(id, row->node, locs.isEmpty() ? 0 : locs.first().line,
+                              locs.isEmpty() ? 0 : locs.first().column, errText);
     else if (openObject_)
         openObject_(id, row->node);
-    else if (openObjectAtLocation_)
-        openObjectAtLocation_(id, row->node, 0, 0);
 }
 
 void BatchCompilePane::onTableContextMenu(const QPoint &pos) {

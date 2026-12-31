@@ -30,6 +30,30 @@ QString formatBatchCompileDiagnosticsBody(const CatalogNode &node,
                                           const QString &error,
                                           const QString &diagnostics);
 
+struct BatchCompileRow {
+    CatalogNode node;
+    QString objectType;
+    QString status;
+    CatalogObjectHealth health = CatalogObjectHealth::Normal;
+    bool checked = false;
+    bool compiling = false;
+    bool attempted = false;
+    bool succeeded = false;
+    qint64 elapsedMs = -1;
+    QString sql;
+    QString error;
+    QString diagnostics;
+};
+
+QString batchCompileStatusDisplayText(const BatchCompileRow &row);
+QString batchCompileFirstLineSummary(const BatchCompileRow &row);
+int batchCompileStatusSortRank(const BatchCompileRow &row);
+void sortBatchCompileVisibleIndices(const QVector<BatchCompileRow> &rows,
+                                    QVector<int> &visible,
+                                    int matchedCount,
+                                    int sortColumn,
+                                    Qt::SortOrder sortOrder);
+
 class MultiSelectComboBox final : public QComboBox {
     Q_OBJECT
 
@@ -78,6 +102,7 @@ private:
     QStringList selected_;
     bool clearHovered_ = false;
     bool syncingList_ = false;
+    bool toggledByCheckBoxInClick_ = false;
 
     PopupSurface *popup_ = nullptr;
     TextInput *filterInput_ = nullptr;

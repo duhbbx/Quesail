@@ -1825,6 +1825,7 @@
     "本地 BI · 按 %1 分组的记录数（前 20 组）": "BI local · Número de registros agrupados por %1 (primeros 20 grupos)",
     "本地 KV 浏览器": "Explorador KV local",
     "本地二级索引": "Índice secundario local",
+    "本地源码有未保存修改，服务器报错行号可能与当前内容存在偏移": "El código fuente local tiene cambios sin guardar; los números de línea de error del servidor pueden estar desplazados respecto al contenido actual",
     "本地目录 → 云端": "Carpeta local → Nube",
     "本批参数超过 8 MiB，请分批执行": "Este lote de parámetros supera los 8 MiB; ejecútelo en lotes más pequeños",
     "本文档记录所选数据库的对象结构、字段和约束。": "Este documento registra las estructuras de objetos, columnas y restricciones de la base de datos seleccionada.",

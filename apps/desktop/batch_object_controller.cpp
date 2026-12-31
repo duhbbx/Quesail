@@ -245,13 +245,13 @@ void MainWindow::populateBatchObjectMenu(QMenu* menu, const QString& id, const Q
         const bool writable = !profile->readOnly && !profile->http.enabled && !service_.busy();
         menu->addSeparator();
         auto* compileSel = quesail::ui::addIconAction(
-            *menu, quesail::ui::QuickActionIcon::Run, "批量编译选中对象", this,
+            *menu, quesail::ui::QuickActionIcon::Compile, "批量编译选中对象", this,
             [this, id, compilable] { compileSelectedObjects(id, compilable); });
         compileSel->setObjectName("contextBatchCompileSelected");
         compileSel->setEnabled(writable);
         if (!invalidCompilable.isEmpty() && invalidCompilable.size() < compilable.size()) {
             auto* compileInv = quesail::ui::addIconAction(
-                *menu, quesail::ui::QuickActionIcon::Run, "仅编译选中无效对象", this,
+                *menu, quesail::ui::QuickActionIcon::Compile, "仅编译选中无效对象", this,
                 [this, id, invalidCompilable] { compileSelectedObjects(id, invalidCompilable); });
             compileInv->setObjectName("contextBatchCompileSelectedInvalid");
             compileInv->setEnabled(writable);

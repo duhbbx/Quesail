@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "compile_error_locator.hpp"
 
+#include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
 #include "source_pane.hpp"
 
@@ -18,6 +19,9 @@
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTimer>
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
 
 namespace quesail::ui {
 namespace {
@@ -43,6 +47,23 @@ public:
         }
     }
 
+    void setCustomLinks(const QHash<int, QPair<int, int>> &blockLocations,
+                        std::function<void(int blockNumber, int line, int column)> callback) {
+        customMode_ = true;
+        customBlockLocations_ = blockLocations;
+        customCallback_ = std::move(callback);
+        refresh();
+    }
+
+    void clearCustomLinks() {
+        if (!customMode_)
+            return;
+        customMode_ = false;
+        customBlockLocations_.clear();
+        customCallback_ = {};
+        refresh();
+    }
+
     void refresh() {
         blockLocations_.clear();
         if (!editor_ || !editor_->document())
@@ -59,17 +80,35 @@ public:
         reset.setCharFormat(QTextCharFormat{});
         editor_->setCurrentCharFormat(QTextCharFormat{});
 
+        const auto &c = activeThemeSpec().colors;
+        QTextCharFormat linkFmt;
+        linkFmt.setForeground(QColor(c.accent));
+        linkFmt.setFontUnderline(true);
+
+        if (customMode_) {
+            blockLocations_ = customBlockLocations_;
+            if (blockLocations_.isEmpty()) {
+                if (editor_->viewport())
+                    editor_->viewport()->setCursor(Qt::IBeamCursor);
+                return;
+            }
+            for (auto it = blockLocations_.cbegin(); it != blockLocations_.cend(); ++it) {
+                const QTextBlock block = doc->findBlockByNumber(it.key());
+                if (!block.isValid() || block.length() <= 1)
+                    continue;
+                QTextCursor cursor(block);
+                cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+                cursor.mergeCharFormat(linkFmt);
+            }
+            return;
+        }
+
         const QVector<CompileErrorLocation> locs = parseCompileErrorLocations(editor_->toPlainText());
         if (locs.isEmpty()) {
             if (editor_->viewport())
                 editor_->viewport()->setCursor(Qt::IBeamCursor);
             return;
         }
-
-        const auto &c = activeThemeSpec().colors;
-        QTextCharFormat linkFmt;
-        linkFmt.setForeground(QColor(c.accent));
-        linkFmt.setFontUnderline(true);
 
         for (const auto &loc : locs) {
             if (loc.blockIndex < 0)
@@ -105,15 +144,22 @@ protected:
 
         if (event->type() == QEvent::MouseMove) {
             const auto *mouse = static_cast<QMouseEvent *>(event);
-            const bool hit = locationAtPos(compileMousePos(mouse)).first > 0;
+            const bool hit = blockHitAtPos(compileMousePos(mouse)) >= 0;
             editor_->viewport()->setCursor(hit ? Qt::PointingHandCursor : Qt::IBeamCursor);
         } else if (event->type() == QEvent::MouseButtonRelease) {
             const auto *mouse = static_cast<QMouseEvent *>(event);
             if (mouse->button() == Qt::LeftButton && !editor_->textCursor().hasSelection()) {
-                const auto loc = locationAtPos(compileMousePos(mouse));
-                if (loc.first > 0 && callback_) {
-                    callback_(loc.first, loc.second);
-                    return true;
+                const int blockNum = blockHitAtPos(compileMousePos(mouse));
+                if (blockNum >= 0) {
+                    const auto loc = blockLocations_.value(blockNum);
+                    if (customMode_ && customCallback_) {
+                        customCallback_(blockNum, loc.first, loc.second);
+                        return true;
+                    }
+                    if (!customMode_ && loc.first > 0 && callback_) {
+                        callback_(loc.first, loc.second);
+                        return true;
+                    }
                 }
             }
         }
@@ -121,25 +167,27 @@ protected:
     }
 
 private:
-    QPair<int, int> locationAtPos(const QPoint &pos) const {
+    int blockHitAtPos(const QPoint &pos) const {
         if (!editor_)
-            return {0, 0};
+            return -1;
         const QTextCursor cursor = editor_->cursorForPosition(pos);
         const QTextBlock block = cursor.block();
         if (!block.isValid())
-            return {0, 0};
-        const auto it = blockLocations_.constFind(block.blockNumber());
-        if (it == blockLocations_.cend())
-            return {0, 0};
+            return -1;
+        if (!blockLocations_.contains(block.blockNumber()))
+            return -1;
         const QRect cr = editor_->cursorRect(cursor);
         if (pos.y() < cr.top() - 4 || pos.y() > cr.bottom() + 4)
-            return {0, 0};
-        return it.value();
+            return -1;
+        return block.blockNumber();
     }
 
     QPointer<QPlainTextEdit> editor_;
     std::function<void(int line, int column)> callback_;
+    std::function<void(int blockNumber, int line, int column)> customCallback_;
     QHash<int, QPair<int, int>> blockLocations_;
+    QHash<int, QPair<int, int>> customBlockLocations_;
+    bool customMode_ = false;
 };
 
 CompileErrorLinkFilter *findLinkFilter(QPlainTextEdit *editor) {
@@ -207,36 +255,560 @@ QVector<CompileErrorLocation> parseCompileErrorLocations(const QString &text) {
     return out;
 }
 
-bool jumpSourcePaneToLocation(SourcePane *pane, int line, int column) {
-    if (!pane || line <= 0)
-        return false;
-    return pane->jumpToSourceLocation(line, column);
+QString normalizeLineEndings(const QString &text) {
+    QString normalized = text;
+    normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    return normalized;
 }
 
-void scheduleSourcePaneLocationJump(SourcePane *pane, int line, int column) {
-    if (!pane || line <= 0)
+bool isIdentChar(QChar ch) {
+    return ch.isLetterOrNumber() || ch == QLatin1Char('_') ||
+           ch == QLatin1Char('$') || ch == QLatin1Char('#');
+}
+
+bool isNoiseErrorToken(const QString &token) {
+    static const QSet<QString> kNoise{
+        QStringLiteral("SQL"), QStringLiteral("PL/SQL"), QStringLiteral("PLPGSQL"),
+        QStringLiteral("ERROR"), QStringLiteral("WARNING"), QStringLiteral("LINE"),
+        QStringLiteral("COLUMN"), QStringLiteral("POSITION"), QStringLiteral("UNKNOWN"),
+        QStringLiteral("INVALID"), QStringLiteral("NULL"), QStringLiteral("EOF"),
+        QStringLiteral("FUNCTION"), QStringLiteral("PROCEDURE"), QStringLiteral("TRIGGER"),
+        QStringLiteral("VIEW"), QStringLiteral("PACKAGE"), QStringLiteral("BODY"),
+        QStringLiteral("STATEMENT"), QStringLiteral("COMPILATION"), QStringLiteral("SYNTAX")
+    };
+    return kNoise.contains(token.toUpper());
+}
+
+void appendTokenCandidate(QStringList &out, QSet<QString> &seenLower, const QString &raw) {
+    const QString trimmed = raw.trimmed();
+    if (trimmed.isEmpty())
+        return;
+    const auto addOne = [&](const QString &t) {
+        if (t.isEmpty() || isNoiseErrorToken(t))
+            return;
+        const QString lower = t.toLower();
+        if (seenLower.contains(lower))
+            return;
+        seenLower.insert(lower);
+        out.push_back(t);
+    };
+    addOne(trimmed);
+    const int dot = trimmed.lastIndexOf(QLatin1Char('.'));
+    if (dot > 0 && dot + 1 < int(trimmed.size())) {
+        const QString tail = trimmed.mid(dot + 1).trimmed();
+        static const QRegularExpression identRe(QStringLiteral("^[A-Za-z_][A-Za-z0-9_$#]*$"));
+        if (identRe.match(tail).hasMatch())
+            addOne(tail);
+    }
+}
+
+QString scopeErrorTextForLine(const QString &errorText, int rawLine, int rawColumn) {
+    const QString normalized = normalizeLineEndings(errorText);
+    if (rawLine <= 0 || normalized.isEmpty())
+        return normalized;
+    const QVector<CompileErrorLocation> locs = parseCompileErrorLocations(normalized);
+    if (locs.isEmpty())
+        return normalized;
+    int matchIdx = -1;
+    for (int i = 0; i < int(locs.size()); ++i) {
+        if (locs.at(i).line != rawLine)
+            continue;
+        if (rawColumn > 0 && locs.at(i).column == rawColumn) {
+            matchIdx = i;
+            break;
+        }
+        if (matchIdx < 0)
+            matchIdx = i;
+    }
+    if (matchIdx < 0 || locs.at(matchIdx).blockIndex < 0)
+        return normalized;
+    const QStringList lines = normalized.split(QLatin1Char('\n'));
+    int start = locs.at(matchIdx).blockIndex;
+    int end = qMin(int(lines.size()), start + 4);
+    if (matchIdx + 1 < int(locs.size()) && locs.at(matchIdx + 1).blockIndex > start)
+        end = qMin(end, locs.at(matchIdx + 1).blockIndex);
+    // Include an immediately preceding header/ERROR line when it does not belong
+    // to an earlier location (e.g. "ERROR: column \"x\" ...\nCONTEXT: PL/pgSQL ... line 4").
+    const int prevLocEnd = (matchIdx > 0) ? (locs.at(matchIdx - 1).blockIndex + 1) : 0;
+    if (start > prevLocEnd && lines.at(start).trimmed().startsWith(QStringLiteral("CONTEXT:"), Qt::CaseInsensitive))
+        start = qMax(prevLocEnd, start - 1);
+    QStringList slice;
+    for (int i = start; i < end; ++i)
+        slice.push_back(lines.at(i));
+    return slice.join(QLatin1Char('\n'));
+}
+
+struct TokenAnchorMatch {
+    int line = 0;       // 1-based
+    int column = 0;     // 1-based
+    int length = 0;
+    int tokenIndex = 0;
+    int distance = 0;
+    QString token;
+};
+
+int minDistanceToCandidates(int line, const QVector<int> &candidates) {
+    if (candidates.isEmpty())
+        return 0;
+    int best = std::abs(line - candidates.first());
+    for (int i = 1; i < int(candidates.size()); ++i)
+        best = qMin(best, std::abs(line - candidates.at(i)));
+    return best;
+}
+
+TokenAnchorMatch findTokenAnchorInRange(const QStringList &lines,
+                                        const QStringList &tokens,
+                                        const QVector<int> &candidateLines,
+                                        int rangeMinLine,
+                                        int rangeMaxLine) {
+    TokenAnchorMatch best;
+    if (lines.isEmpty() || tokens.isEmpty())
+        return best;
+
+    const int maxLineIdx = int(lines.size());
+    const int minLine = qBound(1, rangeMinLine, maxLineIdx);
+    const int maxLine = qBound(minLine, rangeMaxLine, maxLineIdx);
+    const int primaryCandidate = candidateLines.isEmpty() ? 0 : candidateLines.first();
+
+    QVector<QString> tokensLower;
+    tokensLower.reserve(tokens.size());
+    for (const QString &t : tokens)
+        tokensLower.push_back(t.toLower());
+
+    bool inBlockComment = false;
+    for (int lineIdx = 0; lineIdx < maxLine; ++lineIdx) {
+        const QString &line = lines.at(lineIdx);
+        const int lineNum = lineIdx + 1;
+        const bool checkThisLine = (lineNum >= minLine && lineNum <= maxLine);
+        const int len = int(line.size());
+        bool inSingleQuote = false;
+
+        int i = 0;
+        while (i < len) {
+            const QChar ch = line.at(i);
+            const QChar next = (i + 1 < len) ? line.at(i + 1) : QChar();
+
+            if (inBlockComment) {
+                if (ch == QLatin1Char('*') && next == QLatin1Char('/')) {
+                    inBlockComment = false;
+                    i += 2;
+                } else {
+                    ++i;
+                }
+                continue;
+            }
+            if (inSingleQuote) {
+                if (ch == QLatin1Char('\'')) {
+                    if (next == QLatin1Char('\'')) {
+                        i += 2;
+                        continue;
+                    }
+                    inSingleQuote = false;
+                }
+                ++i;
+                continue;
+            }
+            if (ch == QLatin1Char('-') && next == QLatin1Char('-')) {
+                break; // single-line comment
+            }
+            if (ch == QLatin1Char('/') && next == QLatin1Char('*')) {
+                inBlockComment = true;
+                i += 2;
+                continue;
+            }
+            if (ch == QLatin1Char('\'')) {
+                inSingleQuote = true;
+                ++i;
+                continue;
+            }
+
+            if (!checkThisLine) {
+                ++i;
+                continue;
+            }
+
+            const bool prevIsIdent = (i > 0) && isIdentChar(line.at(i - 1));
+            if (!prevIsIdent && (ch.isLetter() || ch == QLatin1Char('_'))) {
+                const QString remainingLower = line.mid(i).toLower();
+                for (int ti = 0; ti < int(tokens.size()); ++ti) {
+                    const QString &tokLower = tokensLower.at(ti);
+                    const int tokLen = int(tokLower.size());
+                    if (tokLen <= 0 || i + tokLen > len)
+                        continue;
+                    if (!remainingLower.startsWith(tokLower))
+                        continue;
+                    const bool afterIsIdent = (i + tokLen < len) && isIdentChar(line.at(i + tokLen));
+                    if (afterIsIdent)
+                        continue;
+
+                    TokenAnchorMatch cand;
+                    cand.line = lineNum;
+                    cand.column = i + 1;
+                    cand.length = tokLen;
+                    cand.tokenIndex = ti;
+                    cand.distance = minDistanceToCandidates(lineNum, candidateLines);
+                    cand.token = line.mid(i, tokLen);
+
+                    bool better = (best.line == 0);
+                    if (!better) {
+                        if (candidateLines.isEmpty()) {
+                            if (cand.tokenIndex != best.tokenIndex)
+                                better = cand.tokenIndex < best.tokenIndex;
+                            else if (cand.line != best.line)
+                                better = cand.line < best.line;
+                            else
+                                better = cand.column < best.column;
+                        } else {
+                            if (cand.distance != best.distance) {
+                                better = cand.distance < best.distance;
+                            } else if (cand.tokenIndex != best.tokenIndex) {
+                                better = cand.tokenIndex < best.tokenIndex;
+                            } else {
+                                const bool candAtOrAfter = cand.line >= primaryCandidate;
+                                const bool bestAtOrAfter = best.line >= primaryCandidate;
+                                if (candAtOrAfter != bestAtOrAfter)
+                                    better = candAtOrAfter;
+                                else if (cand.line != best.line)
+                                    better = cand.line < best.line;
+                                else
+                                    better = cand.column < best.column;
+                            }
+                        }
+                    }
+                    if (better)
+                        best = cand;
+                    break;
+                }
+            }
+            ++i;
+        }
+    }
+    return best;
+}
+
+TokenAnchorMatch findTokenAnchorInLines(const QStringList &lines,
+                                        const QStringList &tokens,
+                                        const QVector<int> &candidateLines,
+                                        int radius) {
+    if (lines.isEmpty() || tokens.isEmpty())
+        return {};
+    if (candidateLines.isEmpty())
+        return findTokenAnchorInRange(lines, tokens, candidateLines, 1, int(lines.size()));
+    TokenAnchorMatch best;
+    const int primaryCandidate = candidateLines.first();
+    for (int candLine : candidateLines) {
+        const TokenAnchorMatch m = findTokenAnchorInRange(
+            lines, tokens, candidateLines, candLine - radius, candLine + radius);
+        if (m.line <= 0)
+            continue;
+        bool better = (best.line == 0);
+        if (!better) {
+            if (m.distance != best.distance) {
+                better = m.distance < best.distance;
+            } else if (m.tokenIndex != best.tokenIndex) {
+                better = m.tokenIndex < best.tokenIndex;
+            } else {
+                const bool mAtOrAfter = m.line >= primaryCandidate;
+                const bool bestAtOrAfter = best.line >= primaryCandidate;
+                if (mAtOrAfter != bestAtOrAfter)
+                    better = mAtOrAfter;
+                else if (m.line != best.line)
+                    better = m.line < best.line;
+                else
+                    better = m.column < best.column;
+            }
+        }
+        if (better)
+            best = m;
+    }
+    return best;
+}
+
+QString stripCreateOrReplacePrefix(const QString &line) {
+    static const QRegularExpression prefixRe(
+        QStringLiteral("^\\s*CREATE\\s+(?:OR\\s+REPLACE\\s+)?"),
+        QRegularExpression::CaseInsensitiveOption);
+    QString out = line;
+    out.remove(prefixRe);
+    return out.trimmed().simplified();
+}
+
+int computeTriggerHeaderLines(const QString &fullDdl, const QString &editorText) {
+    if (fullDdl.isEmpty() || editorText.isEmpty())
+        return 0;
+    int pos = fullDdl.indexOf(editorText);
+    if (pos < 0) {
+        const QStringList bodyLines = editorText.split(QLatin1Char('\n'));
+        for (const QString &bl : bodyLines) {
+            const QString t = bl.trimmed();
+            if (!t.isEmpty()) {
+                pos = fullDdl.indexOf(t);
+                break;
+            }
+        }
+    }
+    if (pos <= 0)
+        return 0;
+    return fullDdl.left(pos).count(QLatin1Char('\n'));
+}
+
+QStringList extractCompileErrorTokens(const QString &errorText) {
+    QStringList out;
+    if (errorText.isEmpty())
+        return out;
+    QSet<QString> seenLower;
+
+    static const QRegularExpression bracketRe(
+        QStringLiteral("\\[([A-Za-z_][A-Za-z0-9_$#.]*)\\]"));
+    static const QRegularExpression doubleQuoteRe(
+        QStringLiteral("\"([A-Za-z_][A-Za-z0-9_$#.]*)\""));
+    static const QRegularExpression singleQuoteRe(
+        QStringLiteral("'([A-Za-z_][A-Za-z0-9_$#.]*)'"));
+    static const QRegularExpression backtickRe(
+        QStringLiteral("`([A-Za-z_][A-Za-z0-9_$#.]*)`"));
+
+    const QRegularExpression *patterns[] = {&bracketRe, &doubleQuoteRe, &singleQuoteRe, &backtickRe};
+    for (const QRegularExpression *re : patterns) {
+        QRegularExpressionMatchIterator it = re->globalMatch(errorText);
+        while (it.hasNext()) {
+            const QRegularExpressionMatch m = it.next();
+            appendTokenCandidate(out, seenLower, m.captured(1));
+        }
+    }
+    return out;
+}
+
+bool isPostgresPlPgSqlBodyRelativeError(const QString &errorText) {
+    if (errorText.isEmpty())
+        return false;
+    static const QRegularExpression plpgsqlRe(
+        QStringLiteral("PL/pgSQL"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression bodyLineRe(
+        QStringLiteral("\\bline\\s+\\d+\\b"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression ddlLineColonRe(
+        QStringLiteral("\\bLINE\\s+\\d+\\s*:"));
+    return plpgsqlRe.match(errorText).hasMatch() &&
+           bodyLineRe.match(errorText).hasMatch() &&
+           !ddlLineColonRe.match(errorText).hasMatch();
+}
+
+CalibratedCompileLocation calibrateCompileErrorLocation(
+    int rawLine, int rawColumn, const CompileErrorCalibrationContext &ctx) {
+    CalibratedCompileLocation out;
+    const QString editorNorm = normalizeLineEndings(ctx.editorText);
+    const QString fullNorm = ctx.fullDdlText.isEmpty()
+        ? editorNorm
+        : normalizeLineEndings(ctx.fullDdlText);
+    const QStringList editorLines = editorNorm.isEmpty()
+        ? QStringList{}
+        : editorNorm.split(QLatin1Char('\n'));
+    const QStringList fullLines = fullNorm.isEmpty()
+        ? QStringList{}
+        : fullNorm.split(QLatin1Char('\n'));
+    if (editorLines.isEmpty() && fullLines.isEmpty())
+        return out;
+
+    const QString scopedErr = scopeErrorTextForLine(ctx.errorText, rawLine, rawColumn);
+    const QStringList tokens = extractCompileErrorTokens(scopedErr);
+    constexpr int kSearchRadius = 8;
+
+    // Case A: no line number reported by server -> token-only whole-document fallback
+    if (rawLine <= 0) {
+        if (tokens.isEmpty())
+            return out;
+        if (!editorLines.isEmpty()) {
+            const TokenAnchorMatch m = findTokenAnchorInLines(editorLines, tokens, {}, kSearchRadius);
+            if (m.line > 0) {
+                out.line = m.line;
+                out.column = m.column;
+                out.highlightLength = m.length;
+                out.matchedToken = m.token;
+                return out;
+            }
+        }
+        if (ctx.triggerBodyMode && !fullLines.isEmpty()) {
+            const TokenAnchorMatch m = findTokenAnchorInLines(fullLines, tokens, {}, kSearchRadius);
+            if (m.line > 0) {
+                out.line = m.line;
+                out.column = m.column;
+                out.highlightLength = m.length;
+                out.requiresFullDdlMode = true;
+                out.matchedToken = m.token;
+                return out;
+            }
+        }
+        return out;
+    }
+
+    // Case B: structural offset + token anchor
+    int adjustedFullLine = rawLine;
+    if (isPostgresPlPgSqlBodyRelativeError(scopedErr)) {
+        static const QRegularExpression dollarTagRe(QStringLiteral("\\$[A-Za-z0-9_]*\\$"));
+        const int scanLimit = qMin(40, int(fullLines.size()));
+        for (int i = 0; i < scanLimit; ++i) {
+            const QRegularExpressionMatch dm = dollarTagRe.match(fullLines.at(i));
+            if (dm.hasMatch()) {
+                const QString afterTag = fullLines.at(i).mid(dm.capturedEnd()).trimmed();
+                // PG counts body line 1 as the line after `AS $tag$` when nothing follows on that line,
+                // or the same line when code starts immediately after `$tag$`.
+                adjustedFullLine = afterTag.isEmpty() ? (i + 1 + rawLine) : (i + rawLine);
+                break;
+            }
+        }
+    } else if (!ctx.serverDebugSql.trimmed().isEmpty()) {
+        const QStringList debugLines = normalizeLineEndings(ctx.serverDebugSql).split(QLatin1Char('\n'));
+        int debugIdx = -1;
+        QString debugSig;
+        for (int i = 0; i < int(debugLines.size()); ++i) {
+            const QString sig = stripCreateOrReplacePrefix(debugLines.at(i));
+            if (!sig.isEmpty()) {
+                debugIdx = i;
+                debugSig = sig;
+                break;
+            }
+        }
+        if (debugIdx >= 0 && !debugSig.isEmpty()) {
+            const int scanLimit = qMin(16, int(fullLines.size()));
+            for (int i = 0; i < scanLimit; ++i) {
+                const QString fullSig = stripCreateOrReplacePrefix(fullLines.at(i));
+                if (!fullSig.isEmpty() && fullSig.startsWith(debugSig, Qt::CaseInsensitive)) {
+                    const int delta = i - debugIdx;
+                    if (std::abs(delta) <= 15)
+                        adjustedFullLine += delta;
+                    break;
+                }
+            }
+        }
+    } else {
+        int leadingBlanks = 0;
+        while (leadingBlanks < int(fullLines.size()) && fullLines.at(leadingBlanks).trimmed().isEmpty())
+            ++leadingBlanks;
+        const bool oracleOrDmFamily =
+            quesail::usesOracleSql(ctx.driver) ||
+            ctx.driver == quesail::DatabaseKind::Dameng ||
+            ctx.driver == quesail::DatabaseKind::YashanDb ||
+            ctx.driver == quesail::DatabaseKind::Kingbase;
+        if (leadingBlanks > 0 && oracleOrDmFamily)
+            adjustedFullLine += leadingBlanks;
+    }
+
+    QVector<int> fullCandidates{qMax(1, adjustedFullLine)};
+    if (ctx.objectKind == QLatin1String("view") || ctx.objectKind == QLatin1String("materializedView")) {
+        static const QRegularExpression viewAsRe(
+            QStringLiteral("\\bAS\\b(?:\\s*$|\\s+(SELECT|WITH)\\b)"),
+            QRegularExpression::CaseInsensitiveOption);
+        const int scanLimit = qMin(16, int(fullLines.size()));
+        for (int i = 0; i < scanLimit; ++i) {
+            const QRegularExpressionMatch m = viewAsRe.match(fullLines.at(i));
+            if (!m.hasMatch())
+                continue;
+            const bool bodyOnSameLine = !m.captured(1).isEmpty();
+            const int viewBodyLine = bodyOnSameLine ? (rawLine + i) : (rawLine + i + 1);
+            if (viewBodyLine > 0 && viewBodyLine <= int(fullLines.size()) &&
+                !fullCandidates.contains(viewBodyLine)) {
+                fullCandidates.push_back(viewBodyLine);
+            }
+            break;
+        }
+    }
+
+    if (ctx.triggerBodyMode && !fullLines.isEmpty() && !editorLines.isEmpty()) {
+        const int headerLines = computeTriggerHeaderLines(fullNorm, editorNorm);
+        if (adjustedFullLine <= headerLines && headerLines > 0) {
+            const TokenAnchorMatch m = findTokenAnchorInLines(fullLines, tokens, fullCandidates, kSearchRadius);
+            if (m.line > 0) {
+                out.line = m.line;
+                out.column = m.column;
+                out.highlightLength = m.length;
+                out.requiresFullDdlMode = true;
+                out.matchedToken = m.token;
+                return out;
+            }
+            out.line = qBound(1, adjustedFullLine, int(fullLines.size()));
+            out.column = qMax(0, rawColumn);
+            out.requiresFullDdlMode = true;
+            return out;
+        }
+
+        QVector<int> editorCandidates;
+        editorCandidates.reserve(fullCandidates.size());
+        for (int c : fullCandidates) {
+            const int ec = qMax(1, c - headerLines);
+            if (!editorCandidates.contains(ec))
+                editorCandidates.push_back(ec);
+        }
+        const TokenAnchorMatch m = findTokenAnchorInLines(editorLines, tokens, editorCandidates, kSearchRadius);
+        if (m.line > 0) {
+            out.line = m.line;
+            out.column = m.column;
+            out.highlightLength = m.length;
+            out.matchedToken = m.token;
+            return out;
+        }
+        if (!tokens.isEmpty() && headerLines > 0) {
+            const TokenAnchorMatch hm = findTokenAnchorInRange(fullLines, tokens, fullCandidates, 1, headerLines);
+            if (hm.line > 0) {
+                out.line = hm.line;
+                out.column = hm.column;
+                out.highlightLength = hm.length;
+                out.requiresFullDdlMode = true;
+                out.matchedToken = hm.token;
+                return out;
+            }
+        }
+        out.line = qBound(1, adjustedFullLine - headerLines, int(editorLines.size()));
+        out.column = qMax(0, rawColumn);
+        return out;
+    }
+
+    const QStringList &targetLines = editorLines.isEmpty() ? fullLines : editorLines;
+    const TokenAnchorMatch m = findTokenAnchorInLines(targetLines, tokens, fullCandidates, kSearchRadius);
+    if (m.line > 0) {
+        out.line = m.line;
+        out.column = m.column;
+        out.highlightLength = m.length;
+        out.matchedToken = m.token;
+        return out;
+    }
+    out.line = qBound(1, adjustedFullLine, int(targetLines.size()));
+    out.column = qMax(0, rawColumn);
+    return out;
+}
+
+bool jumpSourcePaneToLocation(SourcePane *pane, int line, int column, const QString &errorContext) {
+    if (!pane || (line <= 0 && errorContext.trimmed().isEmpty()))
+        return false;
+    return pane->jumpToSourceLocation(line, column, errorContext);
+}
+
+void scheduleSourcePaneLocationJump(SourcePane *pane, int line, int column, const QString &errorContext) {
+    if (!pane || (line <= 0 && errorContext.trimmed().isEmpty()))
         return;
     if (pane->loaded) {
-        jumpSourcePaneToLocation(pane, line, column);
+        jumpSourcePaneToLocation(pane, line, column, errorContext);
         return;
     }
     pane->setProperty("pendingCompileJumpLine", line);
     pane->setProperty("pendingCompileJumpColumn", qMax(0, column));
+    pane->setProperty("pendingCompileJumpContext", errorContext);
 }
 
 void applyPendingSourcePaneJump(SourcePane *pane) {
     if (!pane)
         return;
     const int line = pane->property("pendingCompileJumpLine").toInt();
-    if (line <= 0)
+    const QString errorContext = pane->property("pendingCompileJumpContext").toString();
+    if (line <= 0 && errorContext.trimmed().isEmpty())
         return;
     const int col = pane->property("pendingCompileJumpColumn").toInt();
     pane->setProperty("pendingCompileJumpLine", QVariant{});
     pane->setProperty("pendingCompileJumpColumn", QVariant{});
+    pane->setProperty("pendingCompileJumpContext", QVariant{});
     QPointer<SourcePane> guard(pane);
-    QTimer::singleShot(0, pane, [guard, line, col] {
+    QTimer::singleShot(0, pane, [guard, line, col, errorContext] {
         if (guard)
-            jumpSourcePaneToLocation(guard.data(), line, col);
+            jumpSourcePaneToLocation(guard.data(), line, col, errorContext);
     });
 }
 
@@ -272,6 +844,69 @@ QVector<DatabaseErrorJumpTarget> buildCompileErrorJumpTargets(
     return targets;
 }
 
+BatchCompileSummaryDoc buildBatchCompileSummaryDocument(
+    int attempted, int succeeded, int failed, bool cancelled,
+    const QVector<BatchCompileSummaryEntry> &failedEntries) {
+    BatchCompileSummaryDoc doc;
+    QStringList outLines;
+    outLines << trText(QStringLiteral("批量编译结果：尝试 %1 个，成功 %2 个，失败 %3 个"))
+                    .arg(attempted).arg(succeeded).arg(failed);
+    if (cancelled)
+        outLines << trText(QStringLiteral("（操作已手动停止）"));
+
+    for (int i = 0; i < int(failedEntries.size()); ++i) {
+        const auto &entry = failedEntries.at(i);
+        QString normalized = entry.errorText;
+        normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+        normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+
+        const QVector<CompileErrorLocation> locs = parseCompileErrorLocations(normalized);
+        QHash<int, QPair<int, int>> lineToLoc;
+        const QStringList rawLines = normalized.split(QLatin1Char('\n'));
+        for (const auto &loc : locs) {
+            if (loc.blockIndex < 0)
+                continue;
+            lineToLoc.insert(loc.blockIndex, qMakePair(loc.line, loc.column));
+            const QString hdr = rawLines.value(loc.blockIndex).trimmed();
+            if (hdr.endsWith(QLatin1Char(':')) || hdr.endsWith(QChar(0xFF1A))) {
+                const int nextIdx = loc.blockIndex + 1;
+                if (nextIdx < int(rawLines.size()) && !lineToLoc.contains(nextIdx)) {
+                    const QString nextTrimmed = rawLines.at(nextIdx).trimmed();
+                    if (!nextTrimmed.isEmpty() && !nextTrimmed.startsWith(QLatin1Char('[')) &&
+                        !nextTrimmed.startsWith(QChar(0x00D7))) {
+                        lineToLoc.insert(nextIdx, qMakePair(loc.line, loc.column));
+                    }
+                }
+            }
+        }
+        const int fallbackLine = locs.isEmpty() ? 0 : locs.first().line;
+        const int fallbackCol = locs.isEmpty() ? 0 : locs.first().column;
+
+        bool emittedFirst = false;
+        for (int r = 0; r < int(rawLines.size()); ++r) {
+            const QString trimmed = rawLines.at(r).trimmed();
+            if (trimmed.isEmpty())
+                continue;
+            const auto locPair = lineToLoc.value(r, qMakePair(fallbackLine, fallbackCol));
+            const int blockNum = int(outLines.size());
+            if (!emittedFirst) {
+                outLines << QStringLiteral("\u00D7 %1: %2").arg(entry.displayName, trimmed);
+                emittedFirst = true;
+            } else {
+                outLines << QStringLiteral("  %1").arg(trimmed);
+            }
+            doc.blockTargets.insert(blockNum, BatchCompileSummaryBlockTarget{i, locPair.first, locPair.second});
+        }
+        if (!emittedFirst) {
+            const int blockNum = int(outLines.size());
+            outLines << QStringLiteral("\u00D7 %1").arg(entry.displayName);
+            doc.blockTargets.insert(blockNum, BatchCompileSummaryBlockTarget{i, fallbackLine, fallbackCol});
+        }
+    }
+    doc.text = outLines.join(QLatin1Char('\n'));
+    return doc;
+}
+
 void installClickableCompileErrorLinks(
     QPlainTextEdit *editor,
     std::function<void(int line, int column)> onLocationClicked) {
@@ -284,6 +919,25 @@ void installClickableCompileErrorLinks(
     auto *filter = new CompileErrorLinkFilter(editor, std::move(onLocationClicked));
     filter->setObjectName(QStringLiteral("compileErrorLinkFilter"));
     filter->refresh();
+}
+
+void setCustomCompileErrorBlockLinks(
+    QPlainTextEdit *editor,
+    const QHash<int, QPair<int, int>> &blockLocations,
+    std::function<void(int blockNumber, int line, int column)> onBlockClicked) {
+    if (!editor)
+        return;
+    auto *filter = findLinkFilter(editor);
+    if (!filter) {
+        filter = new CompileErrorLinkFilter(editor, {});
+        filter->setObjectName(QStringLiteral("compileErrorLinkFilter"));
+    }
+    filter->setCustomLinks(blockLocations, std::move(onBlockClicked));
+}
+
+void clearCustomCompileErrorBlockLinks(QPlainTextEdit *editor) {
+    if (auto *filter = findLinkFilter(editor))
+        filter->clearCustomLinks();
 }
 
 void refreshClickableCompileErrorLinks(QPlainTextEdit *editor) {

@@ -104,11 +104,11 @@ BatchCompilePane *MainWindow::openBatchCompile(const QString &profileId,
         tabs_);
     if (!effectiveId.isEmpty() || !effectiveContext.kind.isEmpty())
         pane->configureScope(effectiveId, effectiveContext, !effectiveId.isEmpty());
-    pane->setOpenObjectAtLocation([this](const QString &pid, const quesail::CatalogNode &node, int line, int col) {
+    pane->setOpenObjectAtLocation([this](const QString &pid, const quesail::CatalogNode &node, int line, int col, const QString &errCtx) {
         if (pid.isEmpty()) return;
         openSource(pid, node, true);
         if (auto *sp = findSourceEditor(pid, node, node.kind == QLatin1String("packageBody")))
-            quesail::ui::scheduleSourcePaneLocationJump(sp, line, col);
+            quesail::ui::scheduleSourcePaneLocationJump(sp, line, col, errCtx);
     });
     const int index = addTranslatedWorkspaceTab(pane, QStringLiteral("批量编译对象"));
     tabs_->setCurrentIndex(index);
@@ -1229,8 +1229,7 @@ void MainWindow::setupMenus() {
     addIconAction(*edit, Icon::Paste, "粘贴", this, [this] { editFocused(4); });
     edit->addSeparator();
     auto searchEditor = [this]() -> SqlEditor * {
-        auto *widget = tabs_->currentWidget();
-        return widget ? widget->findChild<SqlEditor *>() : nullptr;
+        return resolveActiveSearchEditor(tabs_->currentWidget());
     };
     auto *find = addIconAction(*edit, Icon::Search, "查找", this, [searchEditor] {
         if (auto *msgs = focusedQueryMessages()) { msgs->showFind(); return; }
@@ -1422,7 +1421,7 @@ void MainWindow::setupMenus() {
     auto *table = addTopMenu("表");
     newTableAction_ = addIconAction(*table, Icon::NewTable, "新建表", this, [this] { openTableDesigner(navigation_->currentItem(), false); }); newTableAction_->setObjectName("menuNewTable");
     alterTableAction_ = addIconAction(*table, Icon::EditTable, "修改表", this, [this] { openTableDesigner(navigation_->currentItem(), true); }); alterTableAction_->setObjectName("menuAlterTable");
-    addIconAction(*table, Icon::Run, "批量编译对象", this, [this] { openBatchCompile(); })->setObjectName("menuBatchCompile");
+    addIconAction(*table, Icon::Compile, "批量编译对象", this, [this] { openBatchCompile(); })->setObjectName("menuBatchCompile");
     table->addSeparator();
     addIconAction(*table, Icon::Compare, "结构比对", this, [this] { openSchemaCompare(); })->setObjectName("menuSchemaCompare");
     addIconAction(*table, Icon::Compare, "数据比对", this, [this] { openDataCompare(); })->setObjectName("menuDataCompare");

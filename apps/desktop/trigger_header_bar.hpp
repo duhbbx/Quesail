@@ -28,6 +28,7 @@ public:
     void setReadOnly(bool readOnly, const QString &reason = {});
 
     bool isBodyMode() const { return bodyMode_; }
+    void setBodyMode(bool bodyMode);
     bool isHeaderDirty() const;
     bool isCommentEdited() const { return commentEdited_; }
     bool isActivationModeEdited() const { return activationModeEdited_; }

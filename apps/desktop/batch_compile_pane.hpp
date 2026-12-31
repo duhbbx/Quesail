@@ -1,5 +1,6 @@
 #pragma once
 
+#include "compile_error_locator.hpp"
 #include "workspace_pane.hpp"
 #include "quesail/source_design.hpp"
 
@@ -37,7 +38,8 @@ public:
     using OpenObjectFn = std::function<void(const QString &profileId, const quesail::CatalogNode &node)>;
     using OpenObjectAtLocationFn = std::function<void(const QString &profileId,
                                                       const quesail::CatalogNode &node,
-                                                      int line, int column)>;
+                                                      int line, int column,
+                                                      const QString &errorContext)>;
     using OpenSqlFn = std::function<void(const QString &profileId, const QString &sql,
                                          const QString &database, const QString &schema)>;
     using ObjectsCompiledFn = std::function<void(const QString &profileId, const quesail::CatalogNode &scope)>;
@@ -78,6 +80,8 @@ private:
     void selectVisible(bool checked);
     void selectOnlyInvalid();
     void onRowSelectionChanged();
+    void renderDiagnosticsPane();
+    void openSummaryEntryAtBlock(int blockNumber, int line, int column);
     void onTableContextMenu(const QPoint &pos);
     void onTableDoubleClicked(const QModelIndex &index);
     void openCurrentRowAtLocation(int line = 0, int column = 0);
@@ -133,6 +137,7 @@ private:
     QFrame *diagCard_ = nullptr;
     QLabel *diagHeaderLabel_ = nullptr;
     QLabel *diagObjectLabel_ = nullptr;
+    quesail::ui::Button *showSummaryButton_ = nullptr;
     quesail::ui::Button *openErrorButton_ = nullptr;
     quesail::ui::Button *copyDiagButton_ = nullptr;
     quesail::ui::Button *openSqlButton_ = nullptr;
@@ -152,4 +157,7 @@ private:
     QString pendingSchema_;
     QString pendingTypeFilter_;
     QString lastBatchSummary_;
+    bool showingBatchSummary_ = false;
+    QVector<quesail::ui::BatchCompileSummaryEntry> lastBatchFailedEntries_;
+    quesail::ui::BatchCompileSummaryDoc lastBatchSummaryDoc_;
 };

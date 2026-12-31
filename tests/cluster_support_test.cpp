@@ -32,6 +32,7 @@
 #include "quesail/node_actions.hpp"
 #include "quesail/object_management.hpp"
 #include "quesail/source_design.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
 #include "quesail/trigger_design.hpp"
 #include "quesail/types.hpp"
 
@@ -1327,6 +1328,32 @@ private slots:
         combo.setOptions(QStringList{QStringLiteral("APP"), QStringLiteral("DEMO001")}, true);
         QVERIFY(combo.selectedValues().isEmpty());
 
+        // Clicking either the checkbox indicator or the item label toggles exactly once
+        combo.showPopup();
+        QCoreApplication::processEvents();
+        auto *list = combo.findChild<QListWidget *>(QStringLiteral("multiSelectList"));
+        QVERIFY(list && list->count() == 2);
+        QListWidgetItem *first = list->item(0);
+        const QRect vr = list->visualItemRect(first);
+        QStyleOptionViewItem opt;
+        opt.rect = vr;
+        opt.features |= QStyleOptionViewItem::HasCheckIndicator;
+        const QRect checkRect = list->style()->subElementRect(QStyle::SE_ItemViewItemCheckIndicator, &opt, list);
+        const QPoint checkCenter = checkRect.isValid() ? checkRect.center() : QPoint(vr.left() + 12, vr.center().y());
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier, checkCenter);
+        QCoreApplication::processEvents();
+        QCOMPARE(first->checkState(), Qt::Checked);
+        QCOMPARE(combo.selectedValues(), QStringList{QStringLiteral("APP")});
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier, checkCenter);
+        QCoreApplication::processEvents();
+        QCOMPARE(first->checkState(), Qt::Unchecked);
+        QVERIFY(combo.selectedValues().isEmpty());
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier, vr.center());
+        QCoreApplication::processEvents();
+        QCOMPARE(first->checkState(), Qt::Checked);
+        QCOMPARE(combo.selectedValues(), QStringList{QStringLiteral("APP")});
+        combo.hidePopup();
+
         // 2. BatchCompilePane clearable Database, multi-select Schema, and error location jump
         ConnectionProfile pg;
         pg.id = QStringLiteral("pg-bc-1");
@@ -1360,7 +1387,7 @@ private slots:
                 }
                 return ns;
             });
-        pane.setOpenObjectAtLocation([&](const QString &, const CatalogNode &n, int line, int col) {
+        pane.setOpenObjectAtLocation([&](const QString &, const CatalogNode &n, int line, int col, const QString &) {
             locatedNode = n;
             locatedLine = line;
             locatedCol = col;
@@ -1716,6 +1743,178 @@ private slots:
             const QString expected = QStringLiteral("EXEC sys.sp_refreshsqlmodule @name=N'[dbo].[obj_%1]'").arg(kind);
             QCOMPARE(sql, expected);
         }
+    }
+
+    void sourcePaneResolveActiveSearchEditorIgnoresHiddenDebugEditor() {
+        ConnectionProfile dm;
+        dm.id = QStringLiteral("dm-find-test");
+        dm.name = QStringLiteral("DM");
+        dm.driver = DatabaseKind::Dameng;
+        CatalogNode fn;
+        fn.kind = QStringLiteral("function");
+        fn.schema = QStringLiteral("demo001");
+        fn.object = fn.name = QStringLiteral("fn_calc");
+        SourcePane pane(dm, fn, true);
+        pane.resize(800, 600);
+        pane.show();
+        QCoreApplication::processEvents();
+        QVERIFY(pane.debugger != nullptr);
+        QCOMPARE(resolveActiveSearchEditor(&pane), pane.editor);
+        pane.editor->showFind();
+        QCoreApplication::processEvents();
+        auto *findBar = pane.editor->findChild<QWidget *>(QStringLiteral("sqlFindBar"));
+        QVERIFY(findBar && findBar->isVisible());
+
+        CatalogNode pkgSpec;
+        pkgSpec.kind = QStringLiteral("package");
+        pkgSpec.schema = QStringLiteral("demo001");
+        pkgSpec.object = pkgSpec.name = QStringLiteral("pkg_demo");
+        CatalogNode pkgBody = pkgSpec;
+        pkgBody.kind = QStringLiteral("packageBody");
+        pkgBody.name = QStringLiteral("pkg_demo (BODY)");
+        auto *sp = new SourcePane(dm, pkgSpec, true);
+        auto *bd = new SourcePane(dm, pkgBody, true);
+        PackageSplitPane split(sp, bd);
+        split.resize(1000, 600);
+        split.show();
+        QCoreApplication::processEvents();
+        split.selectEditor(bd);
+        QCOMPARE(resolveActiveSearchEditor(&split), bd->editor);
+        split.selectEditor(sp);
+        QCOMPARE(resolveActiveSearchEditor(&split), sp->editor);
+    }
+
+    void damengRoutineDetectsUndeclaredBaseClassType() {
+        using namespace quesail::sql::compiler;
+        MemoryCatalog catalog;
+        catalog.objects.push_back({CatalogObjectKind::Type, "dm", "demo001", "T_VALID_IDS", {}, {}});
+        LanguageOptions opts;
+        opts.extension = SqlExtension::Dameng;
+        NameResolutionContext ctx;
+        ctx.database = "dm";
+        ctx.schema = "demo001";
+        ctx.dialect = Dialect::Oracle;
+        const std::string sql =
+            "CREATE OR REPLACE PROCEDURE demo001.p_test AS\n"
+            "  v_ok T_VALID_IDS;\n"
+            "  v_num INTEGER;\n"
+            "  v_bad T_EMP_IDS;\n"
+            "  v_str VARCHAR2(100);\n"
+            "BEGIN\n"
+            "  NULL;\n"
+            "END;";
+
+        const auto compiled = compileRoutine(Dialect::Oracle, sql, opts, &catalog, ctx);
+        bool sawBad = false;
+        bool sawValid = false;
+        for (const auto &d : compiled.diagnostics) {
+            if (d.message.find("T_EMP_IDS") != std::string::npos)
+                sawBad = true;
+            if (d.message.find("T_VALID_IDS") != std::string::npos ||
+                d.message.find("INTEGER") != std::string::npos ||
+                d.message.find("VARCHAR2") != std::string::npos)
+                sawValid = true;
+        }
+        QVERIFY2(sawBad, "Expected diagnostic for undeclared Dameng type T_EMP_IDS");
+        QVERIFY2(!sawValid, "Built-in and catalog Dameng types must not produce false diagnostics");
+
+        // Offline / no catalog must not emit false positives.
+        const auto offline = compileRoutine(Dialect::Oracle, sql, opts, nullptr, ctx);
+        for (const auto &d : offline.diagnostics)
+            QVERIFY2(d.message.find("T_EMP_IDS") == std::string::npos, d.message.c_str());
+    }
+
+    void batchCompileSummaryToggleClickableJumpAndColumnSorting() {
+        ConnectionProfile dm;
+        dm.id = QStringLiteral("dm-batch-ui");
+        dm.name = QStringLiteral("DM");
+        dm.driver = DatabaseKind::Dameng;
+        QVector<ConnectionProfile> profiles{dm};
+        BatchCompilePane pane(
+            &profiles,
+            [&](const QString &) -> std::optional<ConnectionProfile> { return dm; },
+            {}, {}, {}, {}, {});
+
+        QString jumpedObj;
+        int jumpedLine = 0;
+        int jumpedCol = 0;
+        pane.setOpenObjectAtLocation([&](const QString &, const CatalogNode &n, int line, int col, const QString &) {
+            jumpedObj = n.object;
+            jumpedLine = line;
+            jumpedCol = col;
+        });
+
+        CatalogNode n1; n1.kind = QStringLiteral("procedure"); n1.schema = QStringLiteral("demo001"); n1.object = n1.name = QStringLiteral("P_ALPHA");
+        CatalogNode n2; n2.kind = QStringLiteral("function"); n2.schema = QStringLiteral("demo001"); n2.object = n2.name = QStringLiteral("F_ZETA");
+        CatalogNode n3; n3.kind = QStringLiteral("view"); n3.schema = QStringLiteral("demo001"); n3.object = n3.name = QStringLiteral("V_BETA");
+
+        QVector<quesail::ui::BatchCompileSummaryEntry> failedEntries{
+            {n1, QStringLiteral("demo001.P_ALPHA"), QStringLiteral("第23 行附近出现错误:\n非法的基类名[T_EMP_IDS]")},
+            {n2, QStringLiteral("demo001.F_ZETA"), QStringLiteral("第11 行附近出现错误:\n无效的变量名[X_FLAG]")},
+        };
+        const auto doc = quesail::ui::buildBatchCompileSummaryDocument(3, 1, 2, false, failedEntries);
+        QVERIFY(doc.text.contains(QStringLiteral("T_EMP_IDS")));
+        QVERIFY(doc.text.contains(QStringLiteral("X_FLAG")));
+        QVERIFY(!doc.blockTargets.isEmpty());
+
+        auto *diagText = pane.findChild<QPlainTextEdit *>(QStringLiteral("batchCompileDiagnostics"));
+        QVERIFY(diagText != nullptr);
+        diagText->setPlainText(doc.text);
+        QHash<int, QPair<int, int>> blockLocs;
+        for (auto it = doc.blockTargets.cbegin(); it != doc.blockTargets.cend(); ++it)
+            blockLocs.insert(it.key(), qMakePair(it.value().line, it.value().column));
+        quesail::ui::setCustomCompileErrorBlockLinks(diagText, blockLocs, [&](int blockNum, int line, int col) {
+            const auto it = doc.blockTargets.constFind(blockNum);
+            if (it != doc.blockTargets.cend()) {
+                jumpedObj = failedEntries.at(it.value().entryIndex).node.object;
+                jumpedLine = line;
+                jumpedCol = col;
+            }
+        });
+        pane.resize(900, 600);
+        pane.show();
+        QCoreApplication::processEvents();
+        // Verify block 2 (continuation line of P_ALPHA: 非法的基类名[T_EMP_IDS]) jumps to P_ALPHA line 23.
+        const QTextBlock b2 = diagText->document()->findBlockByNumber(2);
+        const QRect r2 = diagText->cursorRect(QTextCursor(b2));
+        QTest::mouseClick(diagText->viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(r2.left() + 8, r2.center().y()));
+        QCoreApplication::processEvents();
+        QCOMPARE(jumpedObj, QStringLiteral("P_ALPHA"));
+        QCOMPARE(jumpedLine, 23);
+        // Verify block 4 (continuation line of F_ZETA) jumps to F_ZETA line 11.
+        const QTextBlock b4 = diagText->document()->findBlockByNumber(4);
+        const QRect r4 = diagText->cursorRect(QTextCursor(b4));
+        QTest::mouseClick(diagText->viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(r4.left() + 8, r4.center().y()));
+        QCoreApplication::processEvents();
+        QCOMPARE(jumpedObj, QStringLiteral("F_ZETA"));
+        QCOMPARE(jumpedLine, 11);
+
+        // Column sorting verification (name asc/desc + numeric elapsed time).
+        pane.setLoadedObjects(dm.id, {
+            {n2, QStringLiteral("VALID"), QStringLiteral("FUNCTION")},
+            {n1, QStringLiteral("INVALID"), QStringLiteral("PROCEDURE")},
+            {n3, QStringLiteral("VALID"), QStringLiteral("VIEW")},
+        });
+        auto *table = pane.findChild<QTableView *>(QStringLiteral("batchCompileTable"));
+        QVERIFY(table && table->isSortingEnabled() && table->model());
+        table->sortByColumn(0, Qt::AscendingOrder);
+        QCOMPARE(table->model()->index(0, 0).data().toString(), QStringLiteral("F_ZETA"));
+        QCOMPARE(table->model()->index(1, 0).data().toString(), QStringLiteral("P_ALPHA"));
+        QCOMPARE(table->model()->index(2, 0).data().toString(), QStringLiteral("V_BETA"));
+        table->sortByColumn(0, Qt::DescendingOrder);
+        QCOMPARE(table->model()->index(0, 0).data().toString(), QStringLiteral("V_BETA"));
+        QCOMPARE(table->model()->index(2, 0).data().toString(), QStringLiteral("F_ZETA"));
+
+        // Numeric elapsed-time sorting helper (20 ms < 100 ms; unset always last).
+        QVector<quesail::ui::BatchCompileRow> rows(3);
+        rows[0].node = n1; rows[0].elapsedMs = 100;
+        rows[1].node = n2; rows[1].elapsedMs = -1;
+        rows[2].node = n3; rows[2].elapsedMs = 20;
+        QVector<int> vis{0, 1, 2};
+        quesail::ui::sortBatchCompileVisibleIndices(rows, vis, 3, 5, Qt::AscendingOrder);
+        QCOMPARE(vis, (QVector<int>{2, 0, 1}));
+        quesail::ui::sortBatchCompileVisibleIndices(rows, vis, 3, 5, Qt::DescendingOrder);
+        QCOMPARE(vis, (QVector<int>{0, 2, 1}));
     }
 };
 

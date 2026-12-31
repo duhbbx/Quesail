@@ -59,7 +59,7 @@ public:
     void setPackageBodyNameEditable(bool);
     quesail::CatalogNode desiredNode()const;
     void acceptDefinition(const quesail::SourceDefinition&);
-    bool jumpToSourceLocation(int line, int column = 0);
+    bool jumpToSourceLocation(int line, int column = 0, const QString &errorContext = {});
     void showCompileErrors(const QList<quesail::SourceCompileError> &errors);
     void recoverPackageDraft(const quesail::SourceDefinition&,bool keepEditor);
     void markPackageCreationUncertain();
@@ -142,3 +142,4 @@ private:
 QVector<SourcePane *> sourceEditors(QWidget *);
 SourcePane *activeSourceEditor(QWidget *);
 WorkspacePane *sourceWorkspace(SourcePane *);
+SqlEditor *resolveActiveSearchEditor(QWidget *tabWidget);
