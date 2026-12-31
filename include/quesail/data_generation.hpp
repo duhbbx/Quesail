@@ -23,6 +23,8 @@ inline constexpr qint64 maximumGenerationRows = 1000000;
 using GenerationProgress = std::function<void(qint64 done, qint64 total)>;
 
 QJsonObject suggestedGenerationRules(const TableDefinition&, DatabaseKind);
+QString validateGenerationFieldRule(const TableDefinition&, const TableColumn&, DatabaseKind, const QJsonObject& ruleConfig);
+QString describeColumnTypeForGeneration(const TableDefinition&, const TableColumn&, DatabaseKind);
 QStringList generationRuleLabels();
 QStringList generationRuleKeys();
 QString generationRuleExample(const QString& kind, const TableColumn& column);

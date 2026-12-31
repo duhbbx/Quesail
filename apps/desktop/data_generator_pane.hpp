@@ -30,11 +30,13 @@ namespace quesail::ui {
 class Button;
 class CheckBox;
 class Select;
+class SingleLineStatusLabel;
 class TextInput;
 }
 
 class DataGeneratorPane final : public WorkspacePane {
     Q_OBJECT
+    friend class ClusterSupportTest;
 
 public:
     using AuthenticateFn = std::function<std::optional<quesail::ConnectionProfile>(const QString &)>;
@@ -152,6 +154,7 @@ private:
     QWidget *relMultiTablePanel_ = nullptr;
     quesail::ui::Button *multiSelectAllBtn_ = nullptr;
     quesail::ui::Button *multiSelectNoneBtn_ = nullptr;
+    quesail::ui::Button *multiSelectRelatedBtn_ = nullptr;
     quesail::ui::Button *multiApplyRowsBtn_ = nullptr;
     quesail::ui::Button *sortByFkBtn_ = nullptr;
     QTableWidget *relMultiTableList_ = nullptr;
@@ -191,7 +194,7 @@ private:
     SqlEditor *previewEditor_ = nullptr;
 
     QProgressBar *progressBar_ = nullptr;
-    QLabel *statusLabel_ = nullptr;
+    quesail::ui::SingleLineStatusLabel *statusLabel_ = nullptr;
     quesail::ui::Button *previewBtn_ = nullptr;
     quesail::ui::Button *runBtn_ = nullptr;
     quesail::ui::Button *stopBtn_ = nullptr;
@@ -211,6 +214,7 @@ private:
     QVector<quesail::CatalogNode> relAvailableTables_;
     QHash<QString, quesail::TableDefinition> relCachedTableDefs_;
     bool lastMultiTableHasCycles_ = false;
+    bool multiTableSelectionTouched_ = false;
     QStringList lastMultiTableCycleTables_;
     QString fullGeneratedScript_;
     QString pendingDesiredScope_;

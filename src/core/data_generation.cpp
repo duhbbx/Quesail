@@ -44,7 +44,7 @@ using generation::fieldType;
 
 const QVector<QPair<QString, QString>>& ruleOptions() {
     static const QVector<QPair<QString, QString>> choices{
-        {"default", "数据库默认值"}, {"sequence", "递增整数"}, {"number", "数值分布"},
+        {"default", "数据库默认值"}, {"auto", "按类型自动生成"}, {"sequence", "递增整数"}, {"number", "数值分布"},
         {"name", "随机姓名"}, {"regex", "正则文本"}, {"temporal", "日期 / 时间分布"},
         {"choice", "加权候选值"}, {"enum", "枚举候选值"}, {"foreign", "引用已有外键"}, {"series", "文本加序号"},
         {"constant", "固定值"}, {"null", "NULL"}
@@ -76,6 +76,7 @@ QStringList generationRuleKeys() {
 
 static QString generationRuleExampleFor(const QString& kind,const TableColumn& column,K driver) {
     const auto type=fieldType(column,driver);
+    if (kind == "auto") return generation::autoRuleExample(type);
     if (kind == "enum" && !type.enumValues.isEmpty())
         return QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(type.enumValues)).toJson(QJsonDocument::Compact));
     if (kind == "sequence") return "auto";
@@ -92,8 +93,14 @@ static QString generationRuleExampleFor(const QString& kind,const TableColumn& c
         return end.addDays(-29).toString(Qt::ISODate) + ".." + end.toString(Qt::ISODate);
     }
     if (kind == "choice") {
+        if (type.family == Family::Set && !type.setValues.isEmpty()) {
+            const int weight = std::max(1, 100 / int(type.setValues.size()));
+            QStringList items;
+            for (const auto& v : type.setValues) items << v + '@' + QString::number(weight);
+            return items.join(';');
+        }
         if (type.family == Family::Boolean) return "true@50;false@50";
-        if (type.family == Family::Integer || type.family == Family::Decimal) return "1@70;2@30";
+        if (type.family == Family::Integer || type.family == Family::Decimal || type.family == Family::Year) return "1@70;2@30";
         return "A@70;B@30";
     }
     if (kind == "series") return !type.width || type.width >= 8 ? "sample_" : QString{};
@@ -134,39 +141,106 @@ QJsonObject suggestedGenerationRules(const TableDefinition& table, K kind) {
         const bool isForeign = foreignExact.contains(column.name) ||
                                (caseInsensitive && foreignFolded.contains(column.name.toCaseFolded()));
         QString rule = "default";
+        QString overrideValue;
+        const bool asciiOnlyCharset = isMySqlFamily(kind) && [&] {
+            const auto cs = column.collation.isEmpty() ? table.charset.toLower() : column.collation.section('_', 0, 0).toLower();
+            return !cs.isEmpty() && !cs.startsWith("utf") && !cs.startsWith("gb");
+        }();
+        const QStringList checkChoices = (!defaultValue && !isForeign && type.family != Family::Enum)
+            ? generation::checkChoiceValues(table, column.name, column.domainCheckExpression) : QStringList{};
+        const auto lenBounds = (!defaultValue && !isForeign && type.family == Family::Text)
+            ? generation::checkLengthBounds(table, column.name, column.domainCheckExpression)
+            : std::optional<QPair<int, int>>{};
         if (isForeign && !generation::readOnlyColumn(column)) rule = "foreign";
         else if (!defaultValue) {
             if (generation::requiresEnumRule(column, type, kind)) rule = "enum";
+            else if (type.family == Family::Enum && !type.enumValues.isEmpty()) rule = "enum";
+            else if (!checkChoices.isEmpty()) {
+                rule = "choice";
+                const int w = std::max(1, 100 / int(checkChoices.size()));
+                QStringList weighted;
+                for (const auto& v : checkChoices) weighted << v + '@' + QString::number(w);
+                overrideValue = weighted.join(';');
+            } else if (type.family == Family::Set && !type.setValues.isEmpty()) rule = "choice";
+            else if (type.family == Family::Year) rule = "number";
+            else if (type.family == Family::Uuid || type.family == Family::Json || type.family == Family::Xml ||
+                     type.family == Family::Inet || type.family == Family::Interval || type.family == Family::Array)
+                rule = "auto";
+            else if (type.family == Family::Composite || type.family == Family::Binary)
+                rule = column.nullable ? "null" : "auto";
             else if (type.family == Family::Integer && (column.primaryKey || name == "id")) rule = "sequence";
-            else if (type.family == Family::Integer || type.family == Family::Decimal) rule = "number";
+            else if (type.family == Family::Integer &&
+                     (name.startsWith("is_") || name.startsWith("has_")) &&
+                     column.domainCheckExpression.isEmpty()) {
+                rule = "choice";
+                overrideValue = QStringLiteral("0@50;1@50");
+            } else if (type.family == Family::Integer || type.family == Family::Decimal) rule = "number";
             else if (type.family == Family::Date || type.family == Family::Time || type.family == Family::DateTime) rule = "temporal";
             else if (type.family == Family::Boolean) rule = "choice";
             else if (type.family == Family::Text) {
-                if (column.primaryKey) rule = "series";
+                const QString semMode = generation::semanticAutoModeForColumn(
+                    column, type, lenBounds ? lenBounds->second : 0, asciiOnlyCharset);
+                if (!semMode.isEmpty() && (!lenBounds || lenBounds->first <= 1)) {
+                    rule = "auto";
+                    overrideValue = semMode;
+                } else if (column.primaryKey) rule = "series";
                 else if ((name == "name" || name == "full_name" || name == "姓名") &&
-                         (!type.width || type.width >= 3)) rule = "name";
-                else rule = "regex";
+                         (!type.width || type.width >= 3) && !lenBounds) rule = "name";
+                else {
+                    rule = "regex";
+                    if (lenBounds) {
+                        const int lo = std::max(1, lenBounds->first);
+                        const int hi = type.width > 0 ? std::min(type.width, lenBounds->second) : lenBounds->second;
+                        overrideValue = lo == hi ? QStringLiteral("[A-Z0-9]{%1}").arg(lo)
+                                                 : QStringLiteral("[A-Z0-9]{%1,%2}").arg(lo).arg(std::max(lo, hi));
+                    }
+                }
             } else if (column.nullable) rule = "null";
         }
-        auto value = rule == "enum" ? QString{} : generationRuleExampleFor(rule,column,kind);
-        if (rule == "name" && isMySqlFamily(kind)) {
-            const auto charset = column.collation.isEmpty() ? table.charset.toLower()
-                : column.collation.section('_', 0, 0).toLower();
-            if (!charset.isEmpty() && !charset.startsWith("utf") && !charset.startsWith("gb")) {
-                value = "英文";
-                if (type.width && type.width < 14) {
-                    rule = "regex";
-                    value = generationRuleExample(rule, column);
-                }
+        auto value = !overrideValue.isEmpty() ? overrideValue
+                   : (rule == "enum" ? QString{} : generationRuleExampleFor(rule,column,kind));
+        if (rule == "name" && asciiOnlyCharset) {
+            value = "英文";
+            if (type.width && type.width < 14) {
+                rule = "regex";
+                value = generationRuleExample(rule, column);
             }
         }
         if (rule == "number" && type.family == Family::Integer) {
-            const auto bounds = generation::checkBounds(table, column.name, generation::integerBounds(type, kind));
+            const auto bounds = generation::checkBounds(table, column.name, generation::integerBounds(type, kind),
+                                                        column.domainCheckExpression);
             const qint64 low = (name == "age" || name == "年龄") ? 18 : 1;
             const qint64 high = low == 18 ? 80 : 100;
             if (bounds.min <= bounds.max)
                 value = integerRange(std::clamp(low, bounds.min, bounds.max),
                                      std::clamp(high, bounds.min, bounds.max));
+        } else if (rule == "number" && type.family == Family::Decimal) {
+            const int scale = generation::decimalScale(type);
+            const auto decBounds = generation::decimalCheckBounds(
+                table, column.name, scale, generation::decimalBounds(type, scale), column.domainCheckExpression);
+            value = generation::numericRuleExample(type, decBounds);
+            if (column.domainCheckExpression.isEmpty() &&
+                (name.contains("price") || name.contains("amount") || name.contains("money") ||
+                 name.contains("balance") || name.contains("fee") || name.contains("cost") ||
+                 name.contains("salary") || name.contains("total") ||
+                 name.contains(QStringLiteral("金额")) || name.contains(QStringLiteral("价格")))) {
+                qint64 unit = 1;
+                for (int i = 0; i < scale; ++i) unit *= 10;
+                const qint64 lo = std::clamp(10 * unit, decBounds.min, decBounds.max);
+                const qint64 hi = std::clamp(999 * unit, lo, decBounds.max);
+                if (decBounds.min <= decBounds.max) {
+                    const auto fmt = [scale](qint64 v) {
+                        QString t = QString::number(v);
+                        if (!scale) return t;
+                        const bool neg = t.startsWith('-');
+                        if (neg) t.remove(0, 1);
+                        t = t.rightJustified(scale + 1, '0');
+                        t.insert(int(t.size()) - scale, '.');
+                        return neg ? ('-' + t) : t;
+                    };
+                    value = fmt(lo) + ".." + fmt(hi);
+                }
+            }
         }
         result.insert(column.name, QJsonObject{{"kind", rule}, {"value", value}});
     }
@@ -318,9 +392,12 @@ struct Field {
 };
 struct ForeignPool {
     QVector<int> fields;
+    QVector<int> referenceFields;
+    QStringList referenceColumnNames;
     QVector<QVector<QVariant>> rows;
     QString name, reference;
     bool unique = false;
+    bool selfReferencing = false;
 };
 
 int fieldIndex(const TableDefinition& table, const QString& name, K driver) {
@@ -475,6 +552,18 @@ QVector<ForeignPool> foreignPools(Database& db, const ConnectionProfile& p, cons
         pool.fields = members;
         pool.name = constraint.name;
         pool.reference = tableQualifiedName(p, reference);
+        const auto sens = (driver == K::SQLite || isMySqlFamily(driver) || driver == K::SQLServer)
+            ? Qt::CaseInsensitive : Qt::CaseSensitive;
+        const bool sameSchema = (isMySqlFamily(driver) ? (reference.database.compare(table.node.database, sens) == 0)
+                                                       : (reference.schema.compare(table.node.schema, sens) == 0));
+        const bool allNullable = std::all_of(members.begin(), members.end(), [&](int idx) { return fields[idx].definition->nullable; });
+        if (sameSchema && reference.object.compare(table.node.object, sens) == 0 && allNullable) {
+            pool.selfReferencing = true;
+            for (const auto& refCol : references) {
+                pool.referenceFields << fieldIndex(table, refCol, driver);
+                pool.referenceColumnNames << identifier(refCol);
+            }
+        }
         // Each UNIQUE subset of the local columns must be new, and must
         // stay unique even when the corresponding parent tuple is wider.
         QVector<QVector<int>> uniqueParts;
@@ -534,9 +623,10 @@ QVector<ForeignPool> foreignPools(Database& db, const ConnectionProfile& p, cons
             }
         } else pool.rows = std::move(result.rows);
         if (pool.rows.isEmpty()) {
-            if (!preview)
+            if (!preview && !pool.selfReferencing)
                 fail(quesail::trText(QStringLiteral("目标表没有可用引用键，请先填充父表或修改外键规则：%1")).arg(pool.reference));
-            for (const int index : members) fields[index].foreignUnavailable = true;
+            if (!pool.selfReferencing)
+                for (const int index : members) fields[index].foreignUnavailable = true;
         }
         pools << std::move(pool);
     }
@@ -632,7 +722,10 @@ int typedBytes(const Field& field, const QVariant& value, K driver) {
         }
         return type.name == "float" || type.name == "real" ? 4 : 8;
     }
-    if (type.name == "uuid" || type.name == "uniqueidentifier") return 16;
+    if (type.family == Family::Uuid || type.name == "uuid" || type.name == "uniqueidentifier") return 16;
+    if (type.family == Family::Inet) return 16;
+    if (type.family == Family::Interval) return 16;
+    if (type.family == Family::Year) return 1;
     if (field.omitted || field.foreignUnavailable) {
         // Server-owned defaults and computed values have no local sample.
         if (!field.foreignUnavailable && field.definition->nullable && field.definition->defaultExpression.isEmpty() &&
@@ -705,6 +798,11 @@ QVector<QVariant> makeRow(QVector<Field>& fields, const QVector<ForeignPool>& po
     QVector<QVariant> values(fields.size());
     for (const auto& pool : pools) {
         if (pool.rows.isEmpty()) continue;
+        if (pool.selfReferencing && !pool.unique &&
+            (row == 0 || std::uniform_int_distribution<int>(0, 99)(random) < 15)) {
+            for (const int idx : pool.fields) values[idx] = QVariant{};
+            continue;
+        }
         const auto key = pool.unique && enforceUnique ? row :
             std::uniform_int_distribution<qint64>(0, pool.rows.size() - 1)(random);
         const auto& entry = pool.rows[int(key)];
@@ -737,8 +835,24 @@ QVector<QVariant> makeRow(QVector<Field>& fields, const QVector<ForeignPool>& po
     return values;
 }
 
-QString parameter(int ordinal, K driver, const FieldType& type, bool notNull) {
-    if (usesNativePostgres(driver)) return "$" + QString::number(ordinal);
+QString parameter(int ordinal, K driver, const FieldType& type, const TableColumn& column, bool notNull) {
+    if (usesNativePostgres(driver) || driver == K::DuckDb) return "$" + QString::number(ordinal);
+    if (usesPostgresJdbcBindings(driver)) {
+        const bool needsCast = notNull && (
+            !column.resolvedBaseType.isEmpty() ||
+            type.family == Family::Enum || type.family == Family::Uuid || type.family == Family::Json ||
+            type.family == Family::Xml || type.family == Family::Inet || type.family == Family::Interval ||
+            type.family == Family::Array || type.family == Family::Composite ||
+            type.family == Family::Date || type.family == Family::Time ||
+            type.family == Family::DateTime || type.family == Family::Decimal);
+        if (needsCast) {
+            const QString castName = !column.catalogTypeCastName.isEmpty() ? column.catalogTypeCastName : column.type;
+            if (generation::isSafeSqlCastType(castName))
+                return "CAST(? AS " + castName + ")";
+        }
+        return QStringLiteral("?");
+    }
+    if (driver == K::Firebird || driver == K::Db2) return QStringLiteral("?");
     if (!usesOracleSql(driver) && !usesSchemaOnlyJdbc(driver)) return "?" + QString::number(ordinal);
     const auto bind = driver != K::Oracle ? QString("?") : ":" + QString::number(ordinal);
     if (!notNull) return bind;
@@ -808,7 +922,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         field.definition = &column;
         field.type = fieldType(column,driver);
         field.bounds = field.type.family == Family::Integer ?
-            checkBounds(table, column.name, integerBounds(field.type, driver)) : IntegerBounds{};
+            checkBounds(table, column.name, integerBounds(field.type, driver), column.domainCheckExpression) : IntegerBounds{};
         field.charset = charset;
         if (isMySqlFamily(driver) && !column.collation.isEmpty()) field.charset = column.collation.section('_', 0, 0).toLower();
         if (driver == K::SQLServer && field.type.name.startsWith('n')) field.charset = "utf-16le";
@@ -861,7 +975,15 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
                 if (!QStringList{"default","skip"}.contains(config.value("kind").toString("default")))
                     fail("IoTDB 设备属性或逻辑测点由原对象管理");
                 field.rule={"skip",{},{}};
-            } else field.rule = prepareRule(column, field.type, driver, field.bounds, config, start);
+            } else {
+                std::optional<IntegerBounds> decBounds;
+                if (field.type.family == Family::Decimal) {
+                    const int scale = decimalScale(field.type);
+                    decBounds = decimalCheckBounds(table, column.name, scale, decimalBounds(field.type, scale),
+                                                   column.domainCheckExpression);
+                }
+                field.rule = prepareRule(column, field.type, driver, field.bounds, config, start, decBounds);
+            }
             if (cql && !column.protectedReason.isEmpty() && field.rule.generate)
                 fail("该 CQL 类型需要使用数据库原生 INSERT。");
         } catch (const std::exception& e) {
@@ -872,7 +994,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
             (!clickHouseCachedScalar(column.type) || !clickHouseStoredField(column)))
             fail(quesail::trText(QStringLiteral("当前 ClickHouse 字段需要使用原生 SQL 生成：%1")).arg(column.name));
         field.unique = containsUniqueKey(keys, {int(fields.size())});
-        if (field.omitted && !task.generation.preview && !column.nullable && column.defaultExpression.isEmpty() &&
+        if (field.omitted && !column.nullable && column.defaultExpression.isEmpty() &&
             !readOnlyColumn(column) && !sqliteRowId(table, column, driver))
             fail(quesail::trText(QStringLiteral("非空字段没有数据库默认值，请指定生成规则：%1")).arg(column.name));
         const bool routesInsert = driver == K::TdSql && column.name == table.tdSqlShardKey;
@@ -898,9 +1020,20 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     QVector<QVector<QVariant>> sampleRows;
     qsizetype sampleBytes = 0, uniqueBytes = 0;
     Random previewRandom(task.generation.seed);
+    auto previewPools = pools;
     for (int i = 0; i < samples; ++i) {
         if (cancel->load()) fail("操作已停止");
-        auto values = makeRow(fields, pools, driver, i, previewRandom, false, uniqueBytes);
+        auto values = makeRow(fields, previewPools, driver, i, previewRandom, false, uniqueBytes);
+        for (auto& pool : previewPools) {
+            if (!pool.selfReferencing || pool.rows.size() >= 16) continue;
+            QVector<QVariant> keyRow;
+            bool okKey = true;
+            for (const int rf : pool.referenceFields) {
+                if (rf < 0 || !values[rf].isValid() || values[rf].isNull()) { okKey = false; break; }
+                keyRow << values[rf];
+            }
+            if (okKey) pool.rows << std::move(keyRow);
+        }
         dataBytes += overhead;
         qsizetype bytes = 0;
         QVector<int> sizes;
@@ -1122,8 +1255,31 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
             elapsed.restart();
         }
     };
+    const bool hasSelfRefEmpty = std::any_of(pools.begin(), pools.end(), [](const ForeignPool& pool) {
+        return pool.selfReferencing && pool.rows.isEmpty();
+    });
+    const qint64 selfRefRootCount = hasSelfRefEmpty ? std::max<qint64>(1, std::min<qint64>(count / 5, 32)) : 0;
+    const auto loadSelfRefPools = [&] {
+        const auto lim = QString::number(referencePoolLimit);
+        for (auto& pool : pools) {
+            if (!pool.selfReferencing || !pool.rows.isEmpty() || pool.referenceColumnNames.isEmpty()) continue;
+            QStringList preds;
+            for (const auto& c : pool.referenceColumnNames) preds << c + " IS NOT NULL";
+            QString sql = (driver == K::SQLServer ? "SELECT TOP (" + lim + ") " : QString("SELECT ")) +
+                pool.referenceColumnNames.join(", ") + " FROM " + tableName +
+                " WHERE " + preds.join(" AND ") + " ORDER BY " + pool.referenceColumnNames.join(", ");
+            if (usesOracleSql(driver) || usesSchemaOnlyJdbc(driver))
+                sql = "SELECT * FROM (" + sql + ") WHERE ROWNUM <= " + lim;
+            else if (driver != K::SQLServer) sql += " LIMIT " + lim;
+            pool.rows = execute(db, sql, cancel).rows;
+        }
+    };
     for (qint64 row = 0; row < count; ++row) {
         if (cancel->load()) fail("操作已停止");
+        if (hasSelfRefEmpty && row == selfRefRootCount) {
+            flush();
+            loadSelfRefPools();
+        }
         auto values = makeRow(fields, pools, driver, row, random, true, uniqueBytes);
         qsizetype bytes = 0;
         for (const int index : insertIndices) {
@@ -1161,7 +1317,8 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
                         fields[index].type.family != Family::DateTime)) {
                 markers << bindDataColumn(arguments, value, driver, *fields[index].definition);
             } else {
-                markers << parameter(int(arguments.size()) + 1, driver, fields[index].type, value.isValid() && !value.isNull());
+                markers << parameter(int(arguments.size()) + 1, driver, fields[index].type,
+                                     *fields[index].definition, value.isValid() && !value.isNull());
                 arguments << std::move(value);
             }
         }

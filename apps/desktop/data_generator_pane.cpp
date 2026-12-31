@@ -1,4 +1,5 @@
 #include "data_generator_pane.hpp"
+#include "data_generator_rule_helpers.hpp"
 
 #include "background_job.hpp"
 #include "task_tracker.hpp"
@@ -579,14 +580,12 @@ void DataGeneratorPane::buildUi() {
     auto *multiTitle = new QLabel(trText(QStringLiteral("批量表选择与行数配置")), relMultiTablePanel_);
     multiSelectAllBtn_ = new Button(QStringLiteral("全选"), QStringLiteral("dgMultiSelectAllBtn"), QuickActionIcon::SelectAll, relMultiTablePanel_);
     multiSelectNoneBtn_ = new Button(QStringLiteral("全不选"), QStringLiteral("dgMultiSelectNoneBtn"), QuickActionIcon::Disable, relMultiTablePanel_);
+    multiSelectRelatedBtn_ = new Button(QStringLiteral("仅选关联表"), QStringLiteral("dgMultiSelectRelatedBtn"), QuickActionIcon::Link, relMultiTablePanel_);
     multiApplyRowsBtn_ = new Button(QStringLiteral("同步默认行数"), QStringLiteral("dgMultiApplyRowsBtn"), QuickActionIcon::Check, relMultiTablePanel_);
     sortByFkBtn_ = new Button(QStringLiteral("按外键排序"), QStringLiteral("dgSortByFkBtn"), QuickActionIcon::Sequence, relMultiTablePanel_);
-    multiBar->addWidget(multiTitle);
-    multiBar->addStretch(1);
-    multiBar->addWidget(multiSelectAllBtn_);
-    multiBar->addWidget(multiSelectNoneBtn_);
-    multiBar->addWidget(multiApplyRowsBtn_);
-    multiBar->addWidget(sortByFkBtn_);
+    multiBar->addWidget(multiTitle); multiBar->addStretch(1);
+    multiBar->addWidget(multiSelectAllBtn_); multiBar->addWidget(multiSelectNoneBtn_); multiBar->addWidget(multiSelectRelatedBtn_);
+    multiBar->addWidget(multiApplyRowsBtn_); multiBar->addWidget(sortByFkBtn_);
     multiLayout->addLayout(multiBar);
 
     relMultiTableList_ = new QTableWidget(relMultiTablePanel_);
@@ -869,8 +868,7 @@ void DataGeneratorPane::buildUi() {
         });
     });
     connect(fieldsTable_, &QTableWidget::cellChanged, this, [this](int row, int col) {
-        if (loadingSchema_)
-            return;
+        if (loadingSchema_) return;
         if (col == 2 && row >= 0) {
             const QString ruleKey = itemKeyOrText(fieldsTable_->item(row, 2));
             if (auto *paramItem = fieldsTable_->item(row, 3)) {
@@ -882,15 +880,20 @@ void DataGeneratorPane::buildUi() {
                 } else {
                     const QString fieldType = itemKeyOrText(fieldsTable_->item(row, 1));
                     const QString ex = quesail::documentGenerationRuleExample(ruleKey, fieldType);
-                    if (!ex.isEmpty()) {
-                        const QSignalBlocker blocker(fieldsTable_);
-                        paramItem->setText(ex);
-                    }
+                    if (!ex.isEmpty()) { const QSignalBlocker blocker(fieldsTable_); paramItem->setText(ex); }
                 }
             }
         }
+        if (relTableLoaded_ && relTableDef_) { const QSignalBlocker b(fieldsTable_); quesail::ui::decorateRelationalRuleRows(fieldsTable_, *relTableDef_, currentDriver()); }
         scheduleLocalPreviewRefresh();
     });
+    quesail::ui::attachRuleTableContextMenu(fieldsTable_, [this] { return relTableLoaded_ && relTableDef_.has_value(); }, [this](int row) {
+        if (!relTableLoaded_ || !relTableDef_ || row < 0 || row >= relTableDef_->columns.size()) return;
+        const auto &col = relTableDef_->columns.at(row); const auto obj = quesail::suggestedGenerationRules(*relTableDef_, currentDriver()).value(col.name).toObject();
+        const QString kind = obj.value(QLatin1String("kind")).toString(QStringLiteral("default")); const QString val = obj.value(QLatin1String("value")).toString(); const QString dist = obj.value(QLatin1String("distribution")).toString(QStringLiteral("均匀"));
+        { const QSignalBlocker b(fieldsTable_); if (auto *it = fieldsTable_->item(row, 2)) { it->setText(relRuleLabelForKey(kind)); it->setData(Qt::UserRole, kind); } if (auto *it = fieldsTable_->item(row, 3)) it->setText(val); if (auto *it = fieldsTable_->item(row, 4)) { it->setText(distLabelForKey(dist)); it->setData(Qt::UserRole, dist); } quesail::ui::decorateRelationalRuleRows(fieldsTable_, *relTableDef_, currentDriver()); }
+        scheduleLocalPreviewRefresh();
+    }, [this] { if (relTableLoaded_ && relTableDef_) { populateRelationalTableFields(*relTableDef_); scheduleLocalPreviewRefresh(); } });
     for (auto *combo : {relSizeMode_, relOutputMode_, esIdStrategy_, esRefreshPolicy_, esOutputMode_, mongoIdStrategy_, mongoOutputMode_}) {
         connect(combo, qOverload<int>(&QComboBox::currentIndexChanged),
                 this, [this] { updateActionStates(); refreshLocalPreviewSnippet(); });
@@ -912,24 +915,24 @@ void DataGeneratorPane::buildUi() {
             applyDefaultRowCountToMultiTables(true);
     });
     connect(multiSelectAllBtn_, &QToolButton::clicked, this, [this] {
-        const QSignalBlocker blocker(relMultiTableList_);
-        for (int r = 0; r < relMultiTableList_->rowCount(); ++r) {
-            if (auto *item = relMultiTableList_->item(r, 0))
-                item->setCheckState(Qt::Checked);
-        }
-        if (!relCachedTableDefs_.isEmpty())
-            refreshMultiTableDependencyHint();
+        multiTableSelectionTouched_ = true; const QSignalBlocker blocker(relMultiTableList_);
+        for (int r = 0; r < relMultiTableList_->rowCount(); ++r) if (auto *item = relMultiTableList_->item(r, 0)) item->setCheckState(Qt::Checked);
+        if (!relCachedTableDefs_.isEmpty()) refreshMultiTableDependencyHint();
         updateActionStates();
     });
     connect(multiSelectNoneBtn_, &QToolButton::clicked, this, [this] {
-        const QSignalBlocker blocker(relMultiTableList_);
-        for (int r = 0; r < relMultiTableList_->rowCount(); ++r) {
-            if (auto *item = relMultiTableList_->item(r, 0))
-                item->setCheckState(Qt::Unchecked);
-        }
-        if (!relCachedTableDefs_.isEmpty())
-            refreshMultiTableDependencyHint();
+        multiTableSelectionTouched_ = true; const QSignalBlocker blocker(relMultiTableList_);
+        for (int r = 0; r < relMultiTableList_->rowCount(); ++r) if (auto *item = relMultiTableList_->item(r, 0)) item->setCheckState(Qt::Unchecked);
+        if (!relCachedTableDefs_.isEmpty()) refreshMultiTableDependencyHint();
         updateActionStates();
+    });
+    connect(multiSelectRelatedBtn_, &QToolButton::clicked, this, [this] {
+        multiTableSelectionTouched_ = false;
+        if (relCachedTableDefs_.isEmpty()) { sortMultiTablesByForeignKeysAsync(true); return; }
+        QVector<quesail::TableDefinition> defs; defs.reserve(relCachedTableDefs_.size()); for (const auto &d : relCachedTableDefs_) defs.append(d);
+        const auto fkRel = quesail::ui::analyzeMultiTableFkRelations(defs, quesail::isCaseSensitiveTableIdentifierDriver(currentDriver()));
+        { const QSignalBlocker blocker(relMultiTableList_); for (int r = 0; r < relMultiTableList_->rowCount(); ++r) if (auto *item = relMultiTableList_->item(r, 0)) item->setCheckState(fkRel.relatedKeys.contains(multiTableNodeKey(item->data(Qt::UserRole).value<quesail::CatalogNode>())) ? Qt::Checked : Qt::Unchecked); }
+        refreshMultiTableDependencyHint(); updateActionStates();
     });
     connect(multiApplyRowsBtn_, &QToolButton::clicked, this, [this] {
         applyDefaultRowCountToMultiTables(false);
@@ -938,7 +941,10 @@ void DataGeneratorPane::buildUi() {
     connect(relMultiTableList_, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *item) {
         if (!item) return;
         if (item->column() == 0 && !relCachedTableDefs_.isEmpty()) {
+            multiTableSelectionTouched_ = true;
             refreshMultiTableDependencyHint();
+        } else if (item->column() == 0) {
+            multiTableSelectionTouched_ = true;
         } else if (item->column() == 1) {
             bool ok = false;
             const qint64 n = item->text().trimmed().toLongLong(&ok);
@@ -1112,6 +1118,7 @@ void DataGeneratorPane::onConnectionChanged() {
     relTableDef_.reset();
     relAvailableTables_.clear();
     relCachedTableDefs_.clear();
+    multiTableSelectionTouched_ = false;
     lastMultiTableHasCycles_ = false;
     lastMultiTableCycleTables_.clear();
     fullGeneratedScript_.clear();
@@ -1186,6 +1193,7 @@ void DataGeneratorPane::onScopeChanged() {
     activeSchemaRequestKey_.clear();
     relAvailableTables_.clear();
     relCachedTableDefs_.clear();
+    multiTableSelectionTouched_ = false;
     lastMultiTableHasCycles_ = false;
     lastMultiTableCycleTables_.clear();
     syncMultiTableListFromAvailable();
@@ -1290,7 +1298,7 @@ void DataGeneratorPane::loadScopesAsync(const QString &desiredScope) {
             const int matchIdx = exactMatchIdx >= 0 ? exactMatchIdx : foldedMatchIdx;
             if (matchIdx >= 0) guard->scopeSelect_->setCurrentIndex(matchIdx);
             if (!error.isEmpty()) {
-                guard->statusLabel_->setText(quesail::trText(QStringLiteral("读取库列表失败：%1")).arg(error));
+                guard->statusLabel_->setError(quesail::trText(QStringLiteral("读取库列表失败：%1")).arg(error));
             }
             guard->onScopeChanged();
         }, Qt::QueuedConnection);
@@ -1404,7 +1412,7 @@ void DataGeneratorPane::loadObjectsAsync(const QString &desiredObject) {
             }
             guard->updateActionStates();
             if (!error.isEmpty()) {
-                guard->statusLabel_->setText(quesail::trText(QStringLiteral("读取对象列表失败：%1")).arg(error));
+                guard->statusLabel_->setError(quesail::trText(QStringLiteral("读取对象列表失败：%1")).arg(error));
             }
         }, Qt::QueuedConnection);
     });
@@ -1420,13 +1428,13 @@ void DataGeneratorPane::loadObjectsAsync(const QString &desiredObject) {
 void DataGeneratorPane::loadTargetSchemaAsync(bool authenticateIfNeeded) {
     const QString objText = objectSelect_->currentText().trimmed();
     if (objText.isEmpty()) {
-        statusLabel_->setText(quesail::trText(QStringLiteral("未指定目标对象，已使用默认示例字段规则。")));
+        statusLabel_->setWarning(quesail::trText(QStringLiteral("未指定目标对象，已使用默认示例字段规则。")));
         return;
     }
     const auto profOpt = resolveSelectedProfile(authenticateIfNeeded);
     if (!profOpt) {
         if (authenticateIfNeeded)
-            statusLabel_->setText(quesail::trText(QStringLiteral("请先选择有效的数据库连接。")));
+            statusLabel_->setWarning(quesail::trText(QStringLiteral("请先选择有效的数据库连接。")));
         return;
     }
     const auto profile = *profOpt;
@@ -1440,7 +1448,7 @@ void DataGeneratorPane::loadTargetSchemaAsync(bool authenticateIfNeeded) {
     activeSchemaRequestKey_ = profile.id + QLatin1Char('\n') +
                               (scopeSelect_ ? scopeSelect_->currentText() : QString()) + QLatin1Char('\n') + objText;
     loadingSchema_ = true;
-    statusLabel_->setText(quesail::trText(QStringLiteral("正在读取目标结构…")));
+    statusLabel_->setStatus(quesail::trText(QStringLiteral("正在读取目标结构…")), quesail::ui::StatusTone::Normal);
     updateActionStates();
 
     QPointer<DataGeneratorPane> guard(this);
@@ -1502,7 +1510,7 @@ void DataGeneratorPane::loadTargetSchemaAsync(bool authenticateIfNeeded) {
             guard->loadingSchema_ = false;
             guard->activeNode_ = node;
             if (!error.isEmpty()) {
-                guard->statusLabel_->setText(quesail::trText(QStringLiteral("读取结构失败：%1")).arg(error));
+                guard->statusLabel_->setError(quesail::trText(QStringLiteral("读取结构失败：%1")).arg(error));
                 guard->updateActionStates();
                 return;
             }
@@ -1510,12 +1518,12 @@ void DataGeneratorPane::loadTargetSchemaAsync(bool authenticateIfNeeded) {
                 guard->relTableLoaded_ = true;
                 guard->relTableDef_ = relDef;
                 guard->populateRelationalTableFields(*relDef);
-                guard->statusLabel_->setText(quesail::trText(QStringLiteral("已加载表 %1（%2 列）")).arg(node.object).arg(relDef->columns.size()));
+                guard->statusLabel_->setSuccess(quesail::trText(QStringLiteral("已加载表 %1（%2 列）")).arg(node.object).arg(relDef->columns.size()));
             } else if (!docFields.isEmpty()) {
                 guard->populateDocumentFields(docFields);
-                guard->statusLabel_->setText(quesail::trText(QStringLiteral("已从 %1 推断 %2 个字段规则")).arg(node.object).arg(docFields.size()));
+                guard->statusLabel_->setSuccess(quesail::trText(QStringLiteral("已从 %1 推断 %2 个字段规则")).arg(node.object).arg(docFields.size()));
             } else {
-                guard->statusLabel_->setText(quesail::trText(QStringLiteral("目标暂未定义字段，可继续使用当前规则或手动添加字段。")));
+                guard->statusLabel_->setWarning(quesail::trText(QStringLiteral("目标暂未定义字段，可继续使用当前规则或手动添加字段。")));
             }
             guard->refreshLocalPreviewSnippet();
             guard->updateActionStates();
@@ -1605,24 +1613,14 @@ void DataGeneratorPane::populateRelationalTableFields(const quesail::TableDefini
         const QString value = ruleObj.value(QLatin1String("value")).toString();
         const QString dist = ruleObj.value(QLatin1String("distribution")).toString(QStringLiteral("均匀"));
 
-        auto *nameItem = new QTableWidgetItem(col.name);
-        nameItem->setFlags(nameItem->flags() & ~Qt::ItemIsEditable);
-        fieldsTable_->setItem(r, 0, nameItem);
-
-        auto *typeItem = new QTableWidgetItem(col.type);
-        typeItem->setFlags(typeItem->flags() & ~Qt::ItemIsEditable);
-        fieldsTable_->setItem(r, 1, typeItem);
-
-        auto *ruleItem = new QTableWidgetItem(relRuleLabelForKey(kind));
-        ruleItem->setData(Qt::UserRole, kind);
-        fieldsTable_->setItem(r, 2, ruleItem);
-
+        auto *nameItem = new QTableWidgetItem(col.name); nameItem->setFlags(nameItem->flags() & ~Qt::ItemIsEditable); fieldsTable_->setItem(r, 0, nameItem);
+        auto *typeItem = new QTableWidgetItem(col.type); typeItem->setFlags(typeItem->flags() & ~Qt::ItemIsEditable); fieldsTable_->setItem(r, 1, typeItem);
+        auto *ruleItem = new QTableWidgetItem(relRuleLabelForKey(kind)); ruleItem->setData(Qt::UserRole, kind); fieldsTable_->setItem(r, 2, ruleItem);
         fieldsTable_->setItem(r, 3, new QTableWidgetItem(value));
 
-        auto *distItem = new QTableWidgetItem(distLabelForKey(dist));
-        distItem->setData(Qt::UserRole, dist);
-        fieldsTable_->setItem(r, 4, distItem);
+        auto *distItem = new QTableWidgetItem(distLabelForKey(dist)); distItem->setData(Qt::UserRole, dist); fieldsTable_->setItem(r, 4, distItem);
     }
+    quesail::ui::decorateRelationalRuleRows(fieldsTable_, def, currentDriver());
     applyFieldsColumnWidths(true);
 }
 
@@ -1895,7 +1893,7 @@ void DataGeneratorPane::startGeneration(bool preview) {
             const auto formatted = quesail::tryFormatRelationalInsertSql(
                 currentDriver(), node, def, documentsToQueryResult(spec.fields, docs), int(take));
             if (!formatted.ok) {
-                statusLabel_->setText(quesail::trText(QStringLiteral("生成失败：%1")).arg(formatted.error));
+                statusLabel_->setError(quesail::trText(QStringLiteral("生成失败：%1")).arg(formatted.error));
                 previewEditor_->setPlainText(quesail::trText(QStringLiteral("-- 生成失败：%1")).arg(formatted.error));
                 updateActionStates();
                 return;
@@ -1903,13 +1901,13 @@ void DataGeneratorPane::startGeneration(bool preview) {
             const QString &sql = formatted.value;
             fullGeneratedScript_ = sql;
             previewEditor_->setPlainText(sql);
-            statusLabel_->setText(preview
+            statusLabel_->setSuccess(preview
                 ? quesail::trText(QStringLiteral("已生成 %1 条 INSERT SQL 预览（未写入数据库）。")).arg(take)
                 : quesail::trText(QStringLiteral("已生成 %1 条 INSERT SQL 脚本。")).arg(take));
             updateActionStates();
         } catch (const std::exception &e) {
             const QString msg = QString::fromUtf8(e.what());
-            statusLabel_->setText(quesail::trText(QStringLiteral("生成失败：%1")).arg(msg));
+            statusLabel_->setError(quesail::trText(QStringLiteral("生成失败：%1")).arg(msg));
             previewEditor_->setPlainText(quesail::trText(QStringLiteral("-- 生成失败：%1")).arg(msg));
             updateActionStates();
         }
@@ -1928,7 +1926,7 @@ void DataGeneratorPane::startGeneration(bool preview) {
     progressBar_->setVisible(true);
     progressBar_->setRange(0, 100);
     progressBar_->setValue(0);
-    statusLabel_->setText(preview ? trText(QStringLiteral("正在生成预览…")) : trText(QStringLiteral("正在执行数据生成…")));
+    statusLabel_->setStatus(preview ? trText(QStringLiteral("正在生成预览…")) : trText(QStringLiteral("正在执行数据生成…")), quesail::ui::StatusTone::Normal);
     updateActionStates();
 
     QPointer<DataGeneratorPane> guard(this);
@@ -1952,8 +1950,8 @@ void DataGeneratorPane::startGeneration(bool preview) {
                             if (!guard || !guard->running_) return;
                             if (total > 0) {
                                 guard->progressBar_->setValue(int(std::clamp(100.0 * double(done) / double(total), 0.0, 100.0)));
-                                guard->statusLabel_->setText(quesail::trText(QStringLiteral("正在生成：%1 / %2 行"))
-                                                                 .arg(QLocale().toString(done), QLocale().toString(total)));
+                                guard->statusLabel_->setStatus(quesail::trText(QStringLiteral("正在生成：%1 / %2 行"))
+                                                                 .arg(QLocale().toString(done), QLocale().toString(total)), quesail::ui::StatusTone::Normal);
                             }
                         }, Qt::QueuedConnection);
                     });
@@ -1972,7 +1970,7 @@ void DataGeneratorPane::startGeneration(bool preview) {
                 guard->running_ = false;
                 guard->progressBar_->setVisible(false);
                 if (!outcome.error.isEmpty()) {
-                    guard->statusLabel_->setText(quesail::trText(QStringLiteral("生成失败：%1")).arg(outcome.error));
+                    guard->statusLabel_->setError(quesail::trText(QStringLiteral("生成失败：%1")).arg(outcome.error));
                     guard->showGenerationErrorDialog(
                         quesail::trText(QStringLiteral("数据生成失败")),
                         outcome.error,
@@ -1984,7 +1982,7 @@ void DataGeneratorPane::startGeneration(bool preview) {
                         guard->fullGeneratedScript_ = sqlPreview;
                         guard->previewEditor_->setPlainText(sqlPreview);
                     }
-                    guard->statusLabel_->setText(outcome.report.isEmpty()
+                    guard->statusLabel_->setSuccess(outcome.report.isEmpty()
                         ? quesail::trText(QStringLiteral("数据生成完成"))
                         : outcome.report);
                     if (!scriptOnly && outcome.applied && guard->onMutated_)
@@ -2029,8 +2027,8 @@ void DataGeneratorPane::startGeneration(bool preview) {
                             if (!guard || !guard->running_) return;
                             if (total > 0) {
                                 guard->progressBar_->setValue(int(std::clamp(100.0 * double(done) / double(total), 0.0, 100.0)));
-                                guard->statusLabel_->setText(quesail::trText(QStringLiteral("正在写入：%1 / %2 条"))
-                                                                 .arg(QLocale().toString(done), QLocale().toString(total)));
+                                guard->statusLabel_->setStatus(quesail::trText(QStringLiteral("正在写入：%1 / %2 条"))
+                                                                 .arg(QLocale().toString(done), QLocale().toString(total)), quesail::ui::StatusTone::Normal);
                             }
                         }, Qt::QueuedConnection);
                     });
@@ -2045,7 +2043,7 @@ void DataGeneratorPane::startGeneration(bool preview) {
             guard->running_ = false;
             guard->progressBar_->setVisible(false);
             if (!res.error.isEmpty()) {
-                guard->statusLabel_->setText(quesail::trText(QStringLiteral("执行失败：%1")).arg(res.error));
+                guard->statusLabel_->setError(quesail::trText(QStringLiteral("执行失败：%1")).arg(res.error));
                 guard->showGenerationErrorDialog(
                     quesail::trText(QStringLiteral("数据生成失败")),
                     res.error,
@@ -2057,7 +2055,7 @@ void DataGeneratorPane::startGeneration(bool preview) {
                     guard->fullGeneratedScript_ = display;
                     guard->previewEditor_->setPlainText(display);
                 }
-                guard->statusLabel_->setText(preview
+                guard->statusLabel_->setSuccess(preview
                     ? quesail::trText(QStringLiteral("已生成 %1 条输出预览（未写入目标）。")).arg(res.generatedCount)
                     : res.report);
                 if (!preview && spec.outputMode == quesail::DocumentOutputMode::DirectWrite &&
@@ -2080,7 +2078,7 @@ void DataGeneratorPane::startGeneration(bool preview) {
 void DataGeneratorPane::stopGeneration() {
     if (cancel_) cancel_->store(true);
     stopBtn_->setEnabled(false);
-    statusLabel_->setText(trText(QStringLiteral("正在停止数据生成…")));
+    statusLabel_->setStatus(trText(QStringLiteral("正在停止数据生成…")), quesail::ui::StatusTone::Normal);
 }
 
 void DataGeneratorPane::updateActionStates() {
@@ -2112,6 +2110,7 @@ void DataGeneratorPane::updateActionStates() {
         const bool hasTables = relMultiTableList_->rowCount() > 0;
         if (multiSelectAllBtn_) multiSelectAllBtn_->setEnabled(!busy && hasTables);
         if (multiSelectNoneBtn_) multiSelectNoneBtn_->setEnabled(!busy && hasTables);
+        if (multiSelectRelatedBtn_) multiSelectRelatedBtn_->setEnabled(!busy && hasTables);
         if (multiApplyRowsBtn_) multiApplyRowsBtn_->setEnabled(!busy && hasTables);
         if (sortByFkBtn_) sortByFkBtn_->setEnabled(!running_ && hasTables && !currentProfileId().isEmpty());
     }
@@ -2127,7 +2126,7 @@ void DataGeneratorPane::copyPreview() {
     if (text.isEmpty()) return;
     if (auto *clip = QApplication::clipboard())
         clip->setText(text);
-    statusLabel_->setText(trText(QStringLiteral("已复制生成输出内容。")));
+    statusLabel_->setSuccess(trText(QStringLiteral("已复制生成输出内容。")));
 }
 
 void DataGeneratorPane::exportGeneratedScript() {
@@ -2159,7 +2158,7 @@ void DataGeneratorPane::exportGeneratedScript() {
                                             trText(QStringLiteral("无法写入脚本文件。")));
         return;
     }
-    statusLabel_->setText(quesail::trText(QStringLiteral("已导出脚本：%1")).arg(QFileInfo(path).fileName()));
+    statusLabel_->setSuccess(quesail::trText(QStringLiteral("已导出脚本：%1")).arg(QFileInfo(path).fileName()));
 }
 
 void DataGeneratorPane::openGeneratedInWorkbench() {
@@ -2216,7 +2215,7 @@ void DataGeneratorPane::importGenerationConfig() {
     if (!spec.fields.isEmpty())
         populateDocumentFields(spec.fields);
     refreshLocalPreviewSnippet();
-    statusLabel_->setText(quesail::trText(QStringLiteral("已导入生成配置：%1")).arg(QFileInfo(path).fileName()));
+    statusLabel_->setSuccess(quesail::trText(QStringLiteral("已导入生成配置：%1")).arg(QFileInfo(path).fileName()));
 }
 
 void DataGeneratorPane::exportGenerationConfig() {
@@ -2239,7 +2238,7 @@ void DataGeneratorPane::exportGenerationConfig() {
         quesail::ui::MessageDialog::warning(this, trText(QStringLiteral("导出失败")), trText(QStringLiteral("无法写入配置文件。")));
         return;
     }
-    statusLabel_->setText(quesail::trText(QStringLiteral("已导出配置：%1")).arg(QFileInfo(path).fileName()));
+    statusLabel_->setSuccess(quesail::trText(QStringLiteral("已导出配置：%1")).arg(QFileInfo(path).fileName()));
 }
 
 QJsonObject DataGeneratorPane::sessionState() const {
@@ -2533,6 +2532,7 @@ void DataGeneratorPane::applyPresetJson(const QJsonObject &preset) {
             if (idx >= 0) relGenMode_->setCurrentIndex(idx);
         }
         pendingMultiTablePreset_ = cfg.value(QLatin1String("multiTables")).toArray();
+        if (!pendingMultiTablePreset_.isEmpty()) multiTableSelectionTouched_ = true;
         if (!pendingMultiTablePreset_.isEmpty() && relMultiTableList_ && relMultiTableList_->rowCount() > 0)
             syncMultiTableListFromAvailable();
         updateRelationalModeUi();
@@ -2591,7 +2591,7 @@ void DataGeneratorPane::saveCurrentPreset() {
             quesail::saveDataGeneratorPreset(store, name, preset, true);
         }
         refreshPresetList(name);
-        statusLabel_->setText(quesail::trText(QStringLiteral("已保存生成方案：%1")).arg(name));
+        statusLabel_->setSuccess(quesail::trText(QStringLiteral("已保存生成方案：%1")).arg(name));
         updateActionStates();
     } catch (const std::exception &e) {
         quesail::ui::MessageDialog::warning(this, trText(QStringLiteral("保存方案失败")),
@@ -2616,7 +2616,7 @@ void DataGeneratorPane::loadSelectedPreset() {
             return;
         }
         applyPresetJson(entries.value(name).toObject());
-        statusLabel_->setText(quesail::trText(QStringLiteral("已加载生成方案：%1")).arg(name));
+        statusLabel_->setSuccess(quesail::trText(QStringLiteral("已加载生成方案：%1")).arg(name));
     } catch (const std::exception &e) {
         quesail::ui::MessageDialog::warning(this, trText(QStringLiteral("加载方案失败")),
                                             QString::fromUtf8(e.what()));
@@ -2633,7 +2633,7 @@ void DataGeneratorPane::deleteSelectedPreset() {
         quesail::LocalStore store(quesail::localStorePath(dataDirectory_));
         if (quesail::deleteDataGeneratorPreset(store, name)) {
             refreshPresetList();
-            statusLabel_->setText(quesail::trText(QStringLiteral("已删除生成方案：%1")).arg(name));
+            statusLabel_->setSuccess(quesail::trText(QStringLiteral("已删除生成方案：%1")).arg(name));
         }
         updateActionStates();
     } catch (const std::exception &e) {
@@ -2725,7 +2725,7 @@ void DataGeneratorPane::syncMultiTableListFromAvailable() {
         const QString foldedKey = key.toCaseFolded();
         const QString foldedObj = objExact.toCaseFolded();
         const bool allowFoldedFallback = !driverCaseSensitive && foldedAvailCounts.value(foldedObj, 0) <= 1;
-        Qt::CheckState state = Qt::Checked;
+        Qt::CheckState state = Qt::Unchecked;
         qint64 rows = defCount;
         bool isCustom = false;
         if (presetOverrides.contains(key)) {
@@ -2815,7 +2815,7 @@ void DataGeneratorPane::sortMultiTablesByForeignKeysAsync(bool authenticateIfNee
     const auto profOpt = resolveSelectedProfile(authenticateIfNeeded);
     if (!profOpt) {
         if (authenticateIfNeeded)
-            statusLabel_->setText(trText(QStringLiteral("请先选择有效的关系型数据库连接。")));
+            statusLabel_->setWarning(trText(QStringLiteral("请先选择有效的关系型数据库连接。")));
         return;
     }
     const auto profile = *profOpt;
@@ -2835,7 +2835,7 @@ void DataGeneratorPane::sortMultiTablesByForeignKeysAsync(bool authenticateIfNee
     const quint64 seq = multiTableRequestSeq_;
     const quint64 connSeq = connectionRequestSeq_;
     sortingMultiTables_ = true;
-    statusLabel_->setText(trText(QStringLiteral("正在读取外键结构并计算拓扑顺序…")));
+    statusLabel_->setStatus(trText(QStringLiteral("正在读取外键结构并计算拓扑顺序…")), quesail::ui::StatusTone::Normal);
     updateActionStates();
 
     QPointer<DataGeneratorPane> guard(this);
@@ -2883,7 +2883,7 @@ void DataGeneratorPane::sortMultiTablesByForeignKeysAsync(bool authenticateIfNee
 
 void DataGeneratorPane::applyMultiTableSortResult(const QVector<quesail::TableDefinition> &defs, const QString &error) {
     if (!error.isEmpty()) {
-        statusLabel_->setText(quesail::trText(QStringLiteral("外键排序失败：%1")).arg(error));
+        statusLabel_->setError(quesail::trText(QStringLiteral("外键排序失败：%1")).arg(error));
         if (relMultiOrderHint_)
             relMultiOrderHint_->setText(quesail::trText(QStringLiteral("警告：读取外键结构失败（%1）")).arg(error));
         return;
@@ -2897,6 +2897,8 @@ void DataGeneratorPane::applyMultiTableSortResult(const QVector<quesail::TableDe
 
     const bool caseSensitive = quesail::isCaseSensitiveTableIdentifierDriver(currentDriver());
     const quesail::TableExportOrder exportOrder = quesail::orderTablesForSqlExport(defs, caseSensitive);
+    const auto fkRel = quesail::ui::analyzeMultiTableFkRelations(defs, caseSensitive);
+    const bool applyDefaultFkSelection = !multiTableSelectionTouched_;
     lastMultiTableHasCycles_ = exportOrder.hasCycles;
     lastMultiTableCycleTables_ = exportOrder.cycleTables;
 
@@ -2942,33 +2944,30 @@ void DataGeneratorPane::applyMultiTableSortResult(const QVector<quesail::TableDe
             }
 
             const QString label = snap.displayLabel.isEmpty() ? relationalObjectLabel(def.node, scopeNode) : snap.displayLabel;
-            auto *nameItem = new QTableWidgetItem(label);
-            nameItem->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled | Qt::ItemIsSelectable);
-            nameItem->setCheckState(snap.checkState);
-            nameItem->setData(Qt::UserRole, QVariant::fromValue(def.node));
-            relMultiTableList_->setItem(pos, 0, nameItem);
+            const bool checkSingleTableFallback = fkRel.relatedKeys.isEmpty() && defs.size() == 1;
+            const Qt::CheckState rowState = applyDefaultFkSelection ? ((fkRel.relatedKeys.contains(key) || checkSingleTableFallback) ? Qt::Checked : Qt::Unchecked) : snap.checkState;
+            auto *nameItem = new QTableWidgetItem(label); nameItem->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+            nameItem->setCheckState(rowState); nameItem->setData(Qt::UserRole, QVariant::fromValue(def.node)); relMultiTableList_->setItem(pos, 0, nameItem);
 
             auto *countItem = new QTableWidgetItem(snap.rowCountText.isEmpty() ? QString::number(defaultMultiTableRowCount()) : snap.rowCountText);
-            countItem->setFlags(Qt::ItemIsEditable | Qt::ItemIsEnabled | Qt::ItemIsSelectable);
-            countItem->setData(Qt::UserRole + 1, snap.customCount);
-            relMultiTableList_->setItem(pos, 1, countItem);
+            countItem->setFlags(Qt::ItemIsEditable | Qt::ItemIsEnabled | Qt::ItemIsSelectable); countItem->setData(Qt::UserRole + 1, snap.customCount); relMultiTableList_->setItem(pos, 1, countItem);
 
-            auto *orderItem = new QTableWidgetItem(QString::number(pos + 1));
-            orderItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
-            relMultiTableList_->setItem(pos, 2, orderItem);
+            auto *orderItem = new QTableWidgetItem(QString::number(pos + 1)); orderItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable); relMultiTableList_->setItem(pos, 2, orderItem);
 
-            const QString fkDisplay = fkDeps.isEmpty()
-                ? trText(QStringLiteral("无外键依赖"))
-                : quesail::trText(QStringLiteral("引用：%1")).arg(fkDeps.join(QStringLiteral(", ")));
-            auto *fkItem = new QTableWidgetItem(fkDisplay);
-            fkItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
-            relMultiTableList_->setItem(pos, 3, fkItem);
+            QStringList fkParts;
+            if (!fkDeps.isEmpty()) fkParts << quesail::trText(QStringLiteral("引用：%1")).arg(fkDeps.join(QStringLiteral(", ")));
+            const QStringList revDeps = fkRel.referencedBy.value(key);
+            if (!revDeps.isEmpty()) fkParts << quesail::trText(QStringLiteral("被引用：%1")).arg(revDeps.join(QStringLiteral(", ")));
+            auto *fkItem = new QTableWidgetItem(fkParts.isEmpty() ? trText(QStringLiteral("无外键依赖")) : fkParts.join(QStringLiteral(" · ")));
+            fkItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable); relMultiTableList_->setItem(pos, 3, fkItem);
         }
     }
 
     const QString statusSummary = refreshMultiTableDependencyHint();
+    if (applyDefaultFkSelection && fkRel.relatedKeys.isEmpty() && defs.size() > 1 && relMultiOrderHint_)
+        relMultiOrderHint_->setText(trText(QStringLiteral("当前范围内未检测到外键关联，可手动勾选目标表或点击“全选”。")));
     if (!statusSummary.isEmpty())
-        statusLabel_->setText(statusSummary);
+        statusLabel_->setStatus(statusSummary, quesail::ui::StatusTone::Normal);
 }
 
 QString DataGeneratorPane::refreshMultiTableDependencyHint() {
@@ -3147,7 +3146,7 @@ void DataGeneratorPane::startMultiTableGeneration(bool preview) {
     progressBar_->setVisible(true);
     progressBar_->setRange(0, 100);
     progressBar_->setValue(0);
-    statusLabel_->setText(preview ? trText(QStringLiteral("正在生成多表关联预览…")) : trText(QStringLiteral("正在执行多表关联批量生成…")));
+    statusLabel_->setStatus(preview ? trText(QStringLiteral("正在生成多表关联预览…")) : trText(QStringLiteral("正在执行多表关联批量生成…")), quesail::ui::StatusTone::Normal);
     updateActionStates();
 
     QPointer<DataGeneratorPane> guard(this);
@@ -3208,7 +3207,7 @@ void DataGeneratorPane::startMultiTableGeneration(bool preview) {
                     QMetaObject::invokeMethod(qApp, [guard, seq, connSeq, step, totalTables, tableName]() {
                         if (!guard || !guard->running_ || guard->multiTableRequestSeq_ != seq || guard->connectionRequestSeq_ != connSeq) return;
                         guard->progressBar_->setValue(totalTables > 0 ? (step * 100) / totalTables : 0);
-                        guard->statusLabel_->setText(quesail::trText(QStringLiteral("正在批量生成 (%1/%2)：%3")).arg(step + 1).arg(totalTables).arg(tableName));
+                        guard->statusLabel_->setStatus(quesail::trText(QStringLiteral("正在批量生成 (%1/%2)：%3")).arg(step + 1).arg(totalTables).arg(tableName), quesail::ui::StatusTone::Normal);
                     }, Qt::QueuedConnection);
 
                     quesail::TableTask task;
@@ -3233,11 +3232,11 @@ void DataGeneratorPane::startMultiTableGeneration(bool preview) {
                                     const double frac = std::clamp(double(done) / double(total), 0.0, 1.0);
                                     const int pct = int(((double(step) + frac) / double(totalTables)) * 100.0);
                                     guard->progressBar_->setValue(qBound(0, pct, 100));
-                                    guard->statusLabel_->setText(
+                                    guard->statusLabel_->setStatus(
                                         quesail::trText(QStringLiteral("正在生成 (%1/%2) %3：%4 / %5 行"))
                                             .arg(step + 1)
                                             .arg(totalTables)
-                                            .arg(tableName, QLocale().toString(done), QLocale().toString(total)));
+                                            .arg(tableName, QLocale().toString(done), QLocale().toString(total)), quesail::ui::StatusTone::Normal);
                                 }
                             }, Qt::QueuedConnection);
                         });
@@ -3305,7 +3304,7 @@ void DataGeneratorPane::startMultiTableGeneration(bool preview) {
             guard->progressBar_->setVisible(false);
 
             if (cancelled) {
-                guard->statusLabel_->setText(
+                guard->statusLabel_->setWarning(
                     quesail::trText(QStringLiteral("已停止多表批量生成（已完成 %1 / %2 张表）。"))
                         .arg(completedTables)
                         .arg(totalSelected));
@@ -3313,7 +3312,7 @@ void DataGeneratorPane::startMultiTableGeneration(bool preview) {
                 return;
             }
             if (!error.isEmpty()) {
-                guard->statusLabel_->setText(error);
+                guard->statusLabel_->setError(error);
                 guard->showGenerationErrorDialog(
                     quesail::trText(QStringLiteral("多表数据生成失败")),
                     error,
@@ -3337,7 +3336,7 @@ void DataGeneratorPane::startMultiTableGeneration(bool preview) {
                 guard->relMultiOrderHint_->setText(hint);
             }
             if (scriptOnly) {
-                guard->statusLabel_->setText(preview
+                guard->statusLabel_->setSuccess(preview
                     ? quesail::trText(QStringLiteral("已生成 %1 张表的拓扑序预览（顺序：%2）。"))
                           .arg(completedTables)
                           .arg(orderedNames.join(QStringLiteral(" -> ")))
@@ -3345,7 +3344,7 @@ void DataGeneratorPane::startMultiTableGeneration(bool preview) {
                           .arg(completedTables)
                           .arg(orderedNames.join(QStringLiteral(" -> "))));
             } else {
-                guard->statusLabel_->setText(
+                guard->statusLabel_->setSuccess(
                     quesail::trText(QStringLiteral("已完成多表批量生成：%1 张表，共写入 %2 行（顺序：%3）。"))
                         .arg(completedTables)
                         .arg(QLocale().toString(totalWrittenRows))
