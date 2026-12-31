@@ -216,6 +216,10 @@ RULES: list[tuple[re.Pattern[str], str]] = [
         re.compile(r"\{\s*\.[a-zA-Z_]\w*\s*="),
         "C++20 designated initializer (Type{.field = val}) breaks Win7 MinGW C++17 build",
     ),
+    (
+        re.compile(r"\[\s*=\s*,\s*this\b"),
+        "C++20 lambda capture [=, this] breaks C++17 / warns on GCC 10 (use explicit captures [this, ...])",
+    ),
 ]
 
 _QSL_FIELDS_CACHE: tuple[frozenset[str], frozenset[str]] | None = None

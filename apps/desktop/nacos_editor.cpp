@@ -140,7 +140,7 @@ void MainWindow::openNacosEditor(const QString& id,const quesail::CatalogNode& n
                          (targetGroup->text().trimmed() != group->text() || targetObject->text().trimmed() != object->text()))) &&
             (!remove || confirmation->text()==(namespaceEditor ? space->text() : object->text())));
     };
-    const auto submit=[=,this](bool reading) {
+    const auto submit=[this,state,namespaceEditor,operation,space,group,object,confirmation,remove,name,description,create,rename,targetGroup,targetObject,content,type,profile,status,refresh,dialog,id,refreshed](bool reading) {
         if (state->active || state->complete) return;
         QJsonObject input{{"operation",reading ? QString(namespaceEditor ? "namespace" : "config") : operation},
                           {"namespaceId",space->text()}};
@@ -182,7 +182,7 @@ void MainWindow::openNacosEditor(const QString& id,const quesail::CatalogNode& n
             if (cancel->load()) return QueryResult{};
             auto db=connectDatabase(profile);
             return db->execute(script,{2,5*1024*1024,1024*1024},cancel);
-        },[=,this](std::optional<QueryResult> result,const QString& error) {
+        },[this,state,create,status,id,reading,namespaceEditor,name,description,remove,type,rename,content,dialog,refresh,refreshed](std::optional<QueryResult> result,const QString& error) {
             state->active.reset();
             if (result && result->executionUnknown) {
                 state->loaded=false;

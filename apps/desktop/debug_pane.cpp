@@ -885,7 +885,7 @@ void DebugPane::start() {
     invocationError->hide();
     layout->addWidget(invocationError);
     connect(params, &QStandardItemModel::itemChanged, &dialog,
-            [=, this](QStandardItem *item) {
+            [this, postgres, invocation, invocationError, postgresInvocation, oracle, jdbc, params, templateSql](QStandardItem *item) {
                 if (item->column() != 2)
                     return;
                 if (postgres) {
@@ -970,7 +970,7 @@ void DebugPane::start() {
               "PID 限定调用者。等待最多 60 秒，可随时停止。");
     layout->addWidget(contextHelp);
     connect(mode, qOverload<int>(&QComboBox::currentIndexChanged), &dialog,
-            [=, this](int index) {
+            [this, attach, port, contextHelp, paramView, invocation](int index) {
                 attach->setVisible(index == 1);
                 port->setVisible(index == 1 &&
                                  capabilities_.backend ==

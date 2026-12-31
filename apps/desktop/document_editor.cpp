@@ -82,7 +82,7 @@ void MainWindow::openDocumentEditor(const QString& connectionId,const quesail::C
         save->setEnabled(idle && !id->text().isEmpty() && (create || loaded) &&
             (!erase || confirmation->text()==id->text()));
     };
-    const auto submit=[=,this](const QString& action) {
+    const auto submit=[this,state,scope,id,partitioned,partition,create,erase,content,profile,status,refresh](const QString& action) {
         if (!state->session.isEmpty()) return;
         try {
             QJsonObject request=scope;
@@ -125,16 +125,16 @@ void MainWindow::openDocumentEditor(const QString& connectionId,const quesail::C
     connect(confirmation,&QLineEdit::textChanged,dialog,refresh);
     connect(read,&QPushButton::clicked,dialog,[=] { state->revision.clear();submit("readDocument"); });
     connect(save,&QPushButton::clicked,dialog,[=] { if (save->isEnabled()) submit(operation); });
-    connect(close,&QPushButton::clicked,dialog,[=,this] {
+    connect(close,&QPushButton::clicked,dialog,[this,state,dialog,profile] {
         if (state->session.isEmpty()) dialog->close();
         else service_.cancelQuery(profile->id,profile->database,state->session);
     });
-    connect(dialog,&QDialog::finished,this,[=,this] {
+    connect(dialog,&QDialog::finished,this,[this,state,profile] {
         if (state->session.isEmpty()) return;
         service_.cancelQuery(profile->id,profile->database,state->session);
         service_.disconnectSession(profile->id,profile->database,state->session);
     });
-    connect(&service_,&quesail::QueryService::completed,dialog,[=,this](const quesail::QueryOutcome& outcome) {
+    connect(&service_,&quesail::QueryService::completed,dialog,[this,state,profile,status,content,dialog,refresh](const quesail::QueryOutcome& outcome) {
         if (state->session.isEmpty() || outcome.sessionId!=state->session) return;
         service_.disconnectSession(profile->id,profile->database,state->session);
         state->session.clear();

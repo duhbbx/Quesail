@@ -17,6 +17,7 @@ ratchets, builds, and regression test suites.
 
 Options:
   --fast             Run standards + build + fast unit/SQL/desktop suites (skip quesail-ui)
+  --unit-tests       Run standards + build + all unit-labeled CTest suites (skip quesail-ui & live-db)
   --asan             Configure & run fast suites with ASan + UBSan (detect_odr_violation=1)
   --qt5-docker       Build core + desktop targets in OrbStack debian:11 (Qt 5.15 / GCC 10)
   --build-dir <dir>  Override CMake build directory (default: ~/Library/Caches/quesail-builds/build-smoke)
@@ -29,6 +30,10 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --fast)
       MODE="fast"
+      shift
+      ;;
+    --unit-tests)
+      MODE="unit-tests"
       shift
       ;;
     --asan)
@@ -78,7 +83,7 @@ run_standards() {
   bash "$ROOT_DIR/scripts/check-ui-standards.sh"
 }
 
-FAST_CTEST_REGEX='^(quesail-core|quesail-server-accounts|quesail-result-exports|quesail-docker-deep|quesail-workbench-regression|quesail-local-database-create|quesail-editor-bracket-pairs|quesail-result-header|quesail-table-ddl-pane|quesail-git-versioning|quesail-sql-lab-wave70|quesail-query-snippets)$'
+FAST_CTEST_REGEX='^(quesail-core|quesail-server-accounts|quesail-result-exports|quesail-docker-deep|quesail-workbench-regression|quesail-local-database-create|quesail-editor-bracket-pairs|quesail-editor-statement-gutter|quesail-result-header|quesail-table-ddl-pane|quesail-git-versioning|quesail-sql-lab-wave70|quesail-query-snippets|quesail-change-plan|quesail-opengauss-cluster|quesail-schema-compare|quesail-sql-folding-dashboard)$'
 
 if [[ "$MODE" == "qt5-docker" ]]; then
   if ! command -v docker >/dev/null 2>&1; then
@@ -208,14 +213,19 @@ cmake "${CMAKE_ARGS[@]}"
 echo "==> Building smoke targets..."
 cmake --build "$BUILD_DIR" -j "$JOBS"
 
-echo "==> Running fast regression suites (offscreen)..."
-QT_QPA_PLATFORM=offscreen ctest --test-dir "$BUILD_DIR" --output-on-failure -R "$FAST_CTEST_REGEX"
+if [[ "$MODE" == "unit-tests" ]]; then
+  echo "==> Running all unit-labeled CTest suites..."
+  ctest --test-dir "$BUILD_DIR" --output-on-failure -L unit
+else
+  echo "==> Running fast regression suites (offscreen)..."
+  QT_QPA_PLATFORM=offscreen ctest --test-dir "$BUILD_DIR" --output-on-failure -R "$FAST_CTEST_REGEX"
 
-if [[ "$MODE" == "default" ]]; then
-  echo "==> Running SQL test suites..."
-  ctest --test-dir "$BUILD_DIR" --output-on-failure -L sql || true
-  echo "==> Running quesail-ui (offscreen)..."
-  QT_QPA_PLATFORM=offscreen ctest --test-dir "$BUILD_DIR" --output-on-failure -R '^quesail-ui$'
+  if [[ "$MODE" == "default" ]]; then
+    echo "==> Running SQL test suites..."
+    ctest --test-dir "$BUILD_DIR" --output-on-failure -L sql || true
+    echo "==> Running quesail-ui (offscreen)..."
+    QT_QPA_PLATFORM=offscreen ctest --test-dir "$BUILD_DIR" --output-on-failure -R '^quesail-ui$'
+  fi
 fi
 
 echo "==> Release smoke check ($MODE) passed."

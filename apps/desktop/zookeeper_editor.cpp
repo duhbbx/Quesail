@@ -147,7 +147,7 @@ void MainWindow::openZooKeeperEditor(const QString &id, const quesail::CatalogNo
         save->setEnabled(idle && loaded && !path->text().isEmpty() &&
                          (!confirm || confirmation->text() == path->text()) && (!remove || state->childCount == 0));
     };
-    const auto submit = [=, this](bool reading) {
+    const auto submit = [this, state, remove, aclEdit, operation, path, create, confirm, confirmation, mode, encoding, content, acl, status, profile, refresh, dialog, id, refreshed, title, setContent](bool reading) {
         if (state->active)
             return;
         const auto readOperation = remove ? "stat" : aclEdit ? "acl" : "get";
@@ -199,7 +199,7 @@ void MainWindow::openZooKeeperEditor(const QString &id, const quesail::CatalogNo
                 auto service = connectDatabase(profile);
                 return service->execute(command, {65, 4 * 1024 * 1024, 1024 * 1024}, token);
             },
-            [=, this](std::optional<QueryResult> result, const QString &error) {
+            [this, state, status, id, token, reading, refreshed, title, dialog, aclEdit, remove, acl, setContent, refresh](std::optional<QueryResult> result, const QString &error) {
                 state->active.reset();
                 if (result && result->executionUnknown) {
                     state->version = -1;

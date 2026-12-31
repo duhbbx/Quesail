@@ -135,7 +135,7 @@ void MainWindow::openEtcdKeyEditor(const QString& id, const quesail::CatalogNode
         apply->setEnabled(idle && !key->text().isEmpty() && loaded &&
                           (!remove || confirmation->text()==node.name));
     };
-    const auto submit=[=,this](bool reading) {
+    const auto submit=[this,state,create,keyBase64,key,node,remove,consul,needsRevision,change,confirmation,directory,valueBase64,value,lifetime,legacy,profile,status,refresh,dialog,id,loadValue,refreshed](bool reading) {
         if (state->active) return;
         QJsonObject command;
         if (create) command[keyBase64->isChecked() ? "key_b64" : "key"]=key->text();
@@ -168,7 +168,7 @@ void MainWindow::openEtcdKeyEditor(const QString& id, const quesail::CatalogNode
             auto db=connectDatabase(profile);
             return db->execute(QString::fromUtf8(QJsonDocument(command).toJson(QJsonDocument::Compact)),
                                {2,3*1024*1024,1024*1024},token);
-        },[=,this](std::optional<QueryResult> result,const QString& error) {
+        },[this,state,status,id,token,reading,legacy,remove,loadValue,consul,lifetime,refreshed,dialog,refresh](std::optional<QueryResult> result,const QString& error) {
             state->active.reset();
             if (result && result->executionUnknown) {
                 state->revision.clear();

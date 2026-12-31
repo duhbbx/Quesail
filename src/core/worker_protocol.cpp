@@ -6266,7 +6266,7 @@ QJsonObject WorkerRpcServer::Impl::handleTableActionSql(const QJsonValue &id,
         QString sql;
 
         if (action == QLatin1String("call")) {
-            const SessionPoolKey poolKey{tenantUserId, profile.id, profile.database, profile.readOnly};
+            const SessionPoolKey poolKey{tenantUserId, profile.id, profile.database, profile.readOnly, QString{}};
             DatabaseSessionPool::Lease lease = sessionPool->acquire(poolKey, profile, false);
             try {
                 const SourceDefinition src = readSourceDefinition(*lease, profile, node, cancel);
@@ -6351,7 +6351,7 @@ QJsonObject WorkerRpcServer::Impl::handleTableActionSql(const QJsonValue &id,
             destNode.key.clear();
 
             QStringList statements;
-            const SessionPoolKey poolKey{tenantUserId, profile.id, profile.database, true};
+            const SessionPoolKey poolKey{tenantUserId, profile.id, profile.database, true, QString{}};
             DatabaseSessionPool::Lease lease = sessionPool->acquire(poolKey, profile, false);
             try {
                 const TableDefinition srcDef = readTableDefinition(*lease, profile, node, cancel, true);
@@ -6765,7 +6765,7 @@ QJsonObject WorkerRpcServer::Impl::handleObjectDependencies(const QJsonValue &id
 
     const bool completeGraph = params.value(QStringLiteral("completeGraph")).toBool(true);
     const QString tenantUserId = params.value(QStringLiteral("tenantUserId")).toString().trimmed();
-    const SessionPoolKey poolKey{tenantUserId, profile.id, profile.database, true};
+    const SessionPoolKey poolKey{tenantUserId, profile.id, profile.database, true, QString{}};
 
     DatabaseSessionPool::Lease lease;
     try {

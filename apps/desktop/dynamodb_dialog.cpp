@@ -149,7 +149,7 @@ void MainWindow::openDynamoActions(const QString& id,const quesail::CatalogNode&
         updateButtons();
     };
     connect(&service_,&quesail::QueryService::completed,dialog,
-            [=,this](const quesail::QueryOutcome& outcome) {
+            [this,state,profile,status,updateButtons,node,protect,insert,json,tableAction,dialog,keyFields](const quesail::QueryOutcome& outcome) {
         if (state->session.isEmpty() || outcome.sessionId!=state->session) return;
         service_.disconnectSession(profile->id,profile->database,state->session);
         state->session.clear();
@@ -197,7 +197,7 @@ void MainWindow::openDynamoActions(const QString& id,const quesail::CatalogNode&
         } catch (const std::exception& error) { status->setText(QString::fromUtf8(error.what())); }
         updateButtons();
     });
-    connect(close,&QPushButton::clicked,dialog,[=,this] {
+    connect(close,&QPushButton::clicked,dialog,[this,state,profile,dialog] {
         if (!state->session.isEmpty()) {
             service_.cancelQuery(profile->id,profile->database,state->session);
         } else dialog->close();

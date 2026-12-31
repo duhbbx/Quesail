@@ -504,7 +504,7 @@ void MainWindow::openQueryLibrary(const QString &requestedId, const QString &req
         QueryScopeKey scope{p->id, db, sc};
         return {p, scope, QDir(quesail::queryLibraryDirectory(dataDirectory_, scope.profileId, scope.database, scope.schema))};
     };
-    const auto updateActions = [=, this] {
+    const auto updateActions = [this, pane, open, create, import, createGroup, rename, move, rebind, remove, renameGroup, removeGroup] {
         const auto selected = pane->selection();
         const bool hasEntry = !selected.key.isEmpty();
         const bool snippet = selected.kind == QueryLibrary::EntryKind::Snippet;

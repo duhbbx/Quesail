@@ -88,7 +88,7 @@ void MainWindow::openConsulAclEditor(const QString& id,const quesail::CatalogNod
         if (resource=="token") { properties["Roles"]=QJsonArray{}; properties["Local"]=false; }
         setProperties(properties);
     }
-    const auto submit=[=,this](bool reading) {
+    const auto submit=[this,state,operation,resource,create,node,remove,confirmation,content,status,profile,controls,dialog,id,setProperties,issued](bool reading) {
         if (state->active || state->complete) return;
         QJsonObject input{{"operation",reading ? QString("aclGet") : operation},{"resource",resource}};
         if (!create) input["id"]=node.object;
@@ -115,7 +115,7 @@ void MainWindow::openConsulAclEditor(const QString& id,const quesail::CatalogNod
             auto service=connectDatabase(profile);
             const QueryLimits limits{2,3*1024*1024,1024*1024};
             return reading ? service->execute(command,limits,token) : service->executeBound(command,{},limits,token);
-        },[=,this](std::optional<QueryResult> result,const QString& error) {
+        },[this,state,create,status,id,reading,setProperties,resource,issued,dialog,controls](std::optional<QueryResult> result,const QString& error) {
             state->active.reset();
             if (result && result->executionUnknown) {
                 state->complete=create;
