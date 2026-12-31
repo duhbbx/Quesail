@@ -261,9 +261,9 @@ void UiTest::namespaceMenusFollowDriverAndSeparateGroups() {
     quesail::CatalogNode node;node.kind="database";node.name=node.database="owned";auto* database=new QTreeWidgetItem(parent,{node.name});database->setData(0,Qt::UserRole,pg.id);database->setData(0,Qt::UserRole+2,QVariant::fromValue(node));
     // Mark the parent loaded before expanding to avoid fixture network access.
     parent->setData(0,Qt::UserRole+3,true);parent->setExpanded(true);
-    inspect(database,{"打开数据库","---","编辑数据库","新建数据库","新建 Schema","级联删除数据库","属性","---","新建查询","---","命令列","执行 SQL 文件","转储 SQL 文件","拷贝数据库","重命名数据库","运维与诊断","数据库字典","逆向到 ER 图","在数据库中查找","---","清空所有表数据","删除所有表","---","生成 SQL","同步元数据","刷新","复制名称","复制连接信息","---","过滤器"},false);
+    inspect(database,{"编辑数据库","新建数据库","新建 Schema","级联删除数据库","属性","---","新建查询","---","命令列","执行 SQL 文件","转储 SQL 文件","拷贝数据库","重命名数据库","运维与诊断","数据库字典","逆向到 ER 图","在数据库中查找","---","清空所有表数据","删除所有表","---","生成 SQL","同步元数据","刷新","复制名称","复制连接信息","---","过滤器"},false);
     node.kind="schema";node.name=node.schema="draft";database->setData(0,Qt::UserRole+2,QVariant::fromValue(node));
-    inspect(database,{"打开 Schema","---","新建数据库","新建 Schema","删除 Schema","级联删除Schema","属性","---","新建查询","新建表","新建对象","---","命令列","执行 SQL 文件","转储 SQL 文件","拷贝 Schema","重命名 Schema","运维与诊断","数据库字典","逆向到 ER 图","在 Schema 中查找","---","清空所有表数据","删除所有表","---","批量编译","生成 SQL","同步元数据","刷新","复制名称","复制连接信息","---","过滤器"},false);
+    inspect(database,{"新建数据库","新建 Schema","删除 Schema","级联删除Schema","属性","---","新建查询","新建表","新建对象","---","命令列","执行 SQL 文件","转储 SQL 文件","拷贝 Schema","重命名 Schema","运维与诊断","数据库字典","逆向到 ER 图","在 Schema 中查找","---","清空所有表数据","删除所有表","---","批量编译","生成 SQL","同步元数据","刷新","复制名称","复制连接信息","---","过滤器"},false);
 }
 
 void UiTest::bulkTableMenusRequireExactConfirmation() {
@@ -1624,19 +1624,17 @@ void UiTest::contextMenusAndOpenDatabaseAndCompactTabs() {
     QTemporaryDir directory;MainWindow window(withSqliteFixture(directory.path()));window.show();
     auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* connection=tree->topLevelItem(0);connection->setExpanded(true);
     QTRY_COMPARE_WITH_TIMEOUT(connection->childCount(),1,3000);auto* database=connection->child(0);
-    bool openOffered=false, openHasIcon=false;
+    bool dbMenuChecked=false, queryHasIcon=false;
     QTimer::singleShot(20,&window,[&] {
         auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;
         QStringList labels;for(auto* a:menu->actions())labels<<a->text();
-        QVERIFY(!labels.contains("新建连接"));QVERIFY(!labels.contains("删除连接"));
-        for(auto* a:menu->actions())if(a->text()=="打开数据库"){
-            openHasIcon = a->isIconVisibleInMenu() && !a->icon().pixmap(16, 16).isNull();
-            a->trigger();openOffered=true;break;
-        }
-        menu->close();
+        QVERIFY(!labels.contains("新建连接") && !labels.contains("删除连接") && !labels.contains("打开数据库") && !labels.contains("关闭数据库"));
+        for(auto* a:menu->actions())if(a->text()=="新建查询"){queryHasIcon = a->isIconVisibleInMenu() && !a->icon().pixmap(16, 16).isNull();break;}
+        dbMenuChecked=true;menu->close();
     });
     QMetaObject::invokeMethod(tree,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,tree->visualItemRect(database).center()));
-    QVERIFY(openOffered);QVERIFY(openHasIcon);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);QVERIFY(database->isExpanded());
+    QVERIFY(dbMenuChecked);QVERIFY(queryHasIcon);database->setExpanded(true);
+    QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);QVERIFY(database->isExpanded());
     auto* tables=database->child(0);tables->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(tables->childCount(),2,3000);
     auto* table=tables->child(0);tree->scrollToItem(table);bool checked=false, submenuHasIcon=false;
     QTimer::singleShot(20,&window,[&]{
@@ -1661,17 +1659,17 @@ void UiTest::contextMenusAndOpenDatabaseAndCompactTabs() {
     QVERIFY(tabTools && tabTools->findChild<QToolButton*>("workspaceTabPicker"));
     auto* createTab = tabTools->findChild<QToolButton*>("workspaceNewTab");
     QVERIFY(createTab);
-    QCOMPARE(tabs->count(), 2); QTest::mouseClick(createTab, Qt::LeftButton);
-    QCOMPARE(tabs->count(), 3);
+    QCOMPARE(tabs->count(), 1); QTest::mouseClick(createTab, Qt::LeftButton);
+    QCOMPARE(tabs->count(), 2);
     tabs->setCurrentIndex(0);
     auto* close = tabs->tabBar()->tabButton(0, QTabBar::RightSide);
     QVERIFY(close);
     QTRY_VERIFY(close->isVisible());
     QTest::mouseClick(close, Qt::LeftButton);
-    QTRY_COMPARE(tabs->count(), 2);
-    tree->scrollToItem(database);bool closed=false;
-    QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;for(auto* a:menu->actions())if(a->text()=="关闭数据库"){a->trigger();closed=true;break;}menu->close();});
-    QMetaObject::invokeMethod(tree,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,tree->visualItemRect(database).center()));QVERIFY(closed);QCOMPARE(database->childCount(),0);
+    QTRY_COMPARE(tabs->count(), 1);
+    tree->scrollToItem(database);bool closedMenuChecked=false, stillHasOpenOrClose=false;
+    QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;for(auto* a:menu->actions())if(a->text()=="打开数据库"||a->text()=="关闭数据库")stillHasOpenOrClose=true;closedMenuChecked=true;menu->close();});
+    QMetaObject::invokeMethod(tree,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,tree->visualItemRect(database).center()));QVERIFY(closedMenuChecked);QVERIFY(!stillHasOpenOrClose);QCOMPARE(database->childCount(),5);
 }
 
 void UiTest::queryTabsRestoreWithoutExecutingSql() {

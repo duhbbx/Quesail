@@ -337,7 +337,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         return {A::CopyName};
     }
     if(driver==DatabaseKind::Neo4j) {
-        if(kind=="database") return {A::OpenGraphWorkbench,opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,
+        if(kind=="database") return {A::OpenGraphWorkbench,A::NamespaceProperties,
             A::NewQuery,A::DumpDatabaseSql,A::DropNamespace,A::DropCascade,A::Refresh,A::CopyName};
         if(kind=="neoLabel" || kind=="neoType") return {A::OpenGraphWorkbench,A::Preview,A::NewQuery,A::DesignGraphObject,A::Refresh,A::CopyName};
         if(kind=="neoLabels" || kind=="neoTypes" || kind=="neoIndexes" || kind=="neoConstraints")
@@ -390,7 +390,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         return {};
     }
     if(isMongoFamily(driver)) {
-        if(kind=="database") return {A::OpenMongoWorkbench,opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,
+        if(kind=="database") return {A::OpenMongoWorkbench,A::NewQuery,
                                     A::MongoCreateCollection,A::NamespaceProperties,A::DropNamespace,
                                     A::SearchDatabase,A::DumpDatabaseSql,A::Separator,A::Refresh,A::CopyName};
         if(kind=="mongoCollections") return {A::OpenMongoWorkbench,A::MongoCreateCollection,A::Refresh,A::CopyName};
@@ -400,7 +400,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         return {A::CopyName};
     }
     if (driver == DatabaseKind::Unknown && QStringList{"database", "schema"}.contains(kind))
-        return {opened ? A::CloseDatabase : A::OpenDatabase, A::Separator, A::Refresh, A::CopyName};
+        return {A::Refresh, A::CopyName};
     if (isSqlTabularNavigationDriver(driver)) {
         if (kind == "database" || kind == "schema") {
             QVector<A> extra;

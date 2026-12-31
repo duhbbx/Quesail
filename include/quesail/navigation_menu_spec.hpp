@@ -23,7 +23,6 @@ struct SqlConnectionCapabilities {
 
 struct SqlNamespaceCapabilities {
     bool isSqlTabular = false;
-    bool canOpenClose = false;
     bool canEditDatabase = false;
     bool canSetTablespace = false;
     bool canNewDatabase = false;

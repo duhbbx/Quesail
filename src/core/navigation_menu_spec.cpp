@@ -232,7 +232,6 @@ SqlNamespaceCapabilities sqlNamespaceCapabilities(DatabaseKind d, const QString 
     const auto tableCaps = sqlNavigationCapabilities(d);
 
     c.isSqlTabular = true;
-    c.canOpenClose = d != DatabaseKind::Dremio && !restrictedNs && !usesVerifiedJdbcBaseTables(d);
     c.canEditDatabase = (isDb && supportsDatabaseEdit(d) && d != DatabaseKind::DatabricksSql) ||
                         (isSchema && (d == DatabaseKind::DatabricksSql || isCqlFamily(d)));
     c.canSetTablespace = isDb && supportsDatabaseTablespaceMove(d);
@@ -329,7 +328,7 @@ QVector<NodeAction> buildSqlNamespaceActions(DatabaseKind d,
     actions.reserve(24);
 
     // Section 1: Lifecycle
-    if (c.canOpenClose) actions << (opened ? A::CloseDatabase : A::OpenDatabase);
+    (void)opened;
     if (c.canEditDatabase) actions << A::EditDatabase;
     if (c.canSetTablespace) actions << A::SetDatabaseTablespace;
     if (c.canNewDatabase) actions << A::NewDatabase;

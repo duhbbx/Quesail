@@ -479,6 +479,27 @@ private slots:
                          qPrintable(QStringLiteral("%1 missing AlterTable").arg(databaseKindKey(drv))));
         }
     }
+
+    void noNamespaceOpenCloseActionsAcrossAllDrivers() {
+        using namespace quesail;
+        using A = NodeAction;
+        QVector<DatabaseKind> drivers{DatabaseKind::Unknown};
+        for (const auto &entry : driverRegistry())
+            drivers.append(entry.id);
+        for (const auto drv : drivers) {
+            for (const QString kind : {QStringLiteral("database"), QStringLiteral("schema")}) {
+                for (bool opened : {false, true}) {
+                    const auto actions = nodeActions(kind, opened, drv);
+                    QVERIFY2(!actions.contains(A::OpenDatabase),
+                             qPrintable(QStringLiteral("%1 %2 opened=%3 still exposes OpenDatabase")
+                                            .arg(databaseKindKey(drv), kind).arg(int(opened))));
+                    QVERIFY2(!actions.contains(A::CloseDatabase),
+                             qPrintable(QStringLiteral("%1 %2 opened=%3 still exposes CloseDatabase")
+                                            .arg(databaseKindKey(drv), kind).arg(int(opened))));
+                }
+            }
+        }
+    }
 };
 
 QTEST_MAIN(NodeActionInvariantsTest)

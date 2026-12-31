@@ -7346,7 +7346,7 @@ private slots:
             auto actions=quesail::nodeActions(kind); QVERIFY(!actions.contains(A::NewConnection));QVERIFY(!actions.contains(A::DeleteConnection));QVERIFY(!actions.contains(A::RenameConnection));
         }
         QVERIFY(quesail::nodeActions("connection").contains(A::NewConnection));QVERIFY(quesail::nodeActions("group").contains(A::NewConnection));
-        QVERIFY(quesail::nodeActions("database",false).contains(A::OpenDatabase));QVERIFY(quesail::nodeActions("database",true).contains(A::CloseDatabase));
+        for (const auto d : {quesail::DatabaseKind::SQLite, quesail::DatabaseKind::PostgreSQL, quesail::DatabaseKind::OpenGauss}) for (const auto &k : {"database", "schema"}) for (bool o : {false, true}) { const auto a = quesail::nodeActions(k, o, d); QVERIFY(!a.contains(A::OpenDatabase) && !a.contains(A::CloseDatabase)); }
     }
     void typedProfilesMigrateAndDoNotStoreDockerPasswords() {
         auto p=profile_;p.driver=quesail::DatabaseKind::MySQL;p.version=quesail::DatabaseVersion::MySQL8_4;p.detectedVersion=p.version;p.serverVersion="8.4.9";
