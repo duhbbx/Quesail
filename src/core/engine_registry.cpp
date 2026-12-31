@@ -44,6 +44,12 @@ void applyCapabilitiesOverride(const QJsonObject &capsObj, EngineCapabilities &c
         caps.supportsTransactionalDdl = capsObj.value(QStringLiteral("supportsTransactionalDdl")).toBool(caps.supportsTransactionalDdl);
     if (capsObj.contains(QStringLiteral("supportsReturning")))
         caps.supportsReturning = capsObj.value(QStringLiteral("supportsReturning")).toBool(caps.supportsReturning);
+    if (capsObj.contains(QStringLiteral("supportsSavepoints")))
+        caps.supportsSavepoints = capsObj.value(QStringLiteral("supportsSavepoints")).toBool(caps.supportsSavepoints);
+    if (capsObj.contains(QStringLiteral("statementErrorAbortsTransaction")))
+        caps.statementErrorAbortsTransaction = capsObj.value(QStringLiteral("statementErrorAbortsTransaction")).toBool(caps.statementErrorAbortsTransaction);
+    if (capsObj.contains(QStringLiteral("supportsReleaseSavepoint")))
+        caps.supportsReleaseSavepoint = capsObj.value(QStringLiteral("supportsReleaseSavepoint")).toBool(caps.supportsReleaseSavepoint);
     if (capsObj.contains(QStringLiteral("isNoSql")))
         caps.isNoSql = capsObj.value(QStringLiteral("isNoSql")).toBool(caps.isNoSql);
     if (capsObj.contains(QStringLiteral("isSearchEngine")))
@@ -194,6 +200,8 @@ bool EngineRegistry::loadManifestJson(const QByteArray &jsonBytes, QString *erro
             manifest.defaultSchema = obj.value(QStringLiteral("defaultSchema")).toString().trimmed();
         if (obj.contains(QStringLiteral("uriScheme")))
             manifest.uriScheme = obj.value(QStringLiteral("uriScheme")).toString().trimmed();
+        if (obj.contains(QStringLiteral("savepointStyle")))
+            manifest.savepointStyle = obj.value(QStringLiteral("savepointStyle")).toString().trimmed();
         if (obj.contains(QStringLiteral("defaultPort")))
             manifest.defaultPort = obj.value(QStringLiteral("defaultPort")).toInt(manifest.defaultPort);
         if (obj.contains(QStringLiteral("capabilities")) && obj.value(QStringLiteral("capabilities")).isObject())

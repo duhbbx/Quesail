@@ -200,7 +200,7 @@ private slots:
         const auto &registry = EngineRegistry::instance();
         QVERIFY2(registry.loadErrors().isEmpty(),
                  qPrintable(registry.loadErrors().join(QStringLiteral("; "))));
-        QCOMPARE(registry.count(), 75);
+        QCOMPARE(registry.count(), 95);
         QCOMPARE(int(registry.allEngines().size()), registry.count());
 
         const QStringList families = registry.families();
@@ -306,6 +306,103 @@ private slots:
             buildTableCrudTemplateSql(def, DatabaseKind::SQLServer, TableCrudTemplateKind::UpsertMerge);
         QVERIFY(sqlServerMerge.contains(QStringLiteral("MERGE INTO")));
         QVERIFY(!sqlServerMerge.contains(QStringLiteral("FROM DUAL")));
+    }
+
+    void transactionAndSavepointCapabilitiesFromManifests() {
+        // PG-family engines: savepoints supported + statement error aborts transaction + RELEASE SAVEPOINT.
+        for (DatabaseKind k : {DatabaseKind::PostgreSQL, DatabaseKind::OpenGauss, DatabaseKind::MogDb,
+                               DatabaseKind::GaussDb, DatabaseKind::Kingbase, DatabaseKind::UxDb,
+                               DatabaseKind::CockroachDb, DatabaseKind::YugabyteDb,
+                               DatabaseKind::Hologres, DatabaseKind::KwDb}) {
+            QVERIFY2(engineSupportsSavepoints(k), qPrintable(databaseKindKey(k)));
+            QVERIFY2(engineStatementErrorAbortsTransaction(k), qPrintable(databaseKindKey(k)));
+            QCOMPARE(engineSavepointSql(k, QStringLiteral("sp")), QStringLiteral("SAVEPOINT sp"));
+            QCOMPARE(engineRollbackToSavepointSql(k, QStringLiteral("sp")), QStringLiteral("ROLLBACK TO SAVEPOINT sp"));
+            QCOMPARE(engineReleaseSavepointSql(k, QStringLiteral("sp")), QStringLiteral("RELEASE SAVEPOINT sp"));
+        }
+
+        // Abort-on-error engines without savepoint support.
+        for (DatabaseKind k : {DatabaseKind::DuckDb, DatabaseKind::Redshift, DatabaseKind::Materialize,
+                               DatabaseKind::Netezza, DatabaseKind::SpannerPostgres}) {
+            QVERIFY2(!engineSupportsSavepoints(k), qPrintable(databaseKindKey(k)));
+            QVERIFY2(engineStatementErrorAbortsTransaction(k), qPrintable(databaseKindKey(k)));
+            QVERIFY2(engineSavepointSql(k, QStringLiteral("sp")).isEmpty(), qPrintable(databaseKindKey(k)));
+            QVERIFY2(engineRollbackToSavepointSql(k, QStringLiteral("sp")).isEmpty(), qPrintable(databaseKindKey(k)));
+            QVERIFY2(engineReleaseSavepointSql(k, QStringLiteral("sp")).isEmpty(), qPrintable(databaseKindKey(k)));
+        }
+
+        // DB2 requires ON ROLLBACK RETAIN CURSORS and has no RELEASE SAVEPOINT.
+        QVERIFY(engineSupportsSavepoints(DatabaseKind::Db2));
+        QVERIFY(!engineStatementErrorAbortsTransaction(DatabaseKind::Db2));
+        QCOMPARE(engineSavepointSql(DatabaseKind::Db2, QStringLiteral("sp")),
+                 QStringLiteral("SAVEPOINT sp ON ROLLBACK RETAIN CURSORS"));
+        QCOMPARE(engineRollbackToSavepointSql(DatabaseKind::Db2, QStringLiteral("sp")),
+                 QStringLiteral("ROLLBACK TO SAVEPOINT sp"));
+        QVERIFY(engineReleaseSavepointSql(DatabaseKind::Db2, QStringLiteral("sp")).isEmpty());
+
+        // SQL Server uses SAVE TRANSACTION / ROLLBACK TRANSACTION.
+        QVERIFY(engineSupportsSavepoints(DatabaseKind::SQLServer));
+        QVERIFY(!engineStatementErrorAbortsTransaction(DatabaseKind::SQLServer));
+        QCOMPARE(engineSavepointSql(DatabaseKind::SQLServer, QStringLiteral("sp")),
+                 QStringLiteral("SAVE TRANSACTION sp"));
+        QCOMPARE(engineRollbackToSavepointSql(DatabaseKind::SQLServer, QStringLiteral("sp")),
+                 QStringLiteral("ROLLBACK TRANSACTION sp"));
+        QVERIFY(engineReleaseSavepointSql(DatabaseKind::SQLServer, QStringLiteral("sp")).isEmpty());
+
+        // Oracle-family & Informix/SAP HANA: savepoints without RELEASE SAVEPOINT.
+        for (DatabaseKind k : {DatabaseKind::Oracle, DatabaseKind::OceanBaseOracle, DatabaseKind::Dameng,
+                               DatabaseKind::YashanDb, DatabaseKind::Oscar, DatabaseKind::SunDb,
+                               DatabaseKind::XuguDb, DatabaseKind::SapHana,
+                               DatabaseKind::Informix, DatabaseKind::GBase8s}) {
+            QVERIFY2(engineSupportsSavepoints(k), qPrintable(databaseKindKey(k)));
+            QVERIFY2(!engineStatementErrorAbortsTransaction(k), qPrintable(databaseKindKey(k)));
+            QCOMPARE(engineSavepointSql(k, QStringLiteral("sp")), QStringLiteral("SAVEPOINT sp"));
+            QCOMPARE(engineRollbackToSavepointSql(k, QStringLiteral("sp")), QStringLiteral("ROLLBACK TO SAVEPOINT sp"));
+            QVERIFY2(engineReleaseSavepointSql(k, QStringLiteral("sp")).isEmpty(), qPrintable(databaseKindKey(k)));
+        }
+
+        // Standard savepoint engines with RELEASE SAVEPOINT.
+        for (DatabaseKind k : {DatabaseKind::MySQL, DatabaseKind::TiDB, DatabaseKind::SQLite,
+                               DatabaseKind::Firebird, DatabaseKind::H2, DatabaseKind::H2Legacy,
+                               DatabaseKind::HsqlDb, DatabaseKind::Derby,
+                               DatabaseKind::Vertica, DatabaseKind::Exasol}) {
+            QVERIFY2(engineSupportsSavepoints(k), qPrintable(databaseKindKey(k)));
+            QVERIFY2(!engineStatementErrorAbortsTransaction(k), qPrintable(databaseKindKey(k)));
+            QCOMPARE(engineSavepointSql(k, QStringLiteral("sp")), QStringLiteral("SAVEPOINT sp"));
+            QCOMPARE(engineReleaseSavepointSql(k, QStringLiteral("sp")), QStringLiteral("RELEASE SAVEPOINT sp"));
+        }
+
+        // Non-savepoint / non-aborting engines.
+        for (DatabaseKind k : {DatabaseKind::ClickHouse, DatabaseKind::Doris, DatabaseKind::StarRocks,
+                               DatabaseKind::SingleStore, DatabaseKind::Snowflake, DatabaseKind::Teradata,
+                               DatabaseKind::Turso, DatabaseKind::CloudflareD1, DatabaseKind::Rqlite,
+                               DatabaseKind::RisingWave}) {
+            QVERIFY2(!engineSupportsSavepoints(k), qPrintable(databaseKindKey(k)));
+            QVERIFY2(!engineStatementErrorAbortsTransaction(k), qPrintable(databaseKindKey(k)));
+        }
+
+        // SAP ASE (T-SQL SAVE TRANSACTION), MonetDB (abort-on-error + standard savepoint), InterSystems IRIS/Cache.
+        QVERIFY(engineSupportsSavepoints(DatabaseKind::SapAse));
+        QVERIFY(!engineStatementErrorAbortsTransaction(DatabaseKind::SapAse));
+        QCOMPARE(engineSavepointSql(DatabaseKind::SapAse, QStringLiteral("sp")),
+                 QStringLiteral("SAVE TRANSACTION sp"));
+        QCOMPARE(engineRollbackToSavepointSql(DatabaseKind::SapAse, QStringLiteral("sp")),
+                 QStringLiteral("ROLLBACK TRANSACTION sp"));
+        QVERIFY(engineReleaseSavepointSql(DatabaseKind::SapAse, QStringLiteral("sp")).isEmpty());
+
+        QVERIFY(engineSupportsSavepoints(DatabaseKind::MonetDb));
+        QVERIFY(engineStatementErrorAbortsTransaction(DatabaseKind::MonetDb));
+        QCOMPARE(engineSavepointSql(DatabaseKind::MonetDb, QStringLiteral("sp")),
+                 QStringLiteral("SAVEPOINT sp"));
+        QCOMPARE(engineReleaseSavepointSql(DatabaseKind::MonetDb, QStringLiteral("sp")),
+                 QStringLiteral("RELEASE SAVEPOINT sp"));
+
+        for (DatabaseKind k : {DatabaseKind::Iris, DatabaseKind::Cache}) {
+            QVERIFY2(engineSupportsSavepoints(k), qPrintable(databaseKindKey(k)));
+            QVERIFY2(!engineStatementErrorAbortsTransaction(k), qPrintable(databaseKindKey(k)));
+            QCOMPARE(engineSavepointSql(k, QStringLiteral("sp")), QStringLiteral("SAVEPOINT sp"));
+            QVERIFY2(engineReleaseSavepointSql(k, QStringLiteral("sp")).isEmpty(), qPrintable(databaseKindKey(k)));
+        }
     }
 };
 

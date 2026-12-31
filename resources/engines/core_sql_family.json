@@ -14,6 +14,7 @@
       "paginationStyle": "limit_offset",
       "defaultSchema": "main",
       "uriScheme": "sqlite",
+      "savepointStyle": "standard",
       "defaultPort": 0,
       "capabilities": {
         "transactions": true,
@@ -28,42 +29,56 @@
         "supportsSequences": false,
         "supportsExplain": true,
         "supportsTransactionalDdl": true,
-        "supportsReturning": true
+        "supportsReturning": true,
+        "supportsSavepoints": true,
+        "statementErrorAbortsTransaction": false,
+        "supportsReleaseSavepoint": true
       }
     },
     {
       "key": "turso",
       "inherits": "sqlite",
       "protocol": "http",
+      "savepointStyle": "none",
       "defaultPort": 443,
       "capabilities": {
-        "storageUsage": false
+        "storageUsage": false,
+        "supportsSavepoints": false
       }
     },
     {
       "key": "cloudflare-d1",
       "inherits": "sqlite",
       "protocol": "http",
+      "savepointStyle": "none",
       "defaultPort": 443,
       "capabilities": {
-        "storageUsage": false
+        "storageUsage": false,
+        "supportsSavepoints": false
       }
     },
     {
       "key": "rqlite",
       "inherits": "sqlite",
       "protocol": "http",
+      "savepointStyle": "none",
       "defaultPort": 4001,
       "capabilities": {
         "storageUsage": false,
-        "distributed": true
+        "distributed": true,
+        "supportsSavepoints": false
       }
     },
     {
       "key": "duckdb",
       "inherits": "sqlite",
       "family": "analytical",
-      "dialect": "duckdb"
+      "dialect": "duckdb",
+      "savepointStyle": "none",
+      "capabilities": {
+        "supportsSavepoints": false,
+        "statementErrorAbortsTransaction": true
+      }
     },
     {
       "key": "sqlserver",
@@ -77,6 +92,7 @@
       "paginationStyle": "top",
       "defaultSchema": "dbo",
       "uriScheme": "sqlserver",
+      "savepointStyle": "tsql",
       "defaultPort": 1433,
       "capabilities": {
         "transactions": true,
@@ -91,7 +107,10 @@
         "supportsSequences": true,
         "supportsExplain": true,
         "supportsTransactionalDdl": true,
-        "supportsReturning": false
+        "supportsReturning": false,
+        "supportsSavepoints": true,
+        "statementErrorAbortsTransaction": false,
+        "supportsReleaseSavepoint": false
       }
     },
     {
@@ -102,12 +121,16 @@
       "scopeMode": "database_and_schema",
       "upsertStyle": "sql_merge",
       "dummyFromClause": " FROM SYSIBM.SYSDUMMY1",
+      "savepointStyle": "db2",
       "defaultPort": 50000,
       "capabilities": {
         "transactions": true,
         "storageUsage": true,
         "catalogDdl": true,
-        "tableDesignJdbc": true
+        "tableDesignJdbc": true,
+        "supportsSavepoints": true,
+        "statementErrorAbortsTransaction": false,
+        "supportsReleaseSavepoint": false
       }
     },
     {
@@ -118,11 +141,15 @@
       "scopeMode": "single_file",
       "upsertStyle": "sql_merge",
       "dummyFromClause": " FROM RDB$DATABASE",
+      "savepointStyle": "standard",
       "defaultPort": 3050,
       "capabilities": {
         "transactions": true,
         "storageUsage": true,
-        "catalogDdl": true
+        "catalogDdl": true,
+        "supportsSavepoints": true,
+        "statementErrorAbortsTransaction": false,
+        "supportsReleaseSavepoint": true
       }
     },
     {
@@ -133,12 +160,16 @@
       "scopeMode": "schema_only",
       "upsertStyle": "sql_merge",
       "dummyFromClause": " FROM DUMMY",
+      "savepointStyle": "standard",
       "defaultPort": 30015,
       "capabilities": {
         "transactions": true,
         "storageUsage": true,
         "catalogDdl": true,
-        "tableDesignJdbc": true
+        "tableDesignJdbc": true,
+        "supportsSavepoints": true,
+        "statementErrorAbortsTransaction": false,
+        "supportsReleaseSavepoint": false
       }
     },
     {
@@ -153,13 +184,291 @@
       "paginationStyle": "limit_offset",
       "defaultSchema": "default",
       "uriScheme": "clickhouse",
+      "savepointStyle": "none",
       "defaultPort": 8123,
       "capabilities": {
         "transactions": false,
         "storageUsage": true,
         "catalogDdl": true,
         "distributed": true,
-        "supportsExplain": true
+        "supportsExplain": true,
+        "supportsSavepoints": false,
+        "statementErrorAbortsTransaction": false
+      }
+    },
+    {
+      "key": "redshift",
+      "inherits": "postgres",
+      "family": "analytical",
+      "protocol": "jdbc",
+      "savepointStyle": "none",
+      "defaultPort": 5439,
+      "capabilities": {
+        "storageUsage": false,
+        "catalogDdl": false,
+        "typedPgwire": false,
+        "supportsSavepoints": false,
+        "statementErrorAbortsTransaction": true
+      }
+    },
+    {
+      "key": "hologres",
+      "inherits": "postgres",
+      "family": "analytical",
+      "savepointStyle": "standard",
+      "defaultPort": 80,
+      "capabilities": {
+        "storageUsage": false,
+        "catalogDdl": false,
+        "typedPgwire": false,
+        "supportsSavepoints": true,
+        "statementErrorAbortsTransaction": true
+      }
+    },
+    {
+      "key": "kwdb",
+      "inherits": "postgres",
+      "family": "core-sql",
+      "savepointStyle": "standard",
+      "defaultPort": 26257,
+      "capabilities": {
+        "storageUsage": false,
+        "catalogDdl": false,
+        "typedPgwire": false,
+        "distributed": true,
+        "supportsSavepoints": true,
+        "statementErrorAbortsTransaction": true
+      }
+    },
+    {
+      "key": "materialize",
+      "inherits": "postgres",
+      "family": "analytical",
+      "savepointStyle": "none",
+      "defaultPort": 6875,
+      "capabilities": {
+        "storageUsage": false,
+        "catalogDdl": false,
+        "typedPgwire": false,
+        "supportsSavepoints": false,
+        "statementErrorAbortsTransaction": true
+      }
+    },
+    {
+      "key": "netezza",
+      "inherits": "postgres",
+      "family": "analytical",
+      "protocol": "jdbc",
+      "savepointStyle": "none",
+      "defaultPort": 5480,
+      "capabilities": {
+        "storageUsage": false,
+        "catalogDdl": false,
+        "typedPgwire": false,
+        "supportsSavepoints": false,
+        "statementErrorAbortsTransaction": true
+      }
+    },
+    {
+      "key": "spanner-postgresql",
+      "inherits": "postgres",
+      "family": "core-sql",
+      "protocol": "jdbc",
+      "savepointStyle": "none",
+      "defaultPort": 443,
+      "capabilities": {
+        "storageUsage": false,
+        "catalogDdl": false,
+        "typedPgwire": false,
+        "distributed": true,
+        "supportsSavepoints": false,
+        "statementErrorAbortsTransaction": true
+      }
+    },
+    {
+      "key": "informix",
+      "family": "core-sql",
+      "protocol": "jdbc",
+      "dialect": "informix",
+      "scopeMode": "database_and_schema",
+      "upsertStyle": "sql_merge",
+      "savepointStyle": "standard",
+      "defaultPort": 9088,
+      "capabilities": {
+        "transactions": true,
+        "supportsSavepoints": true,
+        "statementErrorAbortsTransaction": false,
+        "supportsReleaseSavepoint": false
+      }
+    },
+    {
+      "key": "gbase8s",
+      "inherits": "informix"
+    },
+    {
+      "key": "h2",
+      "family": "core-sql",
+      "protocol": "jdbc",
+      "dialect": "h2",
+      "scopeMode": "database_and_schema",
+      "upsertStyle": "sql_merge",
+      "savepointStyle": "standard",
+      "defaultPort": 9092,
+      "capabilities": {
+        "transactions": true,
+        "supportsSavepoints": true,
+        "statementErrorAbortsTransaction": false,
+        "supportsReleaseSavepoint": true
+      }
+    },
+    {
+      "key": "h2-legacy",
+      "inherits": "h2"
+    },
+    {
+      "key": "hsqldb",
+      "family": "core-sql",
+      "protocol": "jdbc",
+      "dialect": "hsqldb",
+      "scopeMode": "database_and_schema",
+      "upsertStyle": "sql_merge",
+      "savepointStyle": "standard",
+      "defaultPort": 9001,
+      "capabilities": {
+        "transactions": true,
+        "supportsSavepoints": true,
+        "statementErrorAbortsTransaction": false,
+        "supportsReleaseSavepoint": true
+      }
+    },
+    {
+      "key": "derby",
+      "family": "core-sql",
+      "protocol": "jdbc",
+      "dialect": "derby",
+      "scopeMode": "schema_only",
+      "upsertStyle": "sql_merge",
+      "savepointStyle": "standard",
+      "defaultPort": 1527,
+      "capabilities": {
+        "transactions": true,
+        "supportsSavepoints": true,
+        "statementErrorAbortsTransaction": false,
+        "supportsReleaseSavepoint": true
+      }
+    },
+    {
+      "key": "vertica",
+      "family": "analytical",
+      "protocol": "jdbc",
+      "dialect": "vertica",
+      "scopeMode": "database_and_schema",
+      "upsertStyle": "sql_merge",
+      "savepointStyle": "standard",
+      "defaultPort": 5433,
+      "capabilities": {
+        "transactions": true,
+        "supportsSavepoints": true,
+        "statementErrorAbortsTransaction": false,
+        "supportsReleaseSavepoint": true
+      }
+    },
+    {
+      "key": "exasol",
+      "family": "analytical",
+      "protocol": "jdbc",
+      "dialect": "exasol",
+      "scopeMode": "schema_only",
+      "upsertStyle": "sql_merge",
+      "savepointStyle": "standard",
+      "defaultPort": 8563,
+      "capabilities": {
+        "transactions": true,
+        "supportsSavepoints": true,
+        "statementErrorAbortsTransaction": false,
+        "supportsReleaseSavepoint": true
+      }
+    },
+    {
+      "key": "sap-ase",
+      "family": "core-sql",
+      "protocol": "jdbc",
+      "dialect": "tsql",
+      "scopeMode": "database_and_schema",
+      "upsertStyle": "sql_merge",
+      "savepointStyle": "tsql",
+      "defaultPort": 5000,
+      "capabilities": {
+        "transactions": true,
+        "supportsSavepoints": true,
+        "statementErrorAbortsTransaction": false,
+        "supportsReleaseSavepoint": false
+      }
+    },
+    {
+      "key": "monetdb",
+      "family": "analytical",
+      "protocol": "jdbc",
+      "dialect": "monetdb",
+      "scopeMode": "database_and_schema",
+      "upsertStyle": "sql_merge",
+      "savepointStyle": "standard",
+      "defaultPort": 50000,
+      "capabilities": {
+        "transactions": true,
+        "supportsSavepoints": true,
+        "statementErrorAbortsTransaction": true,
+        "supportsReleaseSavepoint": true
+      }
+    },
+    {
+      "key": "iris",
+      "family": "core-sql",
+      "protocol": "jdbc",
+      "dialect": "iris",
+      "scopeMode": "schema_only",
+      "upsertStyle": "fallback_insert",
+      "savepointStyle": "standard",
+      "defaultPort": 1972,
+      "capabilities": {
+        "transactions": true,
+        "supportsSavepoints": true,
+        "statementErrorAbortsTransaction": false,
+        "supportsReleaseSavepoint": false
+      }
+    },
+    {
+      "key": "intersystems-cache",
+      "inherits": "iris"
+    },
+    {
+      "key": "snowflake",
+      "family": "analytical",
+      "protocol": "jdbc",
+      "dialect": "snowflake",
+      "scopeMode": "database_and_schema",
+      "upsertStyle": "sql_merge",
+      "savepointStyle": "none",
+      "defaultPort": 443,
+      "capabilities": {
+        "transactions": true,
+        "supportsSavepoints": false,
+        "statementErrorAbortsTransaction": false
+      }
+    },
+    {
+      "key": "teradata",
+      "family": "analytical",
+      "protocol": "jdbc",
+      "dialect": "teradata",
+      "scopeMode": "database_and_schema",
+      "upsertStyle": "sql_merge",
+      "savepointStyle": "none",
+      "defaultPort": 1025,
+      "capabilities": {
+        "transactions": true,
+        "supportsSavepoints": false,
+        "statementErrorAbortsTransaction": false
       }
     }
   ]

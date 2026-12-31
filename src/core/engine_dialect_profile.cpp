@@ -182,4 +182,58 @@ bool engineSupportsTransactionalDdl(DatabaseKind kind) {
     return usesPostgresCompatibleSql(kind) || kind == DatabaseKind::SQLite || usesRemoteSqliteDialect(kind);
 }
 
+bool engineSupportsSavepoints(DatabaseKind kind) {
+    if (const auto manifest = EngineRegistry::instance().find(kind))
+        return manifest->capabilities.supportsSavepoints;
+    return usesPostgresCompatibleSql(kind) || isMySqlFamily(kind) || usesOracleSql(kind);
+}
+
+bool engineStatementErrorAbortsTransaction(DatabaseKind kind) {
+    if (const auto manifest = EngineRegistry::instance().find(kind))
+        return manifest->capabilities.statementErrorAbortsTransaction;
+    return usesPostgresCompatibleSql(kind);
+}
+
+QString engineSavepointSql(DatabaseKind kind, const QString &name) {
+    if (name.isEmpty())
+        return {};
+    const auto manifest = EngineRegistry::instance().find(kind);
+    if (manifest && !manifest->capabilities.supportsSavepoints)
+        return {};
+    const QString style = manifest ? manifest->savepointStyle : QStringLiteral("standard");
+    if (style == QLatin1String("none"))
+        return {};
+    if (style == QLatin1String("tsql"))
+        return QStringLiteral("SAVE TRANSACTION ") + name;
+    if (style == QLatin1String("db2"))
+        return QStringLiteral("SAVEPOINT ") + name + QStringLiteral(" ON ROLLBACK RETAIN CURSORS");
+    return QStringLiteral("SAVEPOINT ") + name;
+}
+
+QString engineRollbackToSavepointSql(DatabaseKind kind, const QString &name) {
+    if (name.isEmpty())
+        return {};
+    const auto manifest = EngineRegistry::instance().find(kind);
+    if (manifest && !manifest->capabilities.supportsSavepoints)
+        return {};
+    const QString style = manifest ? manifest->savepointStyle : QStringLiteral("standard");
+    if (style == QLatin1String("none"))
+        return {};
+    if (style == QLatin1String("tsql"))
+        return QStringLiteral("ROLLBACK TRANSACTION ") + name;
+    return QStringLiteral("ROLLBACK TO SAVEPOINT ") + name;
+}
+
+QString engineReleaseSavepointSql(DatabaseKind kind, const QString &name) {
+    if (name.isEmpty())
+        return {};
+    const auto manifest = EngineRegistry::instance().find(kind);
+    if (manifest && (!manifest->capabilities.supportsSavepoints || !manifest->capabilities.supportsReleaseSavepoint))
+        return {};
+    const QString style = manifest ? manifest->savepointStyle : QStringLiteral("standard");
+    if (style == QLatin1String("none") || style == QLatin1String("tsql") || style == QLatin1String("db2"))
+        return {};
+    return QStringLiteral("RELEASE SAVEPOINT ") + name;
+}
+
 } // namespace quesail

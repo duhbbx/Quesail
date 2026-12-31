@@ -28,6 +28,9 @@ struct EngineCapabilities {
     bool supportsExplain = true;
     bool supportsTransactionalDdl = false;
     bool supportsReturning = false;
+    bool supportsSavepoints = false;
+    bool statementErrorAbortsTransaction = false;
+    bool supportsReleaseSavepoint = true;
     bool isNoSql = false;
     bool isSearchEngine = false;
     bool isMessageQueue = false;
@@ -50,6 +53,7 @@ struct EngineManifest {
     QString paginationStyle;
     QString defaultSchema;
     QString uriScheme;
+    QString savepointStyle;
     int defaultPort = 0;
     EngineCapabilities capabilities;
 };

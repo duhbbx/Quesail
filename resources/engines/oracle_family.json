@@ -15,6 +15,7 @@
       "paginationStyle": "fetch_first",
       "defaultSchema": "",
       "uriScheme": "oracle",
+      "savepointStyle": "standard",
       "defaultPort": 1521,
       "capabilities": {
         "transactions": true,
@@ -29,7 +30,10 @@
         "supportsSequences": true,
         "supportsExplain": true,
         "supportsTransactionalDdl": false,
-        "supportsReturning": false
+        "supportsReturning": false,
+        "supportsSavepoints": true,
+        "statementErrorAbortsTransaction": false,
+        "supportsReleaseSavepoint": false
       }
     },
     {

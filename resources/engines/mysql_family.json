@@ -14,6 +14,7 @@
       "paginationStyle": "limit_offset",
       "defaultSchema": "",
       "uriScheme": "mysql",
+      "savepointStyle": "standard",
       "defaultPort": 3306,
       "capabilities": {
         "transactions": true,
@@ -28,7 +29,10 @@
         "supportsSequences": false,
         "supportsExplain": true,
         "supportsTransactionalDdl": false,
-        "supportsReturning": false
+        "supportsReturning": false,
+        "supportsSavepoints": true,
+        "statementErrorAbortsTransaction": false,
+        "supportsReleaseSavepoint": true
       }
     },
     {
@@ -97,8 +101,10 @@
       "key": "singlestore",
       "inherits": "mysql",
       "upsertStyle": "fallback_insert",
+      "savepointStyle": "none",
       "capabilities": {
-        "distributed": true
+        "distributed": true,
+        "supportsSavepoints": false
       }
     },
     {
@@ -106,10 +112,12 @@
       "inherits": "mysql",
       "dialect": "doris",
       "upsertStyle": "fallback_insert",
+      "savepointStyle": "none",
       "defaultPort": 9030,
       "capabilities": {
         "transactions": false,
-        "distributed": true
+        "distributed": true,
+        "supportsSavepoints": false
       }
     },
     {
@@ -124,11 +132,13 @@
       "key": "manticoresearch",
       "inherits": "mysql",
       "upsertStyle": "fallback_insert",
+      "savepointStyle": "none",
       "defaultPort": 9306,
       "capabilities": {
         "transactions": false,
         "storageUsage": false,
-        "catalogDdl": false
+        "catalogDdl": false,
+        "supportsSavepoints": false
       }
     }
   ]

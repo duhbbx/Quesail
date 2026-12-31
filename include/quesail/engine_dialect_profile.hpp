@@ -39,5 +39,10 @@ QString formatEngineLimitClause(DatabaseKind kind,
 QString engineUriScheme(DatabaseKind kind);
 QString engineDefaultSchema(DatabaseKind kind);
 bool engineSupportsTransactionalDdl(DatabaseKind kind);
+bool engineSupportsSavepoints(DatabaseKind kind);
+bool engineStatementErrorAbortsTransaction(DatabaseKind kind);
+QString engineSavepointSql(DatabaseKind kind, const QString &name);
+QString engineRollbackToSavepointSql(DatabaseKind kind, const QString &name);
+QString engineReleaseSavepointSql(DatabaseKind kind, const QString &name);
 
 } // namespace quesail
