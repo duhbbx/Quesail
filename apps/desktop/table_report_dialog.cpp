@@ -1,4 +1,5 @@
 #include "table_report_dialog.hpp"
+#include "chart_view_widget.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
 #include "database_action_form.hpp"
@@ -20,17 +21,6 @@
 
 namespace {
 QString xml(QString value){value.replace('&',"&amp;");value.replace('<',"&lt;");value.replace('>',"&gt;");value.replace('"',"&quot;");return value;}
-class DistributionChart final : public QWidget {
-    quesail::QueryResult values_;
-public:
-    explicit DistributionChart(const quesail::QueryResult& values,QWidget* parent=nullptr):QWidget(parent),values_(values){setMinimumHeight(320);}
-    void paintEvent(QPaintEvent*)override {
-        QPainter painter(this);painter.setRenderHint(QPainter::Antialiasing);painter.fillRect(rect(),Qt::white);if(values_.rows.isEmpty()){painter.drawText(rect(),Qt::AlignCenter,quesail::trText(QStringLiteral("没有可显示的分组")));return;}
-        double maximum=1;for(auto row:values_.rows)maximum=std::max(maximum,row.value(1).toDouble());
-        const auto step=double(height()-30)/values_.rows.size();const int left=190,right=60;const auto available=std::max(1,width()-left-right);
-        for(int i=0;i<values_.rows.size();++i){const auto& row=values_.rows[i];const auto y=15+i*step;auto label=row[0].isValid()?row[0].toString():"NULL";painter.setPen(QColor("#344255"));painter.drawText(QRectF(8,y,170,step),Qt::AlignVCenter|Qt::AlignRight,fontMetrics().elidedText(label,Qt::ElideRight,170));painter.setBrush(QColor("#2e83c5"));painter.setPen(Qt::NoPen);const double size=available*row.value(1).toDouble()/maximum;painter.drawRoundedRect(QRectF(left,y+step*.2,size,step*.6),2,2);painter.setPen(QColor("#344255"));painter.drawText(QRectF(left+size+6,y,50,step),Qt::AlignVCenter,row.value(1).toString());}
-    }
-};
 }
 TableReportDialog::TableReportDialog(const quesail::TableTask& task,const quesail::TableTaskResult& result,QWidget* parent,quesail::ui::ExportContext context):Dialog(parent) {
     setAttribute(Qt::WA_DeleteOnClose);setObjectName("tableReportDialog");resize(1000,740);const bool model=task.action==quesail::TableAction::ReverseModel;
@@ -88,10 +78,22 @@ TableReportDialog::TableReportDialog(const quesail::TableTask& task,const quesai
         });
     }else {
         auto* chartPanel=quesail::ui::databaseActionForm::panel(layout,"databaseActionPanel",2);
-        auto* chart=new DistributionChart(result.result);chart->setObjectName("distributionChart");chartPanel->addWidget(chart,1);
+        auto* chart=new ChartViewWidget(this);
+        chart->setObjectName(QStringLiteral("distributionChart"));
+        chart->setMinimumHeight(320);
+        chart->setExportContext(context,quesail::trText(QStringLiteral("BI分布-%1")).arg(task.node.object));
+        chart->setResult(result.result);
+        quesail::ChartSpec spec;
+        spec.kind=quesail::ChartKind::Bar;
+        spec.aggregation=quesail::ChartAggregation::Raw;
+        spec.xColumn=0;
+        spec.yColumn=1;
+        spec.maxCategories=std::max(25,int(result.result.rows.size()));
+        chart->setSpec(spec);
+        chartPanel->addWidget(chart,1);
         auto* tablePanel=quesail::ui::databaseActionForm::panel(layout,"databaseActionPanel",1);
         auto* table=new QTableView;auto* data=new ResultModel(table);data->setResult(result.result);table->setModel(data);table->setEditTriggers(QAbstractItemView::NoEditTriggers);table->setAlternatingRowColors(true);table->setShowGrid(false);table->verticalHeader()->hide();table->horizontalHeader()->setStretchLastSection(true);tablePanel->addWidget(table,1);
-        auto* save=exportButton=new quesail::ui::PushButton("保存图表");save->setObjectName("exportBiChart");save->setAutoDefault(false);connect(save,&QPushButton::clicked,this,[this,chart,context,purpose=quesail::trText(QStringLiteral("BI分布-%1")).arg(task.node.object)]{auto path=quesail::ui::chooseExportFile(this,"保存图表",context,purpose,"PNG (*.png)");if(path.isEmpty())return;QSaveFile file(path);if(!file.open(QIODevice::WriteOnly) || !chart->grab().save(&file,"PNG") || !file.commit())quesail::ui::MessageDialog::warning(this,"保存失败","无法写入图像文件，原文件未覆盖。");});
+        auto* save=exportButton=new quesail::ui::PushButton("保存图表");save->setObjectName("exportBiChart");save->setAutoDefault(false);connect(save,&QPushButton::clicked,this,[chart]{chart->exportPng();});
     }
     auto* footer=quesail::ui::databaseActionForm::footerBar(layout);
     if(exportButton)footer->addWidget(exportButton);

@@ -1,3 +1,6 @@
+#include "bi_dashboard_dialogs.hpp"
+#include "bi_dashboard_pane.hpp"
+#include "chart_view_widget.hpp"
 #include "connection_controller.hpp"
 #include "db_monitor_pane.hpp"
 #include "main_window.hpp"
@@ -52,62 +55,6 @@
 namespace {
 using quesail::DatabaseKind;
 using Icon = quesail::ui::QuickActionIcon;
-
-class ResultChart final : public QWidget {
-public:
-    explicit ResultChart(quesail::QueryResult result) : values(std::move(result)) { setMinimumSize(520, 310); }
-    void setColumns(int category, int metric) { labelColumn = category; valueColumn = metric; update(); }
-protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.fillRect(rect(), QColor("#ffffff"));
-        struct Bar { QString label; double value; };
-        QVector<Bar> bars;
-        double low = 0, high = 0;
-        for (const auto& row : values.rows) {
-            const auto cell = row.value(valueColumn);
-            bool ok = false;
-            const auto number = cell.toDouble(&ok);
-            if (ok && !cell.isNull() && std::isfinite(number)) {
-                const auto label = row.value(labelColumn);
-                bars.push_back({label.isNull() ? QString("NULL") : label.toString(), number});
-                low = std::min(low, number); high = std::max(high, number);
-            }
-            if (bars.size() == 24) break;
-        }
-        painter.setPen(QColor("#344d64"));
-        if (bars.isEmpty()) {
-            painter.drawText(rect(), Qt::AlignCenter, quesail::trText(QStringLiteral("所选数值列没有可绘制的数据")));
-            return;
-        }
-        const auto left = 158.0, right = double(width() - 78);
-        const auto extent = std::max(std::abs(low), std::abs(high));
-        const auto scaledLow = extent > 0 ? low / extent : 0.0;
-        const auto span = extent > 0 ? high / extent - scaledLow : 1.0;
-        const auto position = [&](double value) {
-            return left + ((extent > 0 ? value / extent : 0.0) - scaledLow) / span * (right - left);
-        };
-        const auto zero = position(0);
-        const auto step = (height() - 20.0) / bars.size();
-        painter.setPen(QPen(QColor("#cbd7e3"), 1));
-        painter.drawLine(QLineF(zero, 6, zero, height() - 6));
-        for (int i = 0; i < bars.size(); ++i) {
-            const auto& bar = bars[i];
-            const auto y = 10 + i * step, x = position(bar.value);
-            painter.setPen(QColor("#344d64"));
-            painter.drawText(QRectF(8, y, 140, step), Qt::AlignRight | Qt::AlignVCenter,
-                             fontMetrics().elidedText(bar.label, Qt::ElideRight, 140));
-            painter.fillRect(QRectF(std::min(zero, x), y + step * .18, std::max(1.0, std::abs(zero - x)), step * .64),
-                             bar.value < 0 ? QColor("#9c5391") : QColor("#167f7a"));
-            painter.drawText(QRectF(right + 8, y, 62, step), Qt::AlignRight | Qt::AlignVCenter,
-                             QString::number(bar.value, 'g', 6));
-        }
-    }
-private:
-    quesail::QueryResult values;
-    int labelColumn = 0, valueColumn = 0;
-};
 }
 
 quesail::CatalogNode MainWindow::quickEntryContext(QString& profileId) const {
@@ -572,10 +519,18 @@ void MainWindow::openMysqlEventList(const QString &id, const quesail::CatalogNod
 void MainWindow::showQuickBi() {
     quesail::QueryResult result;
     quesail::ui::ExportContext context;
+    QString sourceConnId;
+    QString sourceSchema;
+    QString sourceSql;
+    QString sourceTitle;
     if (const auto* query = currentPane()) {
         const auto* model = query->activeResultSourceModel();
         if (model) result = model->displayedResult();
         context = query->resultExportContext;
+        sourceConnId = query->profileId;
+        sourceSchema = query->schema;
+        sourceSql = query->editor ? query->editor->toPlainText().trimmed() : QString();
+        sourceTitle = query->property("queryBaseTitle").toString();
     } else if (const auto* data = dynamic_cast<DataPane*>(tabs_->currentWidget())) {
         result = data->cachedRows();
         context = data->exportContext();
@@ -591,46 +546,54 @@ void MainWindow::showQuickBi() {
     dialog->setObjectName("quickBiDialog");
     dialog->setWindowTitle("BI 图表");
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->resize(790, 620);
+    dialog->resize(980, 640);
+    dialog->setMinimumSize(740, 480);
     auto* layout = new QVBoxLayout(dialog);
-    auto* tools = new QHBoxLayout;
-    quesail::ui::compactToolbarRow(tools, 0, 0, 0);
-    auto* category = new quesail::ui::Select;
-    auto* metric = new quesail::ui::Select;
-    category->setObjectName("biCategory");
-    metric->setObjectName("biMetric");
-    category->addItems(result.columns);
-    metric->addItems(result.columns);
-    for (int col = 0; col < result.columns.size(); ++col) {
-        if (std::any_of(result.rows.cbegin(), result.rows.cend(), [col](const auto& row) {
-            bool ok = false;
-            const auto cell = row.value(col);
-            const auto value = cell.toDouble(&ok);
-            return ok && !cell.isNull() && std::isfinite(value);
-        })) { metric->setCurrentIndex(col); break; }
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    auto* chart = new ChartViewWidget(dialog);
+    chart->setObjectName(QStringLiteral("quickResultChart"));
+    chart->xColumnSelect()->setObjectName(QStringLiteral("biCategory"));
+    chart->yColumnSelect()->setObjectName(QStringLiteral("biMetric"));
+    chart->setExportContext(context, QStringLiteral("BI图表"));
+    chart->setPresetsPath(QDir(dataDirectory_).filePath(QStringLiteral("chart-presets.json")));
+    if (!sourceSql.isEmpty()) {
+        const QString biStorePath = QDir(dataDirectory_).filePath(QStringLiteral("bi-dashboards.json"));
+        chart->setPinToDashboardHandler(
+            [this, dialog, biStorePath, sourceConnId, sourceSchema, sourceSql, sourceTitle]
+            (const quesail::ChartSpec &sp, const quesail::QueryResult &res) {
+                quesail::ui::PinToBiRequest req;
+                req.storagePath = biStorePath;
+                req.connectionId = sourceConnId;
+                req.schema = sourceSchema;
+                req.sql = sourceSql;
+                req.defaultTitle = sourceTitle;
+                req.spec = sp;
+                req.previewResult = res;
+                const auto outcome = quesail::ui::pinChartToDashboardWorkflow(dialog, req);
+                if (!outcome.saved)
+                    return;
+                for (int i = 0; i < tabs_->count(); ++i) {
+                    if (auto *dash = qobject_cast<BiDashboardPane *>(tabs_->widget(i))) {
+                        dash->reloadFromDiskAndSelect(outcome.dashboardId);
+                        break;
+                    }
+                }
+                if (outcome.openDashboard) {
+                    openBiDashboard();
+                    for (int i = 0; i < tabs_->count(); ++i) {
+                        if (auto *dash = qobject_cast<BiDashboardPane *>(tabs_->widget(i))) {
+                            dash->reloadFromDiskAndSelect(outcome.dashboardId);
+                            tabs_->setCurrentIndex(i);
+                            break;
+                        }
+                    }
+                    dialog->close();
+                }
+            });
     }
-    tools->addWidget(new QLabel("分类列")); tools->addWidget(category, 1);
-    tools->addWidget(new QLabel("数值列")); tools->addWidget(metric, 1);
-    auto* save = new quesail::ui::Button("导出 PNG", "exportQuickBi");
-    tools->addWidget(save);
-    layout->addLayout(tools);
-    auto* chart = new ResultChart(std::move(result));
-    chart->setObjectName("quickResultChart");
+    chart->setResult(std::move(result));
     layout->addWidget(chart, 1);
-    auto* info = new QLabel("图表使用当前缓存结果，最多绘制前 24 条有数值的记录。");
-    info->setObjectName("muted");
-    layout->addWidget(info);
-    const auto update = [chart, category, metric] { chart->setColumns(category->currentIndex(), metric->currentIndex()); };
-    connect(category, QOverload<int>::of(&QComboBox::currentIndexChanged), dialog, update);
-    connect(metric, QOverload<int>::of(&QComboBox::currentIndexChanged), dialog, update);
-    connect(save, &QToolButton::clicked, dialog, [this, dialog, chart, context] {
-        const auto path = quesail::ui::chooseExportFile(dialog, "导出 BI 图表", context, "BI图表", "PNG (*.png)");
-        if (path.isEmpty()) return;
-        QSaveFile file(path);
-        if (!file.open(QIODevice::WriteOnly) || !chart->grab().save(&file, "PNG") || !file.commit())
-            showError("图表导出失败", file.errorString());
-    });
-    update();
     dialog->show();
 }
 

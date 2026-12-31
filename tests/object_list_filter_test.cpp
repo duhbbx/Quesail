@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "bi_dashboard_pane.hpp"
+#include "chart_view_widget.hpp"
 #include "chrome_buttons.hpp"
 #include "object_list_filter.hpp"
 #include "objects_pane.hpp"
@@ -11,6 +13,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QClipboard>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QLabel>
@@ -24,6 +27,7 @@
 #include <QStyleOptionComboBox>
 #include <QStyleOptionViewItem>
 #include <QTableView>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QToolButton>
 #include <QTreeWidget>
@@ -717,6 +721,263 @@ private slots:
                  qPrintable(QStringLiteral("selectPopupSearch firstIconX=%1").arg(selIconX)));
         selPicker.hidePopup();
         selPicker.close();
+    }
+
+    void objectsPaneShowsCommentColumnAndInspector() {
+        using namespace quesail;
+        ObjectsPane pane;
+        applyTheme(&pane);
+        ConnectionProfile profile;
+        profile.id = QStringLiteral("pg1");
+        profile.driver = DatabaseKind::PostgreSQL;
+        profile.name = QStringLiteral("PG Local");
+        CatalogNode folder;
+        folder.kind = QStringLiteral("views");
+        folder.database = QStringLiteral("app");
+        folder.schema = QStringLiteral("public");
+        folder.name = QStringLiteral("视图");
+        pane.setContext(profile, folder);
+
+        CatalogNode v1 = folder;
+        v1.kind = QStringLiteral("view");
+        v1.name = v1.object = QStringLiteral("v_active_users");
+        v1.detail = QStringLiteral("VIEW");
+        v1.comment = QStringLiteral("活跃用户视图");
+
+        CatalogNode v2 = v1;
+        v2.name = v2.object = QStringLiteral("v_empty_comment");
+        v2.comment.clear();
+
+        pane.setNodes({v1, v2}, true, false);
+        pane.resize(960, 480);
+        pane.show();
+        QApplication::processEvents();
+
+        auto *table = pane.findChild<QTableView *>(QStringLiteral("objectList"));
+        auto *filter = pane.findChild<QLineEdit *>(QStringLiteral("objectListFilter"));
+        QVERIFY(table && table->model() && filter);
+        QCOMPARE(table->model()->columnCount(), 5);
+        QCOMPARE(table->model()->headerData(4, Qt::Horizontal).toString(), QStringLiteral("注释"));
+
+        const auto m1 = table->model()->match(table->model()->index(0, 0), Qt::DisplayRole,
+                                              QStringLiteral("v_active_users"), 1, Qt::MatchExactly);
+        const auto m2 = table->model()->match(table->model()->index(0, 0), Qt::DisplayRole,
+                                              QStringLiteral("v_empty_comment"), 1, Qt::MatchExactly);
+        QCOMPARE(m1.size(), 1);
+        QCOMPARE(m2.size(), 1);
+        QCOMPARE(table->model()->index(m1.front().row(), 4).data().toString(), QStringLiteral("活跃用户视图"));
+        QCOMPARE(table->model()->index(m2.front().row(), 4).data().toString(), QStringLiteral("—"));
+
+        table->selectRow(m1.front().row());
+        QApplication::processEvents();
+        bool foundInInspector = false;
+        for (auto *label : pane.findChildren<QLabel *>(QStringLiteral("objectPropertyValue"))) {
+            if (label->text() == QStringLiteral("活跃用户视图")) {
+                foundInInspector = true;
+                break;
+            }
+        }
+        QVERIFY(foundInInspector);
+
+        filter->setText(QStringLiteral("活跃用户"));
+        QApplication::processEvents();
+        QCOMPARE(table->model()->rowCount(), 1);
+        QCOMPARE(table->model()->index(0, 0).data().toString(), QStringLiteral("v_active_users"));
+    }
+
+    void narrowSelectPopupFitsAllItemsWithoutEliding() {
+        using namespace quesail::ui;
+        QWidget host;
+        applyTheme(&host);
+        host.resize(400, 300);
+        host.show();
+
+        // Case A: mirrors Chart "类型" combo box (5 items, narrow closed width).
+        {
+            Select sel(&host);
+            sel.addItems({QStringLiteral("柱状图"), QStringLiteral("折线图"),
+                          QStringLiteral("面积图"), QStringLiteral("饼图"),
+                          QStringLiteral("散点图")});
+            sel.setGeometry(16, 16, 72, 28);
+            sel.show();
+            QApplication::processEvents();
+
+            sel.showPopup();
+            auto *popup = sel.view()->window();
+            QTRY_VERIFY(popup->isVisible());
+            QCOMPARE(popup->objectName(), QStringLiteral("selectPopup"));
+            QVERIFY2(popup->width() > sel.width(),
+                     qPrintable(QStringLiteral("popup=%1 sel=%2").arg(popup->width()).arg(sel.width())));
+            QFont f = sel.view()->font();
+            f.setWeight(QFont::DemiBold);
+            const int availableLabelW = popup->width() - 8 - 6 - 12 - 27;
+            const int textW = QFontMetrics(f).horizontalAdvance(QStringLiteral("柱状图"));
+            QVERIFY2(availableLabelW >= textW,
+                     qPrintable(QStringLiteral("labelW=%1 textW=%2 popupW=%3")
+                                    .arg(availableLabelW).arg(textW).arg(popup->width())));
+            sel.hidePopup();
+            QApplication::processEvents();
+        }
+
+        // Case B: long labels with < 6 items expand popup to avoid elision.
+        {
+            Select sel(&host);
+            const QString longest = QStringLiteral("PostgreSQL 16 (production-primary)");
+            sel.addItems({QStringLiteral("SQLite"), longest, QStringLiteral("MySQL 8")});
+            sel.setGeometry(16, 60, 80, 28);
+            sel.show();
+            QApplication::processEvents();
+
+            sel.showPopup();
+            auto *popup = sel.view()->window();
+            QTRY_VERIFY(popup->isVisible());
+            QFont f = sel.view()->font();
+            f.setWeight(QFont::DemiBold);
+            const int availableLabelW = popup->width() - 8 - 6 - 12 - 27;
+            const int textW = QFontMetrics(f).horizontalAdvance(longest);
+            QVERIFY2(availableLabelW >= textW,
+                     qPrintable(QStringLiteral("labelW=%1 textW=%2 popupW=%3")
+                                    .arg(availableLabelW).arg(textW).arg(popup->width())));
+            sel.hidePopup();
+            QApplication::processEvents();
+        }
+
+        // Case C: icon + text with < 6 items accounts for the 23px icon slot.
+        {
+            QPixmap px(16, 16);
+            px.fill(Qt::red);
+            const QIcon icon(px);
+            Select sel(&host);
+            sel.addItem(icon, QStringLiteral("柱状图对比"));
+            sel.addItem(icon, QStringLiteral("折线图趋势"));
+            sel.setGeometry(16, 104, 72, 28);
+            sel.show();
+            QApplication::processEvents();
+
+            sel.showPopup();
+            auto *popup = sel.view()->window();
+            QTRY_VERIFY(popup->isVisible());
+            QFont f = sel.view()->font();
+            f.setWeight(QFont::DemiBold);
+            const int availableLabelW = popup->width() - 8 - 6 - 12 - 23 - 27;
+            const int textW = QFontMetrics(f).horizontalAdvance(QStringLiteral("柱状图对比"));
+            QVERIFY2(availableLabelW >= textW,
+                     qPrintable(QStringLiteral("labelW=%1 textW=%2 popupW=%3")
+                                    .arg(availableLabelW).arg(textW).arg(popup->width())));
+            sel.hidePopup();
+            QApplication::processEvents();
+        }
+    }
+
+    void chartViewWidgetHandlesLargeValuesAndSetSpec() {
+        QueryResult result;
+        result.columns = QStringList{QStringLiteral("month"), QStringLiteral("amount")};
+        result.columnTypes = QStringList{QStringLiteral("text"), QStringLiteral("numeric")};
+        result.rows = {
+            {QStringLiteral("2026-12"), 784578408.0},
+            {QStringLiteral("2026-11"), 980369564.0},
+            {QStringLiteral("2026-10"), 1508542194.0},
+            {QStringLiteral("2026-09"), 1945512228.0},
+            {QStringLiteral("2026-08"), 1709393062.0},
+            {QStringLiteral("2026-07"), 1790379520.0},
+            {QStringLiteral("2026-06"), 2659714353.0},
+            {QStringLiteral("2026-05"), 2566756809.0},
+            {QStringLiteral("2026-04"), 2688293695.0},
+            {QStringLiteral("2026-03"), 2366437643.0},
+            {QStringLiteral("2026-02"), 1878333431.0},
+            {QStringLiteral("2026-01"), 2286793638.0}
+        };
+
+        ChartViewWidget chart;
+        chart.setObjectName(QStringLiteral("quickResultChart"));
+        chart.xColumnSelect()->setObjectName(QStringLiteral("biCategory"));
+        chart.yColumnSelect()->setObjectName(QStringLiteral("biMetric"));
+        chart.setResult(result);
+
+        auto *categoryCombo = chart.findChild<QComboBox *>(QStringLiteral("biCategory"));
+        auto *metricCombo = chart.findChild<QComboBox *>(QStringLiteral("biMetric"));
+        QVERIFY(categoryCombo && metricCombo);
+        QCOMPARE(categoryCombo->currentText(), QStringLiteral("month"));
+        QCOMPARE(metricCombo->currentText(), QStringLiteral("amount"));
+        QCOMPARE(chart.spec().xColumn, 0);
+        QCOMPARE(chart.spec().yColumn, 1);
+
+        const ChartKind kinds[] = {
+            ChartKind::Bar, ChartKind::HorizontalBar, ChartKind::StackedBar,
+            ChartKind::Line, ChartKind::Area, ChartKind::Donut,
+            ChartKind::Pie, ChartKind::Combo, ChartKind::Scatter, ChartKind::Kpi
+        };
+        for (const ChartKind kind : kinds) {
+            ChartSpec s = chart.spec();
+            s.kind = kind;
+            s.maxCategories = 200;
+            chart.setSpec(s);
+            QCOMPARE(chart.spec().kind, kind);
+            QCOMPARE(chart.spec().maxCategories, 200);
+
+            for (const QSize sz : {QSize(520, 320), QSize(940, 560)}) {
+                chart.resize(sz);
+                chart.show();
+                QApplication::processEvents();
+                const QPixmap pm = chart.grab();
+                QVERIFY(!pm.isNull());
+                QVERIFY(pm.width() > 0 && pm.height() > 0);
+            }
+        }
+
+        chart.applyRecommendation();
+        chart.setCompactMode(true);
+        const QPixmap compactPm = chart.grab();
+        QVERIFY(!compactPm.isNull());
+        chart.setCompactMode(false);
+    }
+
+    void biDashboardPaneSupportsV2CardsFiltersAndPresentationMode() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        BiDashboardPane pane(dir.filePath(QStringLiteral("bi.json")));
+
+        BiDashboard d;
+        d.id = QStringLiteral("dash-1");
+        d.name = QStringLiteral("Exec Overview");
+        d.params.push_back({QStringLiteral("days"), QStringLiteral("Days"), QStringLiteral("30"), QStringLiteral("30"),
+                            QStringList{QStringLiteral("7"), QStringLiteral("30")}});
+        BiDashboardCard kpi;
+        kpi.id = QStringLiteral("k1");
+        kpi.title = QStringLiteral("GMV");
+        kpi.cardType = BiCardType::Kpi;
+        kpi.colSpan = 4;
+        kpi.heightPx = 210;
+        d.cards.push_back(kpi);
+        BiDashboardCard md;
+        md.id = QStringLiteral("m1");
+        md.title = QStringLiteral("Notes");
+        md.cardType = BiCardType::Markdown;
+        md.colSpan = 8;
+        md.markdownContent = QStringLiteral("## Hello BI");
+        d.cards.push_back(md);
+        BiDashboardCard tbl;
+        tbl.id = QStringLiteral("t1");
+        tbl.title = QStringLiteral("Detail");
+        tbl.cardType = BiCardType::Table;
+        tbl.colSpan = 12;
+        d.cards.push_back(tbl);
+
+        pane.setDashboards({d});
+        pane.resize(1100, 760);
+        pane.show();
+        QApplication::processEvents();
+
+        auto *filterBar = pane.findChild<QFrame *>(QStringLiteral("biFilterBar"));
+        QVERIFY(filterBar && filterBar->isVisible());
+        pane.setPresentationMode(true);
+        QVERIFY(pane.isPresentationMode());
+        auto *pBar = pane.findChild<QWidget *>(QStringLiteral("biPresentationBar"));
+        QVERIFY(pBar && pBar->isVisible());
+        pane.setPresentationMode(false);
+        QVERIFY(!pane.isPresentationMode());
+        const QPixmap pm = pane.grab();
+        QVERIFY(!pm.isNull());
     }
 };
 
