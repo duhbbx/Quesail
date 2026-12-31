@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "editor.hpp"
+#include "editor_hover_preview.hpp"
 #include "editor_live_template_session.hpp"
 #include "fulltext_data_search_pane.hpp"
 #include "grid_fk_peek.hpp"
@@ -22,11 +23,14 @@
 #include "workspace_split_controller.hpp"
 #include "workspace_tabs.hpp"
 #include "quesail/database.hpp"
+#include "quesail/database_storage_usage.hpp"
 #include "quesail/fulltext_data_search.hpp"
 #include "quesail/local_store.hpp"
+#include "quesail/pii_compliance_scanner.hpp"
 #include "quesail/profile_store.hpp"
 #include "quesail/query_library_index.hpp"
 #include "quesail/query_snippets.hpp"
+#include "quesail/semantic_graph.hpp"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -1050,6 +1054,78 @@ private slots:
             QCoreApplication::sendEvent(&edit, &focusOut);
             QCOMPARE(edit.placeholderText(), expected);
         }
+    }
+
+    void hoverPreviewEnrichesFromSemanticGraph() {
+        quesail::SemanticGraph graph;
+        quesail::MetadataSnapshot snap;
+        snap.key = QStringLiteral("hover:p1");
+        snap.profileId = QStringLiteral("p1");
+        snap.database = QStringLiteral("app_db");
+        snap.schema = QStringLiteral("public");
+        snap.driver = quesail::DatabaseKind::PostgreSQL;
+
+        quesail::MetadataObject users;
+        users.kind = QStringLiteral("table");
+        users.name = QStringLiteral("users");
+        quesail::MetadataColumn uId;
+        uId.name = QStringLiteral("id");
+        uId.type = QStringLiteral("bigint");
+        users.columns.append(uId);
+        snap.objects.append(users);
+
+        quesail::MetadataObject view;
+        view.kind = QStringLiteral("view");
+        view.name = QStringLiteral("v_users");
+        view.definition = QStringLiteral("SELECT id AS uid FROM users");
+        snap.objects.append(view);
+
+        graph.ingestMetadataSnapshot(snap);
+        graph.ingestSnapshotViewLineage(snap);
+
+        quesail::DatabaseStorageSnapshot storage;
+        storage.profileId = QStringLiteral("p1");
+        storage.databaseScope = QStringLiteral("app_db");
+        storage.schemaScope = QStringLiteral("public");
+        quesail::StorageUsageItem st;
+        st.database = QStringLiteral("app_db");
+        st.schema = QStringLiteral("public");
+        st.name = QStringLiteral("users");
+        st.totalBytes = 1024 * 1024;
+        st.estimatedRows = 256;
+        storage.tables.append(st);
+        graph.attachStorageSnapshot(storage);
+
+        quesail::ComplianceScanReport pii;
+        pii.database = QStringLiteral("app_db");
+        pii.schema = QStringLiteral("public");
+        quesail::ComplianceFinding f;
+        f.schema = QStringLiteral("public");
+        f.table = QStringLiteral("users");
+        f.column = QStringLiteral("id");
+        f.kind = quesail::ComplianceFindingKind::ChinaIdCard;
+        f.risk = quesail::ComplianceRiskLevel::Critical;
+        f.matchedRows = 5;
+        pii.findings.append(f);
+        graph.attachComplianceReport(QStringLiteral("p1"), pii);
+
+        auto pv = quesail::ui::buildMetadataObjectHoverPreview(users);
+        auto primary = std::make_shared<quesail::MetadataSnapshot>(snap);
+        quesail::ui::enrichMetadataObjectHoverFromSemanticGraph(pv, &graph, users, primary);
+        QVERIFY(pv.body.contains(QStringLiteral("1.0 MB")));
+        QVERIFY(pv.body.contains(QStringLiteral("256")));
+        QVERIFY(pv.body.contains(QStringLiteral("china_id_card")));
+
+        quesail::EntityId viewCol;
+        viewCol.profileId = QStringLiteral("p1");
+        viewCol.database = QStringLiteral("app_db");
+        viewCol.schema = QStringLiteral("public");
+        viewCol.kind = quesail::EntityKind::Column;
+        viewCol.name = QStringLiteral("v_users");
+        viewCol.column = QStringLiteral("uid");
+        quesail::ui::DiagnosticCard::ObjectPreview colPv;
+        quesail::ui::enrichHoverPreviewFromSemanticGraph(colPv, &graph, viewCol);
+        QVERIFY(colPv.body.contains(QStringLiteral("public.users.id")));
     }
 };
 

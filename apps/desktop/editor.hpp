@@ -15,7 +15,7 @@
 #include "sql_workspace_usages_dialog.hpp"
 #include <functional>
 #include <optional>
-namespace quesail { struct CachedObjectName; struct ObjectIdentifierAtCursor; }
+namespace quesail { struct CachedObjectName; struct ObjectIdentifierAtCursor; class SemanticGraph; }
 namespace quesail::ui { class InlineFindBar; }
 namespace quesail::sql { enum class Dialect; }
 namespace quesail::sql::compiler { enum class RefactoringKind; }
@@ -237,6 +237,7 @@ public:
     void setSearchCompletionContext(SearchCompletionContext);
     void setMetadataSnapshot(quesail::MetadataSnapshotPtr,
                              QVector<quesail::MetadataSnapshotPtr> related = {});
+    void setSemanticGraph(const quesail::SemanticGraph *graph) { semanticGraph_ = graph; }
     void setHoverDdlPreviewEnabled(bool enabled) { hoverDdlPreviewEnabled_ = enabled; }
     void setLocateInNavigationEnabled(bool enabled) { canLocateInNavigation_ = enabled; }
     void setEmacsKeybindingsEnabled(bool enabled);
@@ -471,6 +472,7 @@ private:
     QString diagnosticDatabase_, diagnosticSchema_;
     quesail::MetadataSnapshotPtr compilerMetadata_;
     QVector<quesail::MetadataSnapshotPtr> compilerRelatedMetadata_;
+    const quesail::SemanticGraph *semanticGraph_ = nullptr;
     quesail::sql::compiler::SqlExtension extension_ = quesail::sql::compiler::SqlExtension::None;
     bool hoverDdlPreviewEnabled_ = true;
     bool canLocateInNavigation_ = false;

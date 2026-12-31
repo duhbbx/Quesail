@@ -250,6 +250,7 @@ void MetadataController::removeProfile(const QString &id) {
   authBlockedProfiles_.remove(id);
   profileRetryAt_.remove(id);
   profileFailures_.remove(id);
+  semanticGraph_.evictProfile(id);
   service_.removeMetadata(id);
 }
 
@@ -293,7 +294,10 @@ void MetadataController::updateEditorSnapshots(const Context &context) {
   // Editors can attach to a key after another tab started the read.
   const bool pending = !isolated && std::any_of(requests_.cbegin(), requests_.cend(),
       [&](const auto &request) { return request.key == context.key; });
-  for (auto *editor : context.editors) editor->setCompletionMetadataPending(pending);
+  for (auto *editor : context.editors) {
+    editor->setCompletionMetadataPending(pending);
+    editor->setSemanticGraph(&semanticGraph_);
+  }
   if (isolated) {
     if (context.tablePane)
       context.tablePane->setBaseMetadataSnapshot({});
@@ -383,6 +387,7 @@ void MetadataController::complete(const QString &requestId, const quesail::Metad
   }
   if (result.snapshot) {
     entry.snapshot = result.snapshot;
+    semanticGraph_.ingestMetadataSnapshot(*result.snapshot);
     snapshotOrder_.removeAll(request.key);
     snapshotOrder_ << request.key;
   }
@@ -813,6 +818,7 @@ int MetadataController::clearMemoryCache() {
   const int count = int(cache_.size());
   cache_.clear();
   snapshotOrder_.clear();
+  semanticGraph_.clear();
   for (int i = 0; i < tabs_.count(); ++i) {
     if (auto *pane = dynamic_cast<WorkspacePane *>(tabs_.widget(i))) {
       const auto context = contextFor(*pane);

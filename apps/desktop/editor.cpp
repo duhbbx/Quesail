@@ -3710,10 +3710,12 @@ bool SqlEditor::viewportEvent(QEvent *event) {
       };
       if (isRel && metadataObjectAt(pos)) {
         auto pv = quesail::ui::buildMetadataObjectHoverPreview(*metadataObjectAt(pos));
+        quesail::ui::enrichMetadataObjectHoverFromSemanticGraph(pv, semanticGraph_, *metadataObjectAt(pos), compilerMetadata_, diagnosticDatabase_, diagnosticSchema_);
         pv.onLocate = makeLocate(quesail::ui::buildLocateTargetForMetadataObject(*metadataObjectAt(pos), diagnosticDatabase_, diagnosticSchema_));
         diagnosticCard_->presentObject(pv, anchor);
       } else if (sym.info.kind == SK::Column) {
         auto pv = quesail::ui::buildColumnHoverPreview(sym.info, compilerMetadata_, compilerRelatedMetadata_, cursor.blockNumber() + 1, cursor.positionInBlock() + 1);
+        quesail::ui::enrichColumnHoverFromSemanticGraph(pv, semanticGraph_, sym.info, compilerMetadata_, diagnosticDatabase_, diagnosticSchema_);
         pv.onLocate = makeLocate(quesail::ui::buildLocateTargetForSymbol(sym.info, compilerMetadata_, compilerRelatedMetadata_, diagnosticDatabase_, diagnosticSchema_));
         diagnosticCard_->presentObject(pv, anchor);
       } else if (sym.info.kind != SK::None) {

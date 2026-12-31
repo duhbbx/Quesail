@@ -766,6 +766,8 @@ void PiiCompliancePane::applyScanReport(const quesail::ComplianceScanReport &rep
                 .arg(report.tablesScanned)
                 .arg(report.rowsSampled)
                 .arg(int(report.findings.size())));
+        if (const auto *prof = selectedProfile())
+            emit complianceReportReady(prof->id, report);
     }
 
     updateKpiCards();

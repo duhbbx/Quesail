@@ -2,8 +2,11 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "editor_hover_preview.hpp"
 #include "editor_lsp_session.hpp"
+#include "quesail/database_storage_usage.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/metadata_cache.hpp"
+#include "quesail/pii_compliance_scanner.hpp"
+#include "quesail/semantic_graph.hpp"
 #include "quesail/view_column_trace.hpp"
 #include "quesail/sql/compiler/symbol_info.hpp"
 #include <QSet>
@@ -742,6 +745,127 @@ bool enrichHoverPreviewFromLspSession(DiagnosticCard::ObjectPreview &preview,
         preview.copyText = copyLines.join(QLatin1Char('\n'));
     }
     return changed;
+}
+
+void enrichHoverPreviewFromSemanticGraph(DiagnosticCard::ObjectPreview &preview,
+                                         const quesail::SemanticGraph *graph,
+                                         const quesail::EntityId &entityId) {
+    if (!graph || !entityId.isValid())
+        return;
+
+    const quesail::EntitySemanticSummary summary = graph->summarizeEntity(entityId);
+    QStringList extraLines;
+
+    if (summary.node.has_value() && summary.node->storage.present) {
+        QString line = quesail::trText(QStringLiteral("总占用")) + QStringLiteral(": ") +
+                       quesail::formatUsageBytes(summary.node->storage.totalBytes);
+        if (summary.node->storage.estimatedRows >= 0) {
+            line += QStringLiteral(" · ") + quesail::trText(QStringLiteral("估算行数")) +
+                    QStringLiteral(": ") + QString::number(summary.node->storage.estimatedRows);
+        }
+        extraLines.append(line);
+    }
+
+    if (summary.node.has_value() && summary.node->governance.present) {
+        quesail::ComplianceRiskLevel risk = quesail::ComplianceRiskLevel::Low;
+        if (summary.node->governance.highestRisk == quesail::GovernanceSensitivity::Critical)
+            risk = quesail::ComplianceRiskLevel::Critical;
+        else if (summary.node->governance.highestRisk == quesail::GovernanceSensitivity::High)
+            risk = quesail::ComplianceRiskLevel::High;
+        else if (summary.node->governance.highestRisk == quesail::GovernanceSensitivity::Medium)
+            risk = quesail::ComplianceRiskLevel::Medium;
+        QString govLine = quesail::trText(QStringLiteral("隐私合规扫描")) + QStringLiteral(": ") +
+                          quesail::complianceRiskLevelLabel(risk);
+        if (!summary.node->governance.findingKinds.isEmpty()) {
+            govLine += QStringLiteral(" (") +
+                       summary.node->governance.findingKinds.join(QStringLiteral(", ")) +
+                       QLatin1Char(')');
+        }
+        extraLines.append(govLine);
+    }
+
+    if (entityId.kind == quesail::EntityKind::Column) {
+        const QVector<quesail::EntityId> origins = graph->traceViewColumnOrigins(entityId, 4);
+        if (!origins.isEmpty()) {
+            QStringList originLabels;
+            const int cap = qMin(4, int(origins.size()));
+            for (int i = 0; i < cap; ++i) {
+                const quesail::EntityId &o = origins.at(i);
+                const QString rel = o.schema.isEmpty() ? o.name : (o.schema + QLatin1Char('.') + o.name);
+                originLabels.append(o.column.isEmpty() ? rel : (rel + QLatin1Char('.') + o.column));
+            }
+            extraLines.append(quesail::trText(QStringLiteral("来源")) + QStringLiteral(": ") +
+                              originLabels.join(QStringLiteral(", ")));
+        }
+    }
+
+    if (!summary.directDependents.isEmpty()) {
+        extraLines.append(quesail::trText(QStringLiteral("依赖对象")) + QStringLiteral(": ") +
+                          QString::number(int(summary.directDependents.size())));
+    }
+
+    if (extraLines.isEmpty())
+        return;
+
+    const QString block = extraLines.join(QLatin1Char('\n'));
+    if (preview.body.isEmpty())
+        preview.body = block;
+    else
+        preview.body += QLatin1Char('\n') + block;
+    if (!preview.copyText.isEmpty())
+        preview.copyText += QLatin1Char('\n') + block;
+    else
+        preview.copyText = block;
+}
+
+void enrichMetadataObjectHoverFromSemanticGraph(DiagnosticCard::ObjectPreview &preview,
+                                                const quesail::SemanticGraph *graph,
+                                                const quesail::MetadataObject &obj,
+                                                const quesail::MetadataSnapshotPtr &primary,
+                                                const QString &defaultDatabase,
+                                                const QString &defaultSchema) {
+    if (!graph || !primary || primary->profileId.isEmpty())
+        return;
+    quesail::EntityId id;
+    id.profileId = primary->profileId;
+    id.database = obj.database.isEmpty()
+                      ? (primary->database.isEmpty() ? defaultDatabase : primary->database)
+                      : obj.database;
+    id.schema = obj.schema.isEmpty()
+                    ? (primary->schema.isEmpty() ? defaultSchema : primary->schema)
+                    : obj.schema;
+    id.kind = quesail::entityKindFromMetadataString(obj.kind);
+    id.name = obj.name;
+    enrichHoverPreviewFromSemanticGraph(preview, graph, id);
+}
+
+void enrichColumnHoverFromSemanticGraph(DiagnosticCard::ObjectPreview &preview,
+                                        const quesail::SemanticGraph *graph,
+                                        const quesail::sql::compiler::SymbolInfo &info,
+                                        const quesail::MetadataSnapshotPtr &primary,
+                                        const QString &defaultDatabase,
+                                        const QString &defaultSchema) {
+    if (!graph || !primary || primary->profileId.isEmpty())
+        return;
+    const QString colName = QString::fromStdString(info.name).trimmed();
+    const QString qual = QString::fromStdString(info.qualifiedName).trimmed();
+    if (colName.isEmpty() || qual.isEmpty())
+        return;
+    const QStringList parts = qual.split(QLatin1Char('.'), Qt::SkipEmptyParts);
+    if (parts.size() < 2)
+        return;
+    quesail::EntityId id;
+    id.profileId = primary->profileId;
+    id.database = (parts.size() >= 4)
+                      ? parts.at(parts.size() - 4)
+                      : (primary->database.isEmpty() ? defaultDatabase : primary->database);
+    id.schema = (parts.size() >= 3)
+                    ? parts.at(parts.size() - 3)
+                    : (primary->schema.isEmpty() ? defaultSchema : primary->schema);
+    id.kind = quesail::EntityKind::Column;
+    id.name = parts.at(parts.size() - 2);
+    id.column = parts.at(parts.size() - 1);
+    enrichHoverPreviewFromSemanticGraph(preview, graph, id);
 }
 
 } // namespace quesail::ui

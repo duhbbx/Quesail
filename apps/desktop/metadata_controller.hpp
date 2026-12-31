@@ -1,6 +1,7 @@
 #pragma once
 
 #include "quesail/metadata_cache.hpp"
+#include "quesail/semantic_graph.hpp"
 #include <QHash>
 #include <QObject>
 #include <QSet>
@@ -27,6 +28,8 @@ public:
                                         const QString &schema) const;
   quesail::MetadataSnapshotPtr assistantSnapshot(const quesail::ConnectionProfile &,
                                                   const QString &database, const QString &schema) const;
+  quesail::SemanticGraph &semanticGraph() { return semanticGraph_; }
+  const quesail::SemanticGraph &semanticGraph() const { return semanticGraph_; }
   QVector<quesail::MetadataSnapshotPtr> cachedSnapshots() const;
   bool requestAssistantObjects(const quesail::ConnectionProfile &, const QString &database, const QString &schema);
   void removeProfile(const QString &id);
@@ -77,6 +80,7 @@ private:
   QHash<QString, qint64> profileRetryAt_;
   QHash<QString, int> profileFailures_;
   QStringList snapshotOrder_;
+  quesail::SemanticGraph semanticGraph_;
 
   Context contextFor(const WorkspacePane &) const;
   quesail::MetadataSnapshotPtr snapshot(const QString &key) const;

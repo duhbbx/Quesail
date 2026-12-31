@@ -8,6 +8,11 @@
 #include <optional>
 #include <string>
 
+namespace quesail {
+class SemanticGraph;
+struct EntityId;
+}
+
 namespace quesail::sql::compiler {
 struct SymbolInfo;
 }
@@ -33,5 +38,20 @@ std::optional<quesail::CachedObjectName> buildLocateTargetForSymbol(const quesai
 bool enrichHoverPreviewFromLspSession(DiagnosticCard::ObjectPreview &preview,
                                       const std::string &uri,
                                       std::size_t byteOffset);
+void enrichHoverPreviewFromSemanticGraph(DiagnosticCard::ObjectPreview &preview,
+                                         const quesail::SemanticGraph *graph,
+                                         const quesail::EntityId &entityId);
+void enrichMetadataObjectHoverFromSemanticGraph(DiagnosticCard::ObjectPreview &preview,
+                                                const quesail::SemanticGraph *graph,
+                                                const quesail::MetadataObject &obj,
+                                                const quesail::MetadataSnapshotPtr &primary,
+                                                const QString &defaultDatabase = {},
+                                                const QString &defaultSchema = {});
+void enrichColumnHoverFromSemanticGraph(DiagnosticCard::ObjectPreview &preview,
+                                        const quesail::SemanticGraph *graph,
+                                        const quesail::sql::compiler::SymbolInfo &info,
+                                        const quesail::MetadataSnapshotPtr &primary,
+                                        const QString &defaultDatabase = {},
+                                        const QString &defaultSchema = {});
 
 } // namespace quesail::ui

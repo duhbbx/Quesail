@@ -48,6 +48,8 @@ signals:
                          const QString &profileId,
                          const QString &database,
                          const QString &schema);
+    void complianceReportReady(const QString &profileId,
+                               const quesail::ComplianceScanReport &report);
 
 protected:
     void changeEvent(QEvent *event) override;

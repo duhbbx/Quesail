@@ -11,6 +11,7 @@
 #include "database_storage_pane.hpp"
 #include "fulltext_data_search_pane.hpp"
 #include "connection_controller.hpp"
+#include "metadata_controller.hpp"
 #include "navigation_pane.hpp"
 #include "quesail/local_store.hpp"
 #include <QJsonDocument>
@@ -393,6 +394,11 @@ void openPiiCompliancePane(MainWindow *window) {
                      [window](const QString &sql, const QString &pid, const QString &db, const QString &schema) {
                          window->newQuery(sql, pid, db, quesail::WorkspaceTabKind::Query, schema);
                      });
+    QObject::connect(pane, &PiiCompliancePane::complianceReportReady, window,
+                     [window](const QString &pid, const quesail::ComplianceScanReport &report) {
+                         if (window->metadata_)
+                             window->metadata_->semanticGraph().attachComplianceReport(pid, report);
+                     });
     window->addWorkspaceTab(pane, quesail::trText(QStringLiteral("隐私合规扫描")),
                             quickActionIcon(QuickActionIcon::Protection));
 }
@@ -474,9 +480,11 @@ void openDatabaseStoragePane(MainWindow *window,
             if (monitor)
                 monitor->updatePolicy(policy);
         },
-        [monitor](const quesail::DatabaseStorageSnapshot &snap) {
+        [window, monitor](const quesail::DatabaseStorageSnapshot &snap) {
             if (monitor)
                 monitor->ingestSnapshot(snap, false);
+            if (window && window->metadata_)
+                window->metadata_->semanticGraph().attachStorageSnapshot(snap);
         },
         effectiveProfileId, effectiveDatabase, effectiveSchema, window);
     QObject::connect(pane, &DatabaseStoragePane::openTableRequested, window,
