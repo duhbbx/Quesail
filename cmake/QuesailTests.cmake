@@ -96,6 +96,7 @@ quesail_add_core_test(quesail-change-plan-card-tests quesail-change-plan-card
 set_property(TARGET quesail-change-plan-card-tests PROPERTY AUTORCC ON)
 set_tests_properties(quesail-change-plan-card PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 quesail_add_core_test(quesail-rpc-contracts-tests quesail-rpc-contracts SOURCES tests/rpc_contracts_test.cpp)
+quesail_add_core_test(quesail-engine-tests quesail-engine SOURCES tests/quesail_engine_test.cpp TIMEOUT 30)
 quesail_add_desktop_test(quesail-search-index-ux-tests quesail-search-index-ux SOURCES tests/search_index_ux_test.cpp PCH)
 quesail_add_core_test(quesail-query-history-tests quesail-query-history SOURCES tests/query_history_test.cpp)
 quesail_add_core_test(quesail-xlsx-codec-tests quesail-xlsx-codec SOURCES tests/xlsx_codec_test.cpp)

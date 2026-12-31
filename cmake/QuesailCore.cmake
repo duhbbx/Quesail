@@ -11,6 +11,7 @@ set(quesail_core_sources
     include/quesail/query_service.hpp
     include/quesail/web_workbench.hpp
     include/quesail/worker_protocol.hpp
+    include/quesail/quesail_engine.hpp
     include/quesail/mq_workbench.hpp
     include/quesail/ai_agent.hpp
     include/quesail/ai_local_cli.hpp
@@ -267,6 +268,7 @@ set(quesail_core_sources
     src/core/capability_catalog.cpp
     src/core/change_plan_pipeline.cpp
     src/core/rpc_contract_adapters.cpp
+    src/core/quesail_engine.cpp
     src/core/database_storage_memory.cpp
     src/core/storage_waste_advisor.cpp
     src/core/snowflake_dba.cpp
