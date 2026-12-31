@@ -11,6 +11,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/duhbbx/Quesail?style=for-the-badge&label=License&labelColor=111827&color=2563eb" alt="Apache 2.0" /></a>
   <a href="https://github.com/duhbbx/Quesail/stargazers"><img src="https://img.shields.io/github/stars/duhbbx/Quesail?style=for-the-badge&label=Stars&labelColor=111827&color=f59e0b" alt="GitHub Stars" /></a>
   <a href="https://github.com/duhbbx/Quesail/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/duhbbx/Quesail/build.yml?style=for-the-badge&label=CI&labelColor=111827&color=16a34a" alt="CI Status" /></a>
+  <a href="#零遥测与隐私承诺"><img src="https://img.shields.io/badge/%E9%81%A5%E6%B5%8B%E4%B8%8A%E6%8A%A5-%E9%9B%B6%E6%94%B6%E9%9B%86-10b981?style=for-the-badge&labelColor=111827" alt="零遥测、零数据上报" /></a>
 </p>
 
 <p>
@@ -59,7 +60,7 @@
 
 </div>
 
-Quesail 是一套基于同一 **SQL Compiler v2 与多引擎驱动内核** 构建的 **原生跨平台桌面工作台（C++20 / Qt Widgets）** 与 **私有化企业级 Web 数据库平台（React + Go + C++ Worker）**。在统一体验中管理关系型、分析型、国产信创/分布式、NoSQL、图/向量、时序、消息队列、SSH 堡垒机与对象存储连接——既满足个人开发者的极致本地效率，也覆盖团队级的变更审批、权限管控、审计合规与 AI 协作。
+Quesail 是一套基于同一 **SQL Compiler v2 与多引擎驱动内核** 构建的 **原生跨平台桌面工作台（C++20 / Qt Widgets）** 与 **私有化企业级 Web 数据库平台（React + Go + C++ Worker）**，坚持 **本地优先、零遥测、零数据上报**。在统一体验中管理关系型、分析型、国产信创/分布式、NoSQL、图/向量、时序、消息队列、SSH 堡垒机与对象存储连接——既满足个人开发者的极致本地效率，也覆盖团队级的变更审批、权限管控、审计合规与 AI 协作。
 
 ## 界面截图
 
@@ -191,6 +192,13 @@ docker pull duhbbx/quesail-web:slim
 - **本地 MCP 服务与 `quesail-cli`** — 通过 `stdio` 与本地回环 HTTP（Bearer Token 鉴权）提供 Model Context Protocol（MCP）服务，并附带 Agent Skill（[skills/quesail/SKILL.md](skills/quesail/SKILL.md)）。
 - **细粒度权限管控** — 按连接独立配置访问级别（`Disabled`、`Schema`、`ReadOnly`、`DataWrite`、`FullAccess`）、分库作用域限制、审计日志记录与桌面工作台联动（`quesail_open_object`、`quesail_open_sql_draft`）。
 - **全连接类型 MCP 工具集** — 覆盖 SQL 目录/模式/对象/DDL/依赖/搜索/执行计划/查询/采样/执行/快照会话，以及 Redis/Valkey、MongoDB/DocumentDB、通用命令与服务引擎、远程 SSH/SFTP 专用工具集。
+
+### 零遥测与隐私承诺
+
+- **零遥测、零埋点、零后台上报** — 不收集任何使用统计、行为埋点、设备指纹或自动崩溃上报数据，无任何第三方统计 SDK。
+- **本地优先，适配内网与隔离环境** — 连接配置、SQL 脚本、执行历史与 ER 模型仅保存于本地（或企业自托管 Web 服务端），无外联依赖，满足金融、政企与信创安全准入要求。
+- **外联完全透明可控** — 除连接你配置的数据库、使用自有密钥直连 AI 模型（BYOK）以及可在设置中关闭的版本更新检查外，绝不主动发起任何外部网络请求。
+- **排障诊断完全自主** — 仅在你主动需要时，通过本地日志或脱敏诊断包（`scripts/export-diagnostic-bundle.py`）手动导出、审阅后分享，杜绝暗箱传出。
 
 ### 工作区安全、SSH 运维、对象存储、主题与多语言
 

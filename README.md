@@ -11,6 +11,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/duhbbx/Quesail?style=for-the-badge&label=License&labelColor=111827&color=2563eb" alt="Apache 2.0" /></a>
   <a href="https://github.com/duhbbx/Quesail/stargazers"><img src="https://img.shields.io/github/stars/duhbbx/Quesail?style=for-the-badge&label=Stars&labelColor=111827&color=f59e0b" alt="GitHub Stars" /></a>
   <a href="https://github.com/duhbbx/Quesail/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/duhbbx/Quesail/build.yml?style=for-the-badge&label=CI&labelColor=111827&color=16a34a" alt="CI Status" /></a>
+  <a href="#privacy--zero-telemetry"><img src="https://img.shields.io/badge/Telemetry-Zero-10b981?style=for-the-badge&labelColor=111827" alt="Zero Telemetry" /></a>
 </p>
 
 <p>
@@ -59,7 +60,7 @@
 
 </div>
 
-Quesail is a **native cross-platform database & infrastructure workbench (C++20 / Qt Widgets)** and a **self-hosted enterprise Web database platform (React + Go + C++ worker)** powered by the same SQL Compiler v2 and multi-engine driver kernel. Manage relational, analytical, regional/distributed, NoSQL, graph, vector, time-series, streaming, SSH/bastion, and object-storage connections — from a local desktop workspace or across your team with full change governance, RBAC, audit trails, and AI assistance.
+Quesail is a **native cross-platform database & infrastructure workbench (C++20 / Qt Widgets)** and a **self-hosted enterprise Web database platform (React + Go + C++ worker)** powered by the same SQL Compiler v2 and multi-engine driver kernel — **local-first, with zero telemetry and zero data upload**. Manage relational, analytical, regional/distributed, NoSQL, graph, vector, time-series, streaming, SSH/bastion, and object-storage connections — from a local desktop workspace or across your team with full change governance, RBAC, audit trails, and AI assistance.
 
 ## Screenshots
 
@@ -191,6 +192,13 @@ docker pull duhbbx/quesail-web:slim
 - **Local MCP server & `quesail-cli`** — Expose Quesail over MCP (`stdio` and loopback HTTP with Bearer token) alongside the bundled Agent Skill ([skills/quesail/SKILL.md](skills/quesail/SKILL.md)).
 - **Fine-grained access control** — Per-connection levels (`Disabled`, `Schema`, `ReadOnly`, `DataWrite`, `FullAccess`), per-database scoping, audit logging, and desktop handoff (`quesail_open_object`, `quesail_open_sql_draft`).
 - **Full-category MCP toolsets** — Catalog, schema, object, DDL, dependency, search, explain, query, sample, statement, and snapshot tools across SQL engines, plus dedicated Redis/Valkey, MongoDB/DocumentDB, universal command/service, and SSH/SFTP toolsets.
+
+### Privacy & Zero Telemetry
+
+- **Zero telemetry, zero tracking, zero background upload** — No usage analytics, behavioral tracking, device fingerprinting, automatic crash reporting, or third-party analytics SDKs.
+- **Local-first & air-gap friendly** — Connection profiles, SQL scripts, query history, and ER models stay strictly on your machine (or your self-hosted Web server), ready for finance, government, and restricted-network environments.
+- **Transparent, user-controlled networking** — Outside of connecting to your own databases, calling your configured AI provider directly (BYOK), and an optional update check that can be disabled in Settings, Quesail makes no outbound network requests.
+- **User-initiated diagnostics only** — Troubleshooting uses local logs or the redacted diagnostic bundle exporter (`scripts/export-diagnostic-bundle.py`), which you can review before sharing.
 
 ### Workspace Security, SSH, Object Storage, Themes & Localization
 
