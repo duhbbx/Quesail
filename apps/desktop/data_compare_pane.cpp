@@ -467,8 +467,6 @@ DataComparePane::DataComparePane(
     sourceConnection_->setObjectName(QStringLiteral("dataSourceConnection"));
     sourceDb_ = makeEditableNsSelect(QStringLiteral("dataSourceDatabase"), quesail::trText(QStringLiteral("数据库")));
     sourceSchema_ = makeEditableNsSelect(QStringLiteral("dataSourceSchema"), QStringLiteral("Schema"));
-    sourceRefreshNs_ = new quesail::ui::Button(QStringLiteral("刷新"), QStringLiteral("refreshDataSourceNamespaces"),
-                                               quesail::ui::QuickActionIcon::Refresh, topCard);
     sourceTable_ = new quesail::ui::Select(topCard);
     sourceTable_->setObjectName(QStringLiteral("dataSourceTable"));
     sourceConnection_->setMinimumWidth(170);
@@ -481,8 +479,6 @@ DataComparePane::DataComparePane(
     targetConnection_->setObjectName(QStringLiteral("dataTargetConnection"));
     targetDb_ = makeEditableNsSelect(QStringLiteral("dataTargetDatabase"), quesail::trText(QStringLiteral("数据库")));
     targetSchema_ = makeEditableNsSelect(QStringLiteral("dataTargetSchema"), QStringLiteral("Schema"));
-    targetRefreshNs_ = new quesail::ui::Button(QStringLiteral("刷新"), QStringLiteral("refreshDataTargetNamespaces"),
-                                               quesail::ui::QuickActionIcon::Refresh, topCard);
     targetTable_ = new quesail::ui::Select(topCard);
     targetTable_->setObjectName(QStringLiteral("dataTargetTable"));
     targetConnection_->setMinimumWidth(170);
@@ -497,19 +493,17 @@ DataComparePane::DataComparePane(
     endpointGrid->addWidget(sourceConnection_, 0, 1);
     endpointGrid->addWidget(sourceDb_, 0, 2);
     endpointGrid->addWidget(sourceSchema_, 0, 3);
-    endpointGrid->addWidget(sourceRefreshNs_, 0, 4);
-    endpointGrid->addWidget(sourceTable_, 0, 5);
+    endpointGrid->addWidget(sourceTable_, 0, 4);
     endpointGrid->addWidget(targetBadge, 1, 0);
     endpointGrid->addWidget(targetConnection_, 1, 1);
     endpointGrid->addWidget(targetDb_, 1, 2);
     endpointGrid->addWidget(targetSchema_, 1, 3);
-    endpointGrid->addWidget(targetRefreshNs_, 1, 4);
-    endpointGrid->addWidget(targetTable_, 1, 5);
-    endpointGrid->addWidget(swapSidesButton_, 0, 6, 2, 1, Qt::AlignVCenter);
+    endpointGrid->addWidget(targetTable_, 1, 4);
+    endpointGrid->addWidget(swapSidesButton_, 0, 5, 2, 1, Qt::AlignVCenter);
     endpointGrid->setColumnStretch(1, 3);
     endpointGrid->setColumnStretch(2, 2);
     endpointGrid->setColumnStretch(3, 2);
-    endpointGrid->setColumnStretch(5, 3);
+    endpointGrid->setColumnStretch(4, 3);
     topLayout->addLayout(endpointGrid);
 
     auto *optionsRow = new QHBoxLayout;
@@ -766,8 +760,6 @@ DataComparePane::DataComparePane(
         connect(le, &QLineEdit::editingFinished, this, [this] { onEndpointSchemaChanged(Side::Source); });
     if (auto *le = targetSchema_->lineEdit())
         connect(le, &QLineEdit::editingFinished, this, [this] { onEndpointSchemaChanged(Side::Target); });
-    connect(sourceRefreshNs_, &QToolButton::clicked, this, [this] { refreshEndpointNamespaces(Side::Source, true); });
-    connect(targetRefreshNs_, &QToolButton::clicked, this, [this] { refreshEndpointNamespaces(Side::Target, true); });
     connect(swapSidesButton_, &QToolButton::clicked, this, &DataComparePane::swapSides);
 
     connect(sourceTable_, QOverload<int>::of(&QComboBox::currentIndexChanged),

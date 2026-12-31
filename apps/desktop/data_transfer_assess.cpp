@@ -403,8 +403,8 @@ void DataTransferPane::promptCustomTargetSchema() {
 void DataTransferPane::rebuildMultiSchemaMenu() {
     multiSchemaMenu_->clear();
     if (discoveredSourceSchemas_.isEmpty()) {
-        auto *emptyAct = multiSchemaMenu_->addAction(QStringLiteral("请先点击「加载 Schema」"));
-        emptyAct->setEnabled(false);
+        auto *act = multiSchemaMenu_->addAction(quesail::trText(schemaDiscoveryThread_ ? QStringLiteral("正在加载 Schema") : QStringLiteral("认证并加载 Schema")));
+        act->setEnabled(!schemaDiscoveryThread_); if (!schemaDiscoveryThread_) connect(act, &QAction::triggered, this, [this] { loadSourceSchemas(false); });
         return;
     }
 

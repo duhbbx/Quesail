@@ -346,7 +346,6 @@ private:
     quesail::ui::Button *multiSchemaButton_ = nullptr;
     QMenu *multiSchemaMenu_ = nullptr;
     QSet<QString> checkedSourceSchemas_;
-    quesail::ui::Button *loadSchemasButton_ = nullptr;
     quesail::ui::Button *swapButton_ = nullptr;
     quesail::ui::Select *targetConnSelect_ = nullptr;
     quesail::ui::ContextSelect *targetSchemaSelect_ = nullptr;

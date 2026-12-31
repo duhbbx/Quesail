@@ -158,12 +158,10 @@ private:
     quesail::ui::Select *sourceConnection_ = nullptr;
     quesail::ui::Select *sourceDb_ = nullptr;
     quesail::ui::Select *sourceSchema_ = nullptr;
-    quesail::ui::Button *sourceRefreshNs_ = nullptr;
     quesail::ui::Select *sourceTable_ = nullptr;
     quesail::ui::Select *targetConnection_ = nullptr;
     quesail::ui::Select *targetDb_ = nullptr;
     quesail::ui::Select *targetSchema_ = nullptr;
-    quesail::ui::Button *targetRefreshNs_ = nullptr;
     quesail::ui::Select *targetTable_ = nullptr;
     quesail::ui::Button *swapSidesButton_ = nullptr;
 
@@ -237,6 +235,9 @@ private:
     QString lastAutoTargetSchema_;
     quint64 sourceNsSeq_ = 0;
     quint64 targetNsSeq_ = 0;
+    bool sourceNsNeedsAuth_ = false;
+    bool targetNsNeedsAuth_ = false;
+    bool nsAuthHooked_ = false;
     quesail::Cancellation sourceNsCancel_;
     quesail::Cancellation targetNsCancel_;
     quint64 sourceTableGen_ = 0;

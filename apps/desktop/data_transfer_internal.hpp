@@ -14,6 +14,7 @@
 #include "object_list_filter.hpp"
 #include "search_highlights.hpp"
 #include "quesail/ai_profiles.hpp"
+#include "quesail/credentials.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/sql/compiler/worker_stack.hpp"
@@ -137,13 +138,11 @@ inline void configureFixedElidedSelect(quesail::ui::Select *combo, int fixedWidt
 inline bool canAutoLoadMigrationProfileSilently(const std::optional<quesail::ConnectionProfile> &prof) {
     if (!prof)
         return false;
-    const bool hasSilentCreds = prof->secretsLoaded || prof->savePassword ||
-                                prof->credentialSource != quesail::CredentialSource::Prompt ||
-                                quesail::isFileDatabase(prof->driver);
-    if (!hasSilentCreds)
+    quesail::ConnectionProfile copy = *prof;
+    if (!quesail::tryPrepareSilentCredentials(copy))
         return false;
-    return quesail::isFileDatabase(prof->driver) || !prof->host.trimmed().isEmpty() ||
-           !prof->jdbcConnectionUrl.trimmed().isEmpty() || !prof->http.url.trimmed().isEmpty();
+    return quesail::isFileDatabase(copy.driver) || !copy.host.trimmed().isEmpty() ||
+           !copy.jdbcConnectionUrl.trimmed().isEmpty() || !copy.http.url.trimmed().isEmpty();
 }
 
 inline void populateSourceSchemaSelector(quesail::ui::ContextSelect *sourceSelect,

@@ -1,4 +1,5 @@
 #include "data_generator_pane.hpp"
+#include "scope_catalog_service.hpp"
 #include "data_generator_multi_table.hpp"
 #include "data_generator_rule_helpers.hpp"
 
@@ -359,8 +360,6 @@ void DataGeneratorPane::buildUi() {
         edit->setClearButtonEnabled(true);
     }
 
-    loadSchemaBtn_ = new Button(QStringLiteral("读取结构"), QStringLiteral("dgLoadSchemaBtn"), QuickActionIcon::Refresh, topCard_);
-
     topLayout->addWidget(connLbl);
     topLayout->addWidget(connectionSelect_, 2);
     topLayout->addWidget(engineBadge_);
@@ -370,7 +369,6 @@ void DataGeneratorPane::buildUi() {
     topLayout->addWidget(schemaSelect_, 1);
     topLayout->addWidget(objectLabel_);
     topLayout->addWidget(objectSelect_, 2);
-    topLayout->addWidget(loadSchemaBtn_);
     topCardLayout->addLayout(topLayout);
 
     auto *presetBar = new QHBoxLayout;
@@ -708,6 +706,12 @@ void DataGeneratorPane::buildUi() {
     root->addLayout(bottomRow);
 
     connect(connectionSelect_, qOverload<int>(&QComboBox::currentIndexChanged), this, &DataGeneratorPane::onConnectionChanged);
+    connect(&quesail::ui::ScopeCatalogService::instance(), &quesail::ui::ScopeCatalogService::profileAuthenticated,
+            this, [this](const QString &pid) {
+                if (!pid.isEmpty() && pid == currentProfileId() && !running_ &&
+                    ((scopeSelect_ && scopeSelect_->count() == 0) || (objectSelect_ && objectSelect_->count() == 0)))
+                    loadScopesAsync(scopeSelect_ ? scopeSelect_->currentText().trimmed() : QString{});
+            });
     connect(scopeSelect_, qOverload<int>(&QComboBox::currentIndexChanged), this, &DataGeneratorPane::onScopeChanged);
     connect(schemaSelect_, qOverload<int>(&QComboBox::currentIndexChanged), this, &DataGeneratorPane::onSchemaFilterChanged);
     connect(objectSelect_, &QComboBox::currentTextChanged, this, &DataGeneratorPane::onTargetObjectChanged);
@@ -715,8 +719,15 @@ void DataGeneratorPane::buildUi() {
             this, &DataGeneratorPane::onTargetObjectSelected);
     connect(objectSelect_, qOverload<int>(&QComboBox::currentIndexChanged),
             this, &DataGeneratorPane::onTargetObjectSelected);
-    connect(loadSchemaBtn_, &QToolButton::clicked,
-            this, [this] { loadTargetSchemaAsync(true); });
+    if (auto *edit = objectSelect_->lineEdit())
+        connect(edit, &QLineEdit::editingFinished, this, [this] {
+            if (running_ || isMultiTableMode() || applyingPreset_ || !objectSelect_) return;
+            const QString objText = objectSelect_->currentText().trimmed();
+            if (objText.isEmpty()) return;
+            const QString key = currentProfileId() + QLatin1Char('\n') + (scopeSelect_ ? scopeSelect_->currentText() : QString()) + QLatin1Char('\n') + objText;
+            if ((loadingSchema_ || relTableLoaded_) && activeSchemaRequestKey_ == key) return;
+            loadTargetSchemaAsync(false);
+        });
     connect(addFieldBtn_, &QToolButton::clicked, this, [this] {
         addCustomFieldRow({QStringLiteral("custom_field"), QStringLiteral("keyword"),
                            QStringLiteral("series"), QStringLiteral("val_"), 0});
@@ -2059,7 +2070,6 @@ void DataGeneratorPane::updateActionStates() {
     addFieldBtn_->setEnabled(!busy && !multiMode && !(relationalCustom && relTableLoaded_));
     removeFieldBtn_->setEnabled(!busy && !multiMode && !(relationalCustom && relTableLoaded_));
     resetFieldsBtn_->setEnabled(!busy && !multiMode);
-    loadSchemaBtn_->setEnabled(!running_ && !multiMode && !currentProfileId().isEmpty() && !objectSelect_->currentText().trimmed().isEmpty());
     fieldsTable_->setEnabled(!multiMode || relTableLoaded_);
     previewBtn_->setEnabled(!busy && (multiMode ? checkedMulti > 0 : fieldsTable_->rowCount() > 0));
     runBtn_->setEnabled(!busy && (multiMode ? checkedMulti > 0 : fieldsTable_->rowCount() > 0));

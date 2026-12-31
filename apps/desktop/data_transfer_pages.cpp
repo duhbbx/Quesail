@@ -1,4 +1,5 @@
 #include "data_transfer_internal.hpp"
+#include "scope_catalog_service.hpp"
 
 using namespace quesail::desktop::data_transfer_detail;
 
@@ -450,11 +451,7 @@ void DataTransferPane::buildPageConnectAssess() {
                                                  QStringLiteral("transferMultiSchemaBtn"),
                                                  endpointCard);
     multiSchemaMenu_ = quesail::ui::attachToolbarMenu(multiSchemaButton_, Qt::AlignLeft);
-
-    loadSchemasButton_ = new quesail::ui::Button(QStringLiteral("加载 Schema"),
-                                                 QStringLiteral("transferLoadSchemas"),
-                                                 quesail::ui::QuickActionIcon::Refresh,
-                                                 endpointCard);
+    connect(multiSchemaMenu_, &QMenu::aboutToShow, this, [this] { if (discoveredSourceSchemas_.isEmpty()) rebuildMultiSchemaMenu(); });
 
     swapButton_ = new quesail::ui::Button(QStringLiteral("交换"),
                                           QStringLiteral("swapTransferEndpoints"),
@@ -489,7 +486,6 @@ void DataTransferPane::buildPageConnectAssess() {
     grid->addWidget(srcSchemaLbl, 0, 2);
     grid->addWidget(sourceSchemaSelect_, 0, 3);
     grid->addWidget(multiSchemaButton_, 0, 4);
-    grid->addWidget(loadSchemasButton_, 0, 5);
 
     grid->addWidget(dstConnLbl, 1, 0);
     grid->addWidget(targetConnSelect_, 1, 1);
@@ -719,6 +715,11 @@ void DataTransferPane::buildPageConnectAssess() {
         scheduleAutoLoadSchemasIfReady(discoveredTargetSchemas_.isEmpty() ? SchemaDiscoveryScope::Both
                                                                           : SchemaDiscoveryScope::SourceOnly);
     });
+    connect(&quesail::ui::ScopeCatalogService::instance(), &quesail::ui::ScopeCatalogService::profileAuthenticated, this, [this](const QString &pid) {
+        const bool isSrc = (!pid.isEmpty() && pid == currentProfileId(Side::Source) && discoveredSourceSchemas_.isEmpty());
+        const bool isDst = (!pid.isEmpty() && pid == currentProfileId(Side::Target) && discoveredTargetSchemas_.isEmpty());
+        if (isSrc || isDst) scheduleAutoLoadSchemasIfReady((isSrc && isDst) ? SchemaDiscoveryScope::Both : (isSrc ? SchemaDiscoveryScope::SourceOnly : SchemaDiscoveryScope::TargetOnly));
+    });
     connect(targetConnSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
         onConnectionChanged(Side::Target);
         invalidateAssessmentResults();
@@ -750,7 +751,6 @@ void DataTransferPane::buildPageConnectAssess() {
         refreshTargetInspection();
         updateActionStates();
     });
-    connect(loadSchemasButton_, &QToolButton::clicked, this, [this] { loadSourceSchemas(false); });
     connect(newTargetSchemaButton_, &QToolButton::clicked, this, &DataTransferPane::promptCustomTargetSchema);
     connect(swapButton_, &QToolButton::clicked, this, &DataTransferPane::swapSides);
     connect(resumeCheckpointButton_, &QToolButton::clicked, this, &DataTransferPane::resumeSelectedCheckpoint);
@@ -2361,7 +2361,6 @@ void DataTransferPane::updateActionStates() {
     if (sourceConnSelect_) sourceConnSelect_->setEnabled(editable);
     if (sourceSchemaSelect_) sourceSchemaSelect_->setEnabled(editable && sourceSchemaSelect_->count() > 0);
     if (multiSchemaButton_) multiSchemaButton_->setEnabled(editable && hasSource);
-    if (loadSchemasButton_) loadSchemasButton_->setEnabled(editable && hasSource);
     if (targetConnSelect_) targetConnSelect_->setEnabled(editable);
     if (targetSchemaSelect_) targetSchemaSelect_->setEnabled(editable && targetSchemaSelect_->count() > 0);
     if (newTargetSchemaButton_) newTargetSchemaButton_->setEnabled(editable && hasTarget);

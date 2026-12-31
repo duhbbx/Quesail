@@ -12,6 +12,7 @@
 #include "query_pane.hpp"
 #include "query_session_controller.hpp"
 #include "database_job.hpp"
+#include "scope_catalog_service.hpp"
 #include "database_action_form.hpp"
 #include "dictionary_wizard.hpp"
 #include "workspace_pane.hpp"
@@ -1045,12 +1046,9 @@ public:
         ui::setButtonIcon(search_, ui::QuickActionIcon::Search, Qt::white);
         search_->setProperty("primary", true);
         stop_ = new ui::Button("停止", "stopDatabaseSearch", ui::QuickActionIcon::Stop);
-        refreshNamespaces_ = new ui::Button("刷新目录", "refreshDatabaseSearchNamespaces", ui::QuickActionIcon::Refresh);
-        refreshNamespaces_->setToolTip("刷新数据库和 Schema 列表");
         buttons->addWidget(search_);
         buttons->addWidget(stop_);
         buttons->addStretch();
-        buttons->addWidget(refreshNamespaces_);
         form->addRow(buttons);
         criteriaHint_ = new QLabel;
         criteriaHint_->setObjectName("databaseSearchCriteriaHint");
@@ -1114,6 +1112,7 @@ public:
             node.object : node.schema;
         loadScope(node.database, startingPath);
         updateControls();
+        QTimer::singleShot(0, this, [this] { refreshNamespaceChoices(false); });
         connect(connection_, QOverload<int>::of(&QComboBox::currentIndexChanged),
                 this, [this] {
                     liveDatabases_.reset();
@@ -1136,17 +1135,6 @@ public:
         connect(schema_, &QComboBox::currentTextChanged, this, [this] {
             resetResults();
             updateControls();
-        });
-        connect(refreshNamespaces_, &QToolButton::clicked, this, [this] {
-            const auto driver = drivers_.value(profileId);
-            if (supportsVectorService(driver)) {
-                refreshVectorCatalog_ = true;
-                if (!vectorUsesDatabaseNamespace(driver)) {
-                    if (search_->isEnabled()) search();
-                    return;
-                }
-            }
-            refreshNamespaceChoices(true);
         });
         scope_->changed = [this] { resetResults(); updateControls(); };
         connect(excludeSystem_, &QCheckBox::toggled, this, &DatabaseSearchPane::resetResults);
@@ -1213,7 +1201,6 @@ public:
         namespaceNeedsCredentials_ = false;
         const auto cancel = namespaceCancel_ = cancellation();
         setNamespaceStatus("正在读取目录…");
-        refreshNamespaces_->setEnabled(false);
         runDatabaseJob(this, [profile = *profile, controls, key, authenticate, cancel] {
             return readSearchNamespaces(profile, controls, key.second, authenticate, cancel);
         }, [this, key, cancel](std::optional<SearchNamespaceResult> result, const QString& error) {
@@ -1231,13 +1218,12 @@ public:
                 const auto details = result ? result->error : error;
                 namespaceNeedsCredentials_ = result && result->needsCredentials;
                 if (namespaceNeedsCredentials_)
-                    setNamespaceStatus("连接需要验证，点击“刷新目录”后读取。");
+                    setNamespaceStatus("连接需要验证，点击查找或切换连接后读取。");
                 else if (!details.isEmpty())
                     setNamespaceStatus("目录读取失败，可重试。", details);
                 else
                     setNamespaceStatus({});
             }
-            refreshNamespaces_->setEnabled(!cancel_);
             if (std::exchange(namespaceReloadPending_, false)) {
                 requestedNamespace_ = {};
                 refreshNamespaceChoices();
@@ -1399,8 +1385,6 @@ private:
             label->setText(databaseTitle);
         if (auto* header=model_->horizontalHeaderItem(3); header && header->text()!=databaseTitle)
             header->setText(databaseTitle);
-        refreshNamespaces_->setVisible(hasDatabase || hasSchema || supportsVectorService(drivers_.value(profileId)));
-        refreshNamespaces_->setEnabled(!active && !namespaceCancel_);
         namespaceStatus_->setVisible(hasDatabase || hasSchema);
         database_->setVisible(hasDatabase);
         databaseLabel_->setVisible(hasDatabase);
@@ -1558,7 +1542,7 @@ private:
     QWidget* matchGroup_;
     QButtonGroup* modes_;
     ui::TextInput *term_;
-    ui::Button *search_, *stop_, *toggleCriteria_, *refreshNamespaces_;
+    ui::Button *search_, *stop_, *toggleCriteria_;
     QLabel *status_, *namespaceStatus_, *criteriaHint_;
     QWidget *databaseLabel_, *schemaLabel_;
     ui::ObjectGrid *grid_;
@@ -1803,6 +1787,8 @@ void MainWindow::openDatabaseSearch(const QString& id, const quesail::CatalogNod
                               quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Search, false));
     tabs_->setCurrentWidget(pane);
     connect(&service_, &quesail::QueryService::connectionStatesChanged, pane, &DatabaseSearchPane::retryNamespaceChoices);
+    connect(&quesail::ui::ScopeCatalogService::instance(), &quesail::ui::ScopeCatalogService::profileAuthenticated,
+            pane, [pane](const QString &pid) { pane->retryNamespaceChoices(QStringList{pid}); });
     if (autoConnectOnStartup_ || restoredState.isEmpty())
         QTimer::singleShot(0, pane, [pane] { pane->refreshNamespaceChoices(); });
 }

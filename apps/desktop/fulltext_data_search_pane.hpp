@@ -115,7 +115,6 @@ private:
     Select *databaseSelect_ = nullptr;
     QLabel *schemaLabel_ = nullptr;
     Select *schemaSelect_ = nullptr;
-    Button *loadTablesBtn_ = nullptr;
     TextInput *tableFilterInput_ = nullptr;
     Button *selectAllBtn_ = nullptr;
     Button *clearAllBtn_ = nullptr;

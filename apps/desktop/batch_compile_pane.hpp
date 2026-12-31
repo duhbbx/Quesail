@@ -72,7 +72,8 @@ private:
     void populateConnections();
     void onConnectionChanged();
     void onDatabaseChanged();
-    void loadScopeCatalog(ScopeStage stage, bool preserveSelection = false);
+    void cancelScopeCatalog();
+    bool loadScopeCatalog(ScopeStage stage, bool preserveSelection = false, bool silent = false);
     void startLoadObjects();
     void startCompile(bool onlyInvalid);
     void stopOperation();
@@ -117,7 +118,6 @@ private:
     QLabel *schemaLabel_ = nullptr;
     quesail::ui::MultiSelectComboBox *schemaSelect_ = nullptr;
     quesail::ui::CheckBox *includeSystemCheck_ = nullptr;
-    quesail::ui::Button *refreshScopeButton_ = nullptr;
     quesail::ui::Button *loadButton_ = nullptr;
 
     quesail::ui::Select *statusFilterSelect_ = nullptr;
@@ -146,6 +146,9 @@ private:
 
     QPointer<QThread> activeThread_;
     quesail::Cancellation activeCancel_;
+    quesail::Cancellation scopeCancel_;
+    quint64 scopeRequestSeq_ = 0;
+    bool scopeNeedsAuth_ = false;
     bool busy_ = false;
     bool externalBusy_ = false;
     bool autoLoadAfterScope_ = false;

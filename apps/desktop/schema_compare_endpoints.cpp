@@ -2,14 +2,15 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "schema_compare_pane.hpp"
 #include "background_job.hpp"
+#include "catalog_surface_spec.hpp"
 #include "components.hpp"
+#include "scope_catalog_service.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/credentials.hpp"
 #include "quesail/database.hpp"
 #include "quesail/database_scope.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/profile_store.hpp"
-#include "quesail/secret_store.hpp"
 
 #include <QLineEdit>
 #include <QMetaObject>
@@ -24,67 +25,18 @@ namespace {
 
 using K = quesail::DatabaseKind;
 
-struct CompareNamespaceSupport {
-    bool hasDatabase = false;
-    bool hasSchema = false;
-};
+using CompareNamespaceSupport = quesail::ScopeNamespaceSpec;
 
 CompareNamespaceSupport namespaceSupportFor(const quesail::ConnectionProfile &profile) {
-    const K kind = profile.driver;
-    if (quesail::isFileDatabase(kind) && kind != K::DuckDb)
-        return {false, true};
-    if (kind == K::DuckDb || kind == K::YashanDb || kind == K::MogDb ||
-        kind == K::Oracle || kind == K::OceanBaseOracle || kind == K::Dameng) {
-        return {false, true};
-    }
-    if (quesail::isMySqlFamily(kind) || quesail::isAnalyticalMySql(kind) ||
-        kind == K::GreatSql || kind == K::GoldenDb || kind == K::TdSql ||
-        kind == K::PolarDbMySql || kind == K::PolarDbX || kind == K::Impala) {
-        return {true, false};
-    }
-    if (quesail::usesNativePostgres(kind) || quesail::usesPostgresDatabaseCatalogJdbc(kind) ||
-        quesail::usesGaussCatalog(kind) || kind == K::SQLServer || kind == K::Db2 ||
-        kind == K::Snowflake || kind == K::DatabricksSql || quesail::isTrinoFamily(kind) ||
-        quesail::isInterSystems(kind) || quesail::usesSparkObjectDialect(kind) ||
-        kind == K::CockroachDb || kind == K::YugabyteDb || kind == K::TimescaleDb) {
-        return {true, !profile.http.enabled};
-    }
-    return {!quesail::usesSchemaAtConnection(kind), quesail::usesSchemaAtConnection(kind)};
+    return quesail::scopeNamespaceSpec(profile);
 }
 
 QStringList extractDatabaseChoices(const QVector<quesail::CatalogNode> &nodes) {
-    QStringList out;
-    for (const auto &n : nodes) {
-        const bool isDb = (n.kind == QLatin1String("database") ||
-                           n.kind == QLatin1String("redisDatabase") ||
-                           n.kind == QLatin1String("vectorDatabase") ||
-                           n.kind == QLatin1String("nacosNamespace"));
-        const QString val = n.database.trimmed();
-        if (isDb && !val.isEmpty() && !out.contains(val))
-            out.append(val);
-    }
-    std::sort(out.begin(), out.end(), [](const QString &a, const QString &b) {
-        return a.compare(b, Qt::CaseInsensitive) < 0;
-    });
-    return out;
+    return quesail::ui::ScopeCatalogService::extractDatabaseNames(nodes);
 }
 
 QStringList extractSchemaChoices(const QVector<quesail::CatalogNode> &nodes, const QString &databaseFilter) {
-    QStringList out;
-    const QString dbTrim = databaseFilter.trimmed();
-    for (const auto &n : nodes) {
-        if (n.kind != QLatin1String("schema"))
-            continue;
-        if (!dbTrim.isEmpty() && !n.database.isEmpty() && n.database != dbTrim)
-            continue;
-        const QString val = n.schema.trimmed().isEmpty() ? n.name.trimmed() : n.schema.trimmed();
-        if (!val.isEmpty() && !out.contains(val))
-            out.append(val);
-    }
-    std::sort(out.begin(), out.end(), [](const QString &a, const QString &b) {
-        return a.compare(b, Qt::CaseInsensitive) < 0;
-    });
-    return out;
+    return quesail::ui::ScopeCatalogService::extractSchemaNames(nodes, databaseFilter);
 }
 
 QStringList selectStringList(quesail::ui::Select *field) {
@@ -139,23 +91,7 @@ void setEditableSelectTextOnly(quesail::ui::Select *field, const QString &text) 
 }
 
 bool missingSilentCredentials(quesail::ConnectionProfile &profile) {
-    if (quesail::isFileDatabase(profile.driver))
-        return false;
-    quesail::useSessionCredentialsOnly(profile);
-    if (quesail::hasRememberedSecrets(profile) && !profile.secretsLoaded)
-        quesail::loadConnectionSecrets(profile);
-    const bool missingDb = profile.password.isEmpty() &&
-                           profile.credentialSource != quesail::CredentialSource::Passwordless &&
-                           !quesail::usesExternalDatabaseAuth(profile);
-    const bool missingSsh = profile.ssh.enabled && profile.ssh.password.isEmpty() &&
-                            (profile.ssh.authentication == quesail::SshAuthentication::Password ||
-                             profile.ssh.authentication == quesail::SshAuthentication::PasswordAndKey);
-    const bool missingHttp = profile.http.enabled && profile.http.authentication &&
-                             profile.http.password.isEmpty();
-    const bool missingKeystore = profile.driver == K::Dameng && profile.tls &&
-                                 profile.ssl.damengKeystorePassword.isEmpty();
-    return missingDb || missingSsh || missingHttp || missingKeystore ||
-           profile.credentialSource == quesail::CredentialSource::LocalDocker;
+    return !quesail::tryPrepareSilentCredentials(profile);
 }
 
 } // namespace
@@ -244,15 +180,12 @@ void SchemaComparePane::updateEndpointFieldStates(Side side) {
     const auto profOpt = findProfile(currentProfileId(side));
     auto *dbSel = (side == Side::Source) ? sourceDbSelect_ : targetDbSelect_;
     auto *schemaSel = (side == Side::Source) ? sourceSchemaSelect_ : targetSchemaSelect_;
-    auto *refreshBtn = (side == Side::Source) ? sourceRefreshNsButton_ : targetRefreshNsButton_;
     if (!dbSel || !schemaSel)
         return;
 
     const CompareNamespaceSupport sup = profOpt ? namespaceSupportFor(*profOpt) : CompareNamespaceSupport{false, false};
     dbSel->setEnabled(!locked && sup.hasDatabase);
     schemaSel->setEnabled(!locked && sup.hasSchema);
-    if (refreshBtn)
-        refreshBtn->setEnabled(!locked && profOpt.has_value() && (sup.hasDatabase || sup.hasSchema));
 
     if (auto *le = dbSel->lineEdit()) {
         le->setPlaceholderText(sup.hasDatabase
@@ -349,6 +282,16 @@ void SchemaComparePane::applyEndpointNamespaceChoices(Side side,
 }
 
 void SchemaComparePane::refreshEndpointNamespaces(Side side, bool allowPrompt) {
+    if (!nsAuthHooked_) {
+        nsAuthHooked_ = true;
+        connect(&quesail::ui::ScopeCatalogService::instance(), &quesail::ui::ScopeCatalogService::profileAuthenticated,
+                this, [this](const QString &pid) {
+                    if (sourceNsNeedsAuth_ && pid == currentProfileId(Side::Source))
+                        refreshEndpointNamespaces(Side::Source, false);
+                    if (targetNsNeedsAuth_ && pid == currentProfileId(Side::Target))
+                        refreshEndpointNamespaces(Side::Target, false);
+                });
+    }
     const QString profId = currentProfileId(side);
     const auto profOpt = findProfile(profId);
     if (!profOpt)
@@ -357,6 +300,7 @@ void SchemaComparePane::refreshEndpointNamespaces(Side side, bool allowPrompt) {
     if (!sup.hasDatabase && !sup.hasSchema)
         return;
 
+    bool &needsAuth = (side == Side::Source) ? sourceNsNeedsAuth_ : targetNsNeedsAuth_;
     quesail::ConnectionProfile workProfile = *profOpt;
     if (allowPrompt) {
         auto auth = authenticateProfile(profId);
@@ -364,8 +308,10 @@ void SchemaComparePane::refreshEndpointNamespaces(Side side, bool allowPrompt) {
             return;
         workProfile = *auth;
     } else if (missingSilentCredentials(workProfile)) {
+        needsAuth = true;
         return;
     }
+    needsAuth = false;
 
     auto &activeCancel = (side == Side::Source) ? sourceNsCancel_ : targetNsCancel_;
     auto &seq = (side == Side::Source) ? sourceNsSeq_ : targetNsSeq_;
@@ -374,80 +320,42 @@ void SchemaComparePane::refreshEndpointNamespaces(Side side, bool allowPrompt) {
     const auto cancel = activeCancel = quesail::cancellation();
     const quint64 mySeq = ++seq;
     const QString selectedDb = currentDatabase(side);
-
-    struct NsOutcome {
-        QStringList databases;
-        QStringList schemas;
-        bool hasDbResult = false;
-        bool hasSchemaResult = false;
-    };
-    auto outcome = std::make_shared<NsOutcome>();
+    const QString targetDb = selectedDb.isEmpty() ? workProfile.database : selectedDb;
     QPointer<SchemaComparePane> guard(this);
 
-    auto *thread = quesail::ui::createGuardedThread(
-        "schema_compare_ns",
-        [workProfile, sup, selectedDb, cancel, outcome]() mutable {
-            workProfile.advanced.initialSql.clear();
-            if (quesail::isFileDatabase(workProfile.driver))
-                workProfile.readOnly = true;
-            auto db = quesail::connectDatabase(workProfile);
-            if (!db || cancel->load())
-                return;
-
-            quesail::CatalogNode root;
-            root.database = workProfile.database;
-            const auto rootCat = quesail::loadCatalog(*db, workProfile, root, cancel);
-            if (cancel->load() || !rootCat.error.isEmpty())
-                return;
-
-            if (sup.hasDatabase) {
-                outcome->databases = extractDatabaseChoices(rootCat.nodes);
-                outcome->hasDbResult = true;
-            }
-            if (sup.hasSchema && !cancel->load()) {
-                quesail::CatalogResult schemaCat = rootCat;
-                if (sup.hasDatabase) {
-                    const QString targetDb = selectedDb.isEmpty() ? workProfile.database : selectedDb;
-                    if (!targetDb.isEmpty()) {
-                        quesail::CatalogNode dbNode;
-                        dbNode.kind = QStringLiteral("database");
-                        dbNode.database = targetDb;
-                        dbNode.name = targetDb;
-                        if (workProfile.database != targetDb) {
-                            workProfile = quesail::scopeDatabase(std::move(workProfile), dbNode);
-                            db = quesail::connectDatabase(workProfile);
-                            if (!db || cancel->load())
-                                return;
-                        }
-                        schemaCat = quesail::loadCatalog(*db, workProfile, dbNode, cancel);
-                    }
-                }
-                if (!cancel->load() && schemaCat.error.isEmpty()) {
-                    outcome->schemas = extractSchemaChoices(schemaCat.nodes, selectedDb);
-                    outcome->hasSchemaResult = true;
-                }
-            }
-        });
-
-    connect(thread, &QThread::finished, this, [guard, side, profId, mySeq, cancel, outcome] {
-        if (!guard)
+    auto fetchSchemasFn = [guard, side, profId, mySeq, cancel, workProfile, targetDb]() {
+        if (!guard || cancel->load() || guard->currentProfileId(side) != profId)
             return;
-        auto &curSeq = (side == Side::Source) ? guard->sourceNsSeq_ : guard->targetNsSeq_;
-        auto &curCancel = (side == Side::Source) ? guard->sourceNsCancel_ : guard->targetNsCancel_;
-        if (curSeq == mySeq)
-            curCancel.reset();
-        if (cancel->load() || curSeq != mySeq || guard->currentProfileId(side) != profId)
-            return;
-        if (outcome->hasDbResult || outcome->hasSchemaResult) {
-            guard->applyEndpointNamespaceChoices(side,
-                                                 outcome->databases,
-                                                 outcome->schemas,
-                                                 outcome->hasDbResult,
-                                                 outcome->hasSchemaResult);
-        }
-    });
-    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-    thread->start();
+        quesail::ui::ScopeCatalogService::instance().fetchSchemas(
+            workProfile, targetDb, false, guard.data(),
+            [guard, side, profId, mySeq, cancel](const quesail::ui::ScopeListResult &sres) {
+                if (!guard || cancel->load() || sres.cancelled || !sres.error.isEmpty())
+                    return;
+                const quint64 curSeq = (side == Side::Source) ? guard->sourceNsSeq_ : guard->targetNsSeq_;
+                if (curSeq != mySeq || guard->currentProfileId(side) != profId)
+                    return;
+                guard->applyEndpointNamespaceChoices(side, {}, sres.items, false, true);
+            },
+            cancel);
+    };
+
+    if (sup.hasDatabase) {
+        quesail::ui::ScopeCatalogService::instance().fetchDatabases(
+            workProfile, false, this,
+            [guard, side, profId, mySeq, cancel, sup, targetDb, fetchSchemasFn](const quesail::ui::ScopeListResult &dres) {
+                if (!guard || cancel->load() || dres.cancelled || !dres.error.isEmpty())
+                    return;
+                const quint64 curSeq = (side == Side::Source) ? guard->sourceNsSeq_ : guard->targetNsSeq_;
+                if (curSeq != mySeq || guard->currentProfileId(side) != profId)
+                    return;
+                guard->applyEndpointNamespaceChoices(side, dres.items, {}, true, false);
+                if (sup.hasSchema && !targetDb.isEmpty())
+                    fetchSchemasFn();
+            },
+            cancel);
+    } else if (sup.hasSchema) {
+        fetchSchemasFn();
+    }
 }
 
 void SchemaComparePane::swapSides() {

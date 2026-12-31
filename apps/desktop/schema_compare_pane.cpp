@@ -496,11 +496,6 @@ SchemaComparePane::SchemaComparePane(
                                            quesail::trText(QStringLiteral("数据库")));
     sourceSchemaSelect_ = makeEditableNsSelect(QStringLiteral("schemaSourceSchema"),
                                                QStringLiteral("Schema"));
-    sourceRefreshNsButton_ = new quesail::ui::Button(QStringLiteral("刷新"),
-                                                     QStringLiteral("refreshSchemaSourceNamespaces"),
-                                                     quesail::ui::QuickActionIcon::Refresh,
-                                                     topCard_);
-    sourceRefreshNsButton_->setToolTip(quesail::trText(QStringLiteral("刷新")));
 
     swapButton_ = new quesail::ui::Button(QStringLiteral("交换"), QStringLiteral("swapSchemaSides"),
                                           quesail::ui::QuickActionIcon::Compare, topCard_);
@@ -518,23 +513,16 @@ SchemaComparePane::SchemaComparePane(
                                            quesail::trText(QStringLiteral("数据库")));
     targetSchemaSelect_ = makeEditableNsSelect(QStringLiteral("schemaTargetSchema"),
                                                QStringLiteral("Schema"));
-    targetRefreshNsButton_ = new quesail::ui::Button(QStringLiteral("刷新"),
-                                                     QStringLiteral("refreshSchemaTargetNamespaces"),
-                                                     quesail::ui::QuickActionIcon::Refresh,
-                                                     topCard_);
-    targetRefreshNsButton_->setToolTip(quesail::trText(QStringLiteral("刷新")));
 
     endpointGrid->addWidget(srcLabel, 0, 0);
     endpointGrid->addWidget(sourceConnSelect_, 0, 1);
     endpointGrid->addWidget(sourceDbSelect_, 0, 2);
     endpointGrid->addWidget(sourceSchemaSelect_, 0, 3);
-    endpointGrid->addWidget(sourceRefreshNsButton_, 0, 4);
     endpointGrid->addWidget(dstLabel, 1, 0);
     endpointGrid->addWidget(targetConnSelect_, 1, 1);
     endpointGrid->addWidget(targetDbSelect_, 1, 2);
     endpointGrid->addWidget(targetSchemaSelect_, 1, 3);
-    endpointGrid->addWidget(targetRefreshNsButton_, 1, 4);
-    endpointGrid->addWidget(swapButton_, 0, 5, 2, 1, Qt::AlignVCenter);
+    endpointGrid->addWidget(swapButton_, 0, 4, 2, 1, Qt::AlignVCenter);
     endpointGrid->setColumnStretch(1, 3);
     endpointGrid->setColumnStretch(2, 2);
     endpointGrid->setColumnStretch(3, 2);
@@ -752,10 +740,6 @@ SchemaComparePane::SchemaComparePane(
     if (auto *le = targetDbSelect_->lineEdit()) {
         connect(le, &QLineEdit::editingFinished, this, [this] { onDatabaseCommitted(Side::Target); });
     }
-    connect(sourceRefreshNsButton_, &QToolButton::clicked, this,
-            [this] { refreshEndpointNamespaces(Side::Source, true); });
-    connect(targetRefreshNsButton_, &QToolButton::clicked, this,
-            [this] { refreshEndpointNamespaces(Side::Target, true); });
     connect(swapButton_, &QToolButton::clicked, this, &SchemaComparePane::swapSides);
     connect(compareButton_, &QPushButton::clicked, this, &SchemaComparePane::startCompare);
     connect(stopButton_, &QToolButton::clicked, this, &SchemaComparePane::stopOperation);

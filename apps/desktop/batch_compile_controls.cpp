@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "batch_compile_controls.hpp"
 
+#include "catalog_surface_spec.hpp"
 #include "compile_error_locator.hpp"
 #include "components.hpp"
 #include "popup_surface.hpp"
@@ -31,29 +32,10 @@
 namespace quesail::ui {
 
 BatchCompileNamespaceCaps batchCompileNamespaceCapsForDriver(DatabaseKind driver) {
-    using K = DatabaseKind;
-    if (driver == K::Firebird || driver == K::Access || driver == K::SQLite)
-        return {false, false};
-    if (isInterSystems(driver))
-        return {true, true};
-    if (isMySqlFamily(driver) || isAnalyticalMySql(driver) ||
-        driver == K::GoldenDb || driver == K::TdSql)
-        return {true, false};
-    const bool sparkCatalog = usesSparkObjectDialect(driver);
-    const bool postgresDbCatalogJdbc =
-        driver == K::GaussDb || driver == K::Kingbase || driver == K::UxDb;
-    const bool schemaAtRoot = driver != K::Kylin && !sparkCatalog &&
-        (usesSchemaAtConnection(driver) || isManualJdbc(driver) ||
-         driver == K::DuckDb || driver == K::IvorySql) &&
-        !hasGaussDatabaseNode(driver) &&
-        driver != K::Snowflake && driver != K::DatabricksSql && !postgresDbCatalogJdbc;
-    if (schemaAtRoot)
-        return {false, true};
-    const bool hasSchema = isSpanner(driver) || driver == K::KwDb || driver == K::Kylin ||
-        sparkCatalog || usesNativePostgres(driver) || isTrinoFamily(driver) ||
-        driver == K::SQLServer || hasGaussDatabaseNode(driver) || postgresDbCatalogJdbc ||
-        driver == K::Snowflake || driver == K::DatabricksSql || isGenericJdbc(driver);
-    return {true, hasSchema};
+    ConnectionProfile profile;
+    profile.driver = driver;
+    const auto spec = scopeNamespaceSpec(profile);
+    return {spec.hasDatabase, spec.hasSchema};
 }
 
 QString formatBatchCompileDiagnosticsBody(const CatalogNode &node,

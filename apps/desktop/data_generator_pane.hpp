@@ -149,7 +149,6 @@ private:
     quesail::ui::Select *schemaSelect_ = nullptr;
     QLabel *objectLabel_ = nullptr;
     quesail::ui::Select *objectSelect_ = nullptr;
-    quesail::ui::Button *loadSchemaBtn_ = nullptr;
     quesail::ui::Select *presetSelect_ = nullptr;
     quesail::ui::Button *savePresetBtn_ = nullptr;
     quesail::ui::Button *loadPresetBtn_ = nullptr;

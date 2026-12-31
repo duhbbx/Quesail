@@ -2,7 +2,9 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "fulltext_data_search_pane.hpp"
 
+#include "catalog_surface_spec.hpp"
 #include "connection_categories.hpp"
+#include "scope_catalog_service.hpp"
 #include "task_scope.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/credentials.hpp"
@@ -30,49 +32,14 @@ namespace {
 
 using K = quesail::DatabaseKind;
 
-struct NamespaceSupport {
-    bool hasDatabase = false;
-    bool hasSchema = false;
-};
+using NamespaceSupport = quesail::ScopeNamespaceSpec;
 
 NamespaceSupport namespaceSupportFor(const quesail::ConnectionProfile &profile) {
-    const K kind = profile.driver;
-    if (quesail::isFileDatabase(kind) && kind != K::DuckDb)
-        return {false, false};
-    if (kind == K::DuckDb || kind == K::YashanDb || kind == K::MogDb ||
-        kind == K::Oracle || kind == K::OceanBaseOracle || kind == K::Dameng) {
-        return {false, true};
-    }
-    if (quesail::isMySqlFamily(kind) || quesail::isAnalyticalMySql(kind) ||
-        kind == K::GreatSql || kind == K::GoldenDb || kind == K::TdSql ||
-        kind == K::PolarDbMySql || kind == K::PolarDbX || kind == K::Impala) {
-        return {true, false};
-    }
-    if (quesail::usesNativePostgres(kind) || quesail::usesPostgresDatabaseCatalogJdbc(kind) ||
-        quesail::usesGaussCatalog(kind) || kind == K::SQLServer || kind == K::Db2 ||
-        kind == K::Snowflake || kind == K::DatabricksSql || quesail::isTrinoFamily(kind) ||
-        quesail::isInterSystems(kind) || quesail::usesSparkObjectDialect(kind) ||
-        kind == K::CockroachDb || kind == K::YugabyteDb || kind == K::TimescaleDb) {
-        return {true, !profile.http.enabled};
-    }
-    return {!quesail::usesSchemaAtConnection(kind), quesail::usesSchemaAtConnection(kind)};
+    return quesail::scopeNamespaceSpec(profile);
 }
 
 QStringList extractDatabaseChoices(const QVector<quesail::CatalogNode> &nodes) {
-    QStringList out;
-    for (int i = 0; i < int(nodes.size()); ++i) {
-        const auto &n = nodes.at(i);
-        const bool isDb = (n.kind == QLatin1String("database") ||
-                           n.kind == QLatin1String("redisDatabase") ||
-                           n.kind == QLatin1String("vectorDatabase"));
-        const QString val = n.database.trimmed().isEmpty() ? n.name.trimmed() : n.database.trimmed();
-        if (isDb && !val.isEmpty() && !out.contains(val))
-            out.append(val);
-    }
-    std::sort(out.begin(), out.end(), [](const QString &a, const QString &b) {
-        return a.compare(b, Qt::CaseInsensitive) < 0;
-    });
-    return out;
+    return ScopeCatalogService::extractDatabaseNames(nodes);
 }
 
 QStringList extractSchemaChoices(const QVector<quesail::CatalogNode> &nodes,
@@ -127,19 +94,8 @@ QString formatDisplayTable(const quesail::CatalogNode &node, bool includeSchema)
 }
 
 bool needsSilentCredentialsMissing(const quesail::ConnectionProfile &base) {
-    if (quesail::isFileDatabase(base.driver))
-        return false;
     quesail::ConnectionProfile p = base;
-    quesail::useSessionCredentialsOnly(p);
-    if (quesail::hasRememberedSecrets(p) && !p.secretsLoaded)
-        quesail::loadConnectionSecrets(p);
-    const bool missingDb = p.password.isEmpty() &&
-                           p.credentialSource != quesail::CredentialSource::Passwordless &&
-                           !quesail::usesExternalDatabaseAuth(p);
-    const bool missingSsh = p.ssh.enabled && p.ssh.password.isEmpty() &&
-                            (p.ssh.authentication == quesail::SshAuthentication::Password ||
-                             p.ssh.authentication == quesail::SshAuthentication::PasswordAndKey);
-    return missingDb || missingSsh || p.credentialSource == quesail::CredentialSource::LocalDocker;
+    return !quesail::tryPrepareSilentCredentials(p);
 }
 
 } // namespace
@@ -191,16 +147,12 @@ FullTextDataSearchPane::FullTextDataSearchPane(
     schemaSelect_->setMinimumWidth(140);
     schemaSelect_->addItem(quesail::trText(QStringLiteral("全部 Schema")), QString{});
 
-    loadTablesBtn_ = new Button(quesail::trText(QStringLiteral("刷新表列表")),
-                                QStringLiteral("ftdsLoadTables"), QuickActionIcon::Refresh, this);
-
     scopeRow->addWidget(connLabel);
     scopeRow->addWidget(connectionSelect_, 2);
     scopeRow->addWidget(databaseLabel_);
     scopeRow->addWidget(databaseSelect_, 1);
     scopeRow->addWidget(schemaLabel_);
     scopeRow->addWidget(schemaSelect_, 1);
-    scopeRow->addWidget(loadTablesBtn_);
     root->addLayout(scopeRow);
 
     // Query options bar
@@ -321,7 +273,6 @@ FullTextDataSearchPane::FullTextDataSearchPane(
         if (!initializing_)
             onSchemaChanged();
     });
-    connect(loadTablesBtn_, &QToolButton::clicked, this, [this] { triggerScopeRefresh(); });
     connect(tableFilterInput_, &QLineEdit::textChanged, this, [this] { filterTableChecklist(); });
     connect(selectAllBtn_, &QToolButton::clicked, this, [this] { setAllTablesChecked(true); });
     connect(clearAllBtn_, &QToolButton::clicked, this, [this] { setAllTablesChecked(false); });
@@ -339,6 +290,11 @@ FullTextDataSearchPane::FullTextDataSearchPane(
 
     setInitialScope(initialProfileId, initialDatabase, initialSchema);
     initializing_ = false;
+    connect(&ScopeCatalogService::instance(), &ScopeCatalogService::profileAuthenticated,
+            this, [this](const QString &pid) {
+                if (!pid.isEmpty() && pid == currentProfileId() && loadedTableCount() == 0 && !metaBusy_)
+                    triggerScopeRefresh();
+            });
     QPointer<FullTextDataSearchPane> self(this);
     QTimer::singleShot(0, this, [self] {
         if (!self)
@@ -576,7 +532,6 @@ void FullTextDataSearchPane::stopSearch() {
 
 void FullTextDataSearchPane::setMetaBusy(bool busy) {
     metaBusy_ = busy;
-    loadTablesBtn_->setEnabled(!busy && !searchBusy_);
     if (!searchBusy_) {
         progressBar_->setVisible(busy);
         if (busy)
@@ -589,7 +544,6 @@ void FullTextDataSearchPane::setMetaBusy(bool busy) {
 void FullTextDataSearchPane::setSearchBusy(bool busy) {
     searchBusy_ = busy;
     searchBtn_->setEnabled(!busy);
-    loadTablesBtn_->setEnabled(!busy && !metaBusy_);
     stopBtn_->setEnabled(busy);
     progressBar_->setVisible(busy || metaBusy_);
     if (busy) {
