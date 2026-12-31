@@ -2,8 +2,8 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "fulltext_data_search_pane.hpp"
 
-#include "background_job.hpp"
 #include "connection_categories.hpp"
+#include "task_scope.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/credentials.hpp"
 #include "quesail/database.hpp"
@@ -11,22 +11,18 @@
 #include "quesail/i18n.hpp"
 #include "quesail/schema_data_compare.hpp"
 #include "quesail/secret_store.hpp"
-#include "quesail/sql/compiler/worker_stack.hpp"
 
 #include <QComboBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
-#include <QMetaObject>
 #include <QProgressBar>
 #include <QSignalBlocker>
 #include <QSplitter>
-#include <QThread>
 #include <QTimer>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include <algorithm>
-#include <memory>
 
 namespace quesail::ui {
 
@@ -161,6 +157,7 @@ FullTextDataSearchPane::FullTextDataSearchPane(
       resolveProfile_(std::move(resolveProfile)),
       cachedNamespaces_(std::move(cachedNamespaces)) {
     setObjectName(QStringLiteral("fullTextDataSearchPane"));
+    taskScope_ = new TaskScope(this);
 
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(12, 10, 12, 10);
@@ -351,12 +348,8 @@ FullTextDataSearchPane::FullTextDataSearchPane(
 }
 
 FullTextDataSearchPane::~FullTextDataSearchPane() {
-    cancelMetaLoad();
-    stopSearch();
-    if (searchThread_ && searchThread_->isRunning())
-        searchThread_->wait(5000);
-    if (metaThread_ && metaThread_->isRunning())
-        metaThread_->wait(5000);
+    if (taskScope_)
+        taskScope_->cancelAll();
 }
 
 QJsonObject FullTextDataSearchPane::sessionState() const {
@@ -568,15 +561,17 @@ void FullTextDataSearchPane::onSchemaChanged() {
 }
 
 void FullTextDataSearchPane::cancelMetaLoad() {
-    ++metaSeq_;
-    if (metaCancel_)
-        metaCancel_->store(true);
+    if (taskScope_)
+        taskScope_->cancel(QStringLiteral("meta-load"));
+    if (metaBusy_)
+        setMetaBusy(false);
 }
 
 void FullTextDataSearchPane::stopSearch() {
-    ++searchSeq_;
-    if (searchCancel_)
-        searchCancel_->store(true);
+    if (taskScope_)
+        taskScope_->cancel(QStringLiteral("fulltext-search"));
+    if (searchBusy_)
+        setSearchBusy(false);
 }
 
 void FullTextDataSearchPane::setMetaBusy(bool busy) {
@@ -626,10 +621,6 @@ void FullTextDataSearchPane::startMetaLoad(MetaTask task,
     const QString targetDb = hasDatabase_ ? preferredDb.trimmed() : QString{};
     const QString targetSchema = hasSchema_ ? preferredSchema.trimmed() : QString{};
 
-    cancelMetaLoad();
-    const quint64 mySeq = metaSeq_;
-    metaCancel_ = quesail::cancellation();
-    const quesail::Cancellation cancel = metaCancel_;
     setMetaBusy(true);
     statusLabel_->setText(quesail::trText(QStringLiteral("正在加载数据库、Schema 与表列表")));
 
@@ -642,12 +633,14 @@ void FullTextDataSearchPane::startMetaLoad(MetaTask task,
         QString error;
         bool cancelled = false;
     };
-    auto outcome = std::make_shared<MetaOutcome>();
     QPointer<FullTextDataSearchPane> self(this);
 
-    auto *thread = quesail::ui::createGuardedThread(
+    taskScope_->runLatest<MetaOutcome>(
+        QStringLiteral("meta-load"),
+        TaskLane::Metadata,
         "fulltext_search_meta",
-        [workProfile, wantDatabases, wantSchemas, targetDb, targetSchema, cancel, outcome]() mutable {
+        [workProfile, wantDatabases, wantSchemas, targetDb, targetSchema](const TaskContext &ctx) mutable {
+            MetaOutcome outcome;
             workProfile.advanced.initialSql.clear();
             if (quesail::isFileDatabase(workProfile.driver))
                 workProfile.readOnly = true;
@@ -656,9 +649,9 @@ void FullTextDataSearchPane::startMetaLoad(MetaTask task,
             quesail::CatalogNode initialScope = makeScopeNode(workProfile, effectiveDb, targetSchema);
             quesail::ConnectionProfile dbProfile = quesail::scopeDatabase(workProfile, initialScope);
             auto db = quesail::connectDatabase(dbProfile);
-            if (!db || cancel->load()) {
-                outcome->cancelled = cancel->load();
-                return;
+            if (!db || ctx.isCancelled()) {
+                outcome.cancelled = ctx.isCancelled();
+                return outcome;
             }
 
             if (wantDatabases) {
@@ -666,26 +659,26 @@ void FullTextDataSearchPane::startMetaLoad(MetaTask task,
                 root.kind = QStringLiteral("connection");
                 root.database = dbProfile.database;
                 root.name = dbProfile.name;
-                const auto rootCat = quesail::loadCatalog(*db, dbProfile, root, cancel);
-                if (cancel->load()) {
-                    outcome->cancelled = true;
-                    return;
+                const auto rootCat = quesail::loadCatalog(*db, dbProfile, root, ctx.cancel);
+                if (ctx.isCancelled()) {
+                    outcome.cancelled = true;
+                    return outcome;
                 }
                 if (rootCat.error.isEmpty()) {
-                    outcome->databases = extractDatabaseChoices(rootCat.nodes);
+                    outcome.databases = extractDatabaseChoices(rootCat.nodes);
                     if (!dbProfile.database.trimmed().isEmpty() &&
-                        !outcome->databases.contains(dbProfile.database.trimmed())) {
-                        outcome->databases.append(dbProfile.database.trimmed());
+                        !outcome.databases.contains(dbProfile.database.trimmed())) {
+                        outcome.databases.append(dbProfile.database.trimmed());
                     }
-                    std::sort(outcome->databases.begin(), outcome->databases.end(),
+                    std::sort(outcome.databases.begin(), outcome.databases.end(),
                               [](const QString &a, const QString &b) {
                                   return a.compare(b, Qt::CaseInsensitive) < 0;
                               });
-                    outcome->hasDbResult = true;
+                    outcome.hasDbResult = true;
                 }
             }
 
-            if (wantSchemas && !cancel->load()) {
+            if (wantSchemas && !ctx.isCancelled()) {
                 quesail::CatalogNode schemaParent;
                 if (!effectiveDb.isEmpty() && !quesail::isFileDatabase(dbProfile.driver)) {
                     schemaParent.kind = QStringLiteral("database");
@@ -696,29 +689,29 @@ void FullTextDataSearchPane::startMetaLoad(MetaTask task,
                     schemaParent.database = dbProfile.database;
                     schemaParent.name = dbProfile.name;
                 }
-                const auto schemaCat = quesail::loadCatalog(*db, dbProfile, schemaParent, cancel);
-                if (cancel->load()) {
-                    outcome->cancelled = true;
-                    return;
+                const auto schemaCat = quesail::loadCatalog(*db, dbProfile, schemaParent, ctx.cancel);
+                if (ctx.isCancelled()) {
+                    outcome.cancelled = true;
+                    return outcome;
                 }
                 if (schemaCat.error.isEmpty()) {
-                    outcome->schemas = extractSchemaChoices(schemaCat.nodes, effectiveDb, dbProfile.driver);
-                    outcome->hasSchemaResult = true;
+                    outcome.schemas = extractSchemaChoices(schemaCat.nodes, effectiveDb, dbProfile.driver);
+                    outcome.hasSchemaResult = true;
                 }
             }
 
-            if (cancel->load()) {
-                outcome->cancelled = true;
-                return;
+            if (ctx.isCancelled()) {
+                outcome.cancelled = true;
+                return outcome;
             }
 
             const quesail::CatalogNode tableScope = makeScopeNode(dbProfile, effectiveDb, targetSchema);
-            outcome->tables = quesail::collectScopeTables(*db, dbProfile, tableScope, cancel);
-            if (cancel->load()) {
-                outcome->cancelled = true;
-                return;
+            outcome.tables = quesail::collectScopeTables(*db, dbProfile, tableScope, ctx.cancel);
+            if (ctx.isCancelled()) {
+                outcome.cancelled = true;
+                return outcome;
             }
-            if (outcome->tables.isEmpty() && targetSchema.isEmpty()) {
+            if (outcome.tables.isEmpty() && targetSchema.isEmpty()) {
                 const QStringList fallback = db->tables();
                 for (int i = 0; i < int(fallback.size()); ++i) {
                     const QString t = fallback.at(i).trimmed();
@@ -729,41 +722,44 @@ void FullTextDataSearchPane::startMetaLoad(MetaTask task,
                     node.database = dbProfile.database;
                     node.object = t;
                     node.name = t;
-                    outcome->tables.append(node);
+                    outcome.tables.append(node);
                 }
             }
+            return outcome;
         },
-        [outcome](const QString &err) { outcome->error = err; });
-
-    metaThread_ = thread;
-    connect(thread, &QThread::finished, this, [self, mySeq, profId, targetDb, targetSchema, outcome] {
-        if (!self || self->metaSeq_ != mySeq)
-            return;
-        self->setMetaBusy(false);
-        if (self->currentProfileId() != profId || outcome->cancelled)
-            return;
-        if (outcome->hasDbResult) {
-            self->populateSelect(self->databaseSelect_,
-                                 quesail::trText(QStringLiteral("全部数据库")),
-                                 outcome->databases, targetDb);
-        }
-        if (outcome->hasSchemaResult) {
-            self->populateSelect(self->schemaSelect_,
-                                 quesail::trText(QStringLiteral("全部 Schema")),
-                                 outcome->schemas, targetSchema);
-        }
-        if (!outcome->error.isEmpty()) {
-            self->statusLabel_->setText(quesail::trText(QStringLiteral("加载表列表失败：%1")).arg(outcome->error));
-            return;
-        }
-        self->loadedTables_ = outcome->tables;
-        self->rebuildTableChecklist();
-        self->syncWorkspaceIdentity();
-        self->statusLabel_->setText(quesail::trText(QStringLiteral("已加载 %1 张表")).arg(int(self->loadedTables_.size())));
-    });
-    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-    thread->setStackSize(quesail::sql::compiler::workerStackBytes);
-    thread->start();
+        [self, profId, targetDb, targetSchema](MetaOutcome outcome) {
+            if (!self)
+                return;
+            self->setMetaBusy(false);
+            if (self->currentProfileId() != profId || outcome.cancelled)
+                return;
+            if (outcome.hasDbResult) {
+                self->populateSelect(self->databaseSelect_,
+                                     quesail::trText(QStringLiteral("全部数据库")),
+                                     outcome.databases, targetDb);
+            }
+            if (outcome.hasSchemaResult) {
+                self->populateSelect(self->schemaSelect_,
+                                     quesail::trText(QStringLiteral("全部 Schema")),
+                                     outcome.schemas, targetSchema);
+            }
+            if (!outcome.error.isEmpty()) {
+                self->statusLabel_->setText(quesail::trText(QStringLiteral("加载表列表失败：%1")).arg(outcome.error));
+                return;
+            }
+            self->loadedTables_ = outcome.tables;
+            self->rebuildTableChecklist();
+            self->syncWorkspaceIdentity();
+            self->statusLabel_->setText(quesail::trText(QStringLiteral("已加载 %1 张表")).arg(int(self->loadedTables_.size())));
+        },
+        [self, profId](const QString &err) {
+            if (!self)
+                return;
+            self->setMetaBusy(false);
+            if (self->currentProfileId() != profId)
+                return;
+            self->statusLabel_->setText(quesail::trText(QStringLiteral("加载表列表失败：%1")).arg(err));
+        });
 }
 
 void FullTextDataSearchPane::rebuildTableChecklist() {
@@ -837,10 +833,6 @@ void FullTextDataSearchPane::startSearchAsync() {
     opts.maxMatchesPerTable = perTableLimit_->value();
 
     cancelMetaLoad();
-    stopSearch();
-    const quint64 mySeq = searchSeq_;
-    searchCancel_ = quesail::cancellation();
-    const quesail::Cancellation cancel = searchCancel_;
     matches_.clear();
     resultsTree_->clear();
     openRowBtn_->setEnabled(false);
@@ -848,19 +840,17 @@ void FullTextDataSearchPane::startSearchAsync() {
     setSearchBusy(true);
     statusLabel_->setText(quesail::trText(QStringLiteral("正在检索")));
 
-    auto outcome = std::make_shared<quesail::FullTextDataSearchResult>();
     QPointer<FullTextDataSearchPane> self(this);
-
-    auto *thread = quesail::ui::createGuardedThread(
+    taskScope_->runLatest<quesail::FullTextDataSearchResult>(
+        QStringLiteral("fulltext-search"),
+        TaskLane::QueryAux,
         "fulltext_search_run",
-        [self, mySeq, profile, opts, cancel, outcome] {
-            *outcome = quesail::runFullTextDataSearch(
-                profile, opts, cancel,
-                [self, mySeq](int done, int total, const QString &tableName) {
-                    if (!self)
-                        return;
-                    QMetaObject::invokeMethod(self, [self, mySeq, done, total, tableName] {
-                        if (!self || self->searchSeq_ != mySeq)
+        [self, profile, opts](const TaskContext &ctx) {
+            return quesail::runFullTextDataSearch(
+                profile, opts, ctx.cancel,
+                [self, ctx](int done, int total, const QString &tableName) {
+                    ctx.postProgress([self, done, total, tableName] {
+                        if (!self)
                             return;
                         const int pct = total > 0 ? (done * 100 / total) : 0;
                         self->progressBar_->setValue(pct);
@@ -869,13 +859,11 @@ void FullTextDataSearchPane::startSearchAsync() {
                                 quesail::trText(QStringLiteral("正在扫描 %1 (%2/%3)"))
                                     .arg(tableName).arg(done + 1).arg(total));
                         }
-                    }, Qt::QueuedConnection);
+                    });
                 },
-                [self, mySeq](const quesail::FullTextDataMatch &hit) {
-                    if (!self)
-                        return;
-                    QMetaObject::invokeMethod(self, [self, mySeq, hit] {
-                        if (!self || self->searchSeq_ != mySeq)
+                [self, ctx](const quesail::FullTextDataMatch &hit) {
+                    ctx.postProgress([self, hit] {
+                        if (!self)
                             return;
                         const int idx = int(self->matches_.size());
                         self->matches_.append(hit);
@@ -885,27 +873,27 @@ void FullTextDataSearchPane::startSearchAsync() {
                         item->setText(1, hit.matchedColumn);
                         item->setText(2, hit.matchedValue);
                         item->setText(3, hit.rowSummary);
-                    }, Qt::QueuedConnection);
+                    });
                 });
         },
-        [outcome](const QString &err) { outcome->warnings.append(err); });
-
-    searchThread_ = thread;
-    connect(thread, &QThread::finished, this, [self, mySeq, outcome] {
-        if (!self || self->searchSeq_ != mySeq)
-            return;
-        self->setSearchBusy(false);
-        self->statusLabel_->setText(
-            quesail::trText(QStringLiteral("已扫描 %1 张表 · 命中 %2 张表 · %3 条记录%4%5"))
-                .arg(outcome->tablesScanned)
-                .arg(outcome->tablesMatched)
-                .arg(int(outcome->matches.size()))
-                .arg(outcome->cancelled ? quesail::trText(QStringLiteral("（已停止）")) : QString{})
-                .arg(outcome->truncated ? quesail::trText(QStringLiteral("（已截断）")) : QString{}));
-    });
-    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-    thread->setStackSize(quesail::sql::compiler::workerStackBytes);
-    thread->start();
+        [self](quesail::FullTextDataSearchResult outcome) {
+            if (!self)
+                return;
+            self->setSearchBusy(false);
+            self->statusLabel_->setText(
+                quesail::trText(QStringLiteral("已扫描 %1 张表 · 命中 %2 张表 · %3 条记录%4%5"))
+                    .arg(outcome.tablesScanned)
+                    .arg(outcome.tablesMatched)
+                    .arg(int(outcome.matches.size()))
+                    .arg(outcome.cancelled ? quesail::trText(QStringLiteral("（已停止）")) : QString{})
+                    .arg(outcome.truncated ? quesail::trText(QStringLiteral("（已截断）")) : QString{}));
+        },
+        [self](const QString &err) {
+            if (!self)
+                return;
+            self->setSearchBusy(false);
+            self->statusLabel_->setText(err);
+        });
 }
 
 void FullTextDataSearchPane::openSelectedMatch(bool openSql) {

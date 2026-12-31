@@ -2,13 +2,12 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "database_storage_pane.hpp"
 
-#include "background_job.hpp"
 #include "connection_categories.hpp"
+#include "task_scope.hpp"
 #include "theme_style.hpp"
 #include "quesail/credentials.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/secret_store.hpp"
-#include "quesail/sql/compiler/worker_stack.hpp"
 #include "quesail/ui_theme.hpp"
 
 #include <QApplication>
@@ -29,12 +28,10 @@
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QTabWidget>
-#include <QThread>
 #include <QTimer>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include <algorithm>
-#include <memory>
 
 namespace quesail::ui {
 
@@ -199,6 +196,7 @@ DatabaseStoragePane::DatabaseStoragePane(
       onSnapshot_(std::move(onSnapshot)),
       initialSchema_(initialSchema.trimmed()) {
     setObjectName(QStringLiteral("databaseStoragePane"));
+    taskScope_ = new TaskScope(this);
 
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(12, 10, 12, 10);
@@ -429,8 +427,6 @@ DatabaseStoragePane::DatabaseStoragePane(
 
 DatabaseStoragePane::~DatabaseStoragePane() {
     cancelLoad();
-    if (workerThread_ && workerThread_->isRunning())
-        workerThread_->wait(5000);
 }
 
 QJsonObject DatabaseStoragePane::sessionState() const {
@@ -501,9 +497,10 @@ void DatabaseStoragePane::onDatabaseChanged() {
 }
 
 void DatabaseStoragePane::cancelLoad() {
-    ++requestSeq_;
-    if (cancel_)
-        cancel_->store(true);
+    if (taskScope_)
+        taskScope_->cancel(QStringLiteral("storage-refresh"));
+    if (busy_)
+        setBusy(false);
 }
 
 void DatabaseStoragePane::setBusy(bool busy) {
@@ -533,39 +530,42 @@ void DatabaseStoragePane::refreshNow() {
             quesail::loadConnectionSecrets(work);
     }
 
-    cancelLoad();
-    const quint64 seq = requestSeq_;
-    cancel_ = quesail::cancellation();
-    const quesail::Cancellation cancel = cancel_;
     const QString dbScope = currentDatabase();
     const QString schemaScope = initialSchema_;
     const QString storePath = storePath_;
     setBusy(true);
     statusLabel_->setText(quesail::trText(QStringLiteral("正在统计数据库服务器空间占用")));
 
-    auto outcome = std::make_shared<quesail::DatabaseStorageSnapshot>();
     QPointer<DatabaseStoragePane> self(this);
-    auto *thread = quesail::ui::createGuardedThread(
+    taskScope_->runLatest<quesail::DatabaseStorageSnapshot>(
+        QStringLiteral("storage-refresh"),
+        TaskLane::BackgroundProbe,
         "db_storage_usage",
-        [work, dbScope, schemaScope, storePath, cancel, outcome] {
-            *outcome = quesail::collectDatabaseStorageUsage(work, dbScope, schemaScope, false, cancel);
-            if (outcome->error.isEmpty() && !outcome->cancelled)
-                quesail::recordStorageUsageSnapshot(storePath, *outcome);
+        [work, dbScope, schemaScope, storePath](const TaskContext &ctx) {
+            quesail::DatabaseStorageSnapshot snap =
+                quesail::collectDatabaseStorageUsage(work, dbScope, schemaScope, false, ctx.cancel);
+            if (snap.error.isEmpty() && !snap.cancelled)
+                quesail::recordStorageUsageSnapshot(storePath, snap);
+            return snap;
+        },
+        [self](quesail::DatabaseStorageSnapshot snap) {
+            if (!self)
+                return;
+            self->setBusy(false);
+            if (snap.cancelled)
+                return;
+            self->applySnapshot(snap);
+            if (self->onSnapshot_ && snap.error.isEmpty())
+                self->onSnapshot_(snap);
+        },
+        [self](const QString &err) {
+            if (!self)
+                return;
+            self->setBusy(false);
+            quesail::DatabaseStorageSnapshot snap;
+            snap.error = err;
+            self->applySnapshot(snap);
         });
-    workerThread_ = thread;
-    connect(thread, &QThread::finished, this, [self, seq, outcome] {
-        if (!self || self->requestSeq_ != seq)
-            return;
-        self->setBusy(false);
-        if (outcome->cancelled)
-            return;
-        self->applySnapshot(*outcome);
-        if (self->onSnapshot_ && outcome->error.isEmpty())
-            self->onSnapshot_(*outcome);
-    });
-    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-    thread->setStackSize(quesail::sql::compiler::workerStackBytes);
-    thread->start();
 }
 
 void DatabaseStoragePane::populateDatabases(const QVector<quesail::StorageUsageItem> &dbs,

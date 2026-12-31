@@ -7,7 +7,6 @@
 #include "quesail/database_storage_usage.hpp"
 #include "quesail/types.hpp"
 
-#include <QPointer>
 #include <QVector>
 #include <functional>
 #include <optional>
@@ -16,13 +15,13 @@ class QFrame;
 class QLabel;
 class QProgressBar;
 class QTabWidget;
-class QThread;
 class QTreeWidget;
 
 namespace quesail::ui {
 
 class Button;
 class Select;
+class TaskScope;
 class TextInput;
 
 class DatabaseStoragePane final : public WorkspacePane {
@@ -82,9 +81,7 @@ private:
 
     quesail::DatabaseStorageSnapshot lastSnapshot_;
     quesail::StorageAlertEvaluation lastEval_;
-    quesail::Cancellation cancel_;
-    QPointer<QThread> workerThread_;
-    quint64 requestSeq_ = 0;
+    TaskScope *taskScope_ = nullptr;
     bool busy_ = false;
     bool initializing_ = true;
     QString initialSchema_;

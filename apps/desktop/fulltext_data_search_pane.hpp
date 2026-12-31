@@ -7,14 +7,12 @@
 #include "quesail/fulltext_data_search.hpp"
 #include "quesail/types.hpp"
 
-#include <QPointer>
 #include <QVector>
 #include <functional>
 #include <optional>
 
 class QLabel;
 class QProgressBar;
-class QThread;
 class QTreeWidget;
 
 namespace quesail::ui {
@@ -24,6 +22,7 @@ class CheckBox;
 class NumberInput;
 class PushButton;
 class Select;
+class TaskScope;
 class TextInput;
 
 class FullTextDataSearchPane final : public WorkspacePane {
@@ -104,12 +103,7 @@ private:
     QVector<quesail::CatalogNode> loadedTables_;
     QVector<quesail::FullTextDataMatch> matches_;
 
-    quesail::Cancellation metaCancel_;
-    quesail::Cancellation searchCancel_;
-    QPointer<QThread> metaThread_;
-    QPointer<QThread> searchThread_;
-    quint64 metaSeq_ = 0;
-    quint64 searchSeq_ = 0;
+    TaskScope *taskScope_ = nullptr;
     bool searchBusy_ = false;
     bool metaBusy_ = false;
     bool hasDatabase_ = false;
