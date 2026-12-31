@@ -421,8 +421,11 @@ void MainWindow::openAiAssistant() {
                                                            QuerySessionController::SqlFinished finished,
                                                            AiAssistant::RegisterSqlCancel registerCancel) -> QString {
             const auto workspace = quesail::localStorePath(dataDirectory_);
-            const auto sameTarget = [context](const auto &profile, const auto &database, const auto &schema) {
-                return profile.id == context.profileId && database == context.database &&
+            const auto resolveDb = [](const quesail::ConnectionProfile &p, const QString &db) {
+                return db.isEmpty() ? p.database : db;
+            };
+            const auto sameTarget = [context, resolveDb](const auto &profile, const auto &database, const auto &schema) {
+                return profile.id == context.profileId && resolveDb(profile, database) == resolveDb(profile, context.database) &&
                     quesail::agentSqlSchemaMatches(profile.driver, context.schema, schema) &&
                     quesail::agentProfileIdentity(profile) == context.executionIdentity;
             };
@@ -436,12 +439,13 @@ void MainWindow::openAiAssistant() {
                 if (connectionController_->sshEnvironment(*profile) == quesail::SshEnvironment::Production ||
                     quesail::agentIsProtectedConnection(*profile, workspace))
                     return "目标连接受保护。";
-                const auto error = quesail::agentDirectSqlError(workspace, sql, *profile, context.database, context.schema);
+                const auto targetDatabase = resolveDb(*profile, context.database);
+                const auto error = quesail::agentDirectSqlError(workspace, sql, *profile, targetDatabase, context.schema);
                 if (!error.isEmpty())
                     return error;
-                const auto allowed = [workspace, sameTarget, sql](const auto &live, const auto &database, const auto &schema) {
+                const auto allowed = [workspace, sameTarget, resolveDb, sql](const auto &live, const auto &database, const auto &schema) {
                     return sameTarget(live, database, schema) &&
-                        quesail::canExecuteAgentDirectSql(workspace, sql, live, database, schema);
+                        quesail::canExecuteAgentDirectSql(workspace, sql, live, resolveDb(live, database), schema);
                 };
                 if (runChatSql(context.profileId, context.database, context.schema, sql, allowed, std::move(finished),
                                registerCancel))

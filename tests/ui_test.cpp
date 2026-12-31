@@ -2512,7 +2512,7 @@ void UiTest::aiAuthorizationShortcutOpensTheOriginalDatabasePermissions() {
     pane->profileId = first.id;
     pane->database = targetDatabase;
     send->click();
-    QCOMPARE(status->textFormat(), Qt::RichText);
+    QCOMPARE(status->textFormat(), Qt::RichText); QVERIFY(status->text().contains(targetDatabase) && status->text().contains("<a href=\"connection-authorization\">") && !status->text().startsWith("直接执行需要"));
     bool reachedScope = false;
     QTimer::singleShot(0, &window, [&] {
         auto *dialog = window.findChild<QDialog *>("applicationSettings");
@@ -2532,7 +2532,7 @@ void UiTest::aiAuthorizationShortcutOpensTheOriginalDatabasePermissions() {
         });
         focusedScope()->click();
     });
-    status->linkActivated("full-access");
+    status->linkActivated("connection-authorization");
     QVERIFY(reachedScope);
     QVERIFY(agentDatabaseScopes(loadAgentPolicy(workspace), first).isEmpty());
 

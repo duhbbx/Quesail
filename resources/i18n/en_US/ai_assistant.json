@@ -263,6 +263,7 @@
     "当前无法执行此 SQL。可复制代码并在选定的查询页运行。": "Cannot execute this SQL right now. You can copy the code and run it in a selected query tab.",
     "当前标签页无连接": "No Connection in Current Tab",
     "当前没有可附加的执行错误。": "There is no execution error to attach.",
+    "当前目标库「%1」尚未加入授权范围。查看「连接授权」。": "Target database \"%1\" is not in the authorized scope yet. See \"Connection Authorization\".",
     "当前目标库尚未授权。查看「连接授权」。": "The current target database is not yet authorized. See \"Connection Authorization\".",
     "当前范围的长期记忆": "Long-Term Memory for Current Scope",
     "当前范围记忆": "Current Scope Memory",

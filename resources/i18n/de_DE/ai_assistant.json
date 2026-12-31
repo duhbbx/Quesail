@@ -263,6 +263,7 @@
     "当前无法执行此 SQL。可复制代码并在选定的查询页运行。": "Dieses SQL kann derzeit nicht ausgeführt werden. Sie können den Code kopieren und in einem ausgewählten Abfrage-Tab ausführen.",
     "当前标签页无连接": "Keine Verbindung im aktuellen Tab",
     "当前没有可附加的执行错误。": "Es liegt kein Ausführungsfehler zum Anhängen vor.",
+    "当前目标库「%1」尚未加入授权范围。查看「连接授权」。": "Die Zieldatenbank „%1“ ist noch nicht im autorisierten Bereich enthalten. Siehe „Verbindungsautorisierung“.",
     "当前目标库尚未授权。查看「连接授权」。": "Die aktuelle Zieldatenbank ist noch nicht autorisiert. Siehe „Verbindungsautorisierung“.",
     "当前范围的长期记忆": "Langzeitgedächtnis für aktuellen Bereich",
     "当前范围记忆": "Speicher des aktuellen Bereichs",

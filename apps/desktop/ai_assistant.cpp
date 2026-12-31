@@ -2497,8 +2497,8 @@ QWidget *AiAssistant::createQuestionPage() {
     schemaPicker_->setSearchPlaceholder("搜索模式");
     for (auto *picker : {contextPicker_, databasePicker_, schemaPicker_}) {
         picker->setFixedHeight(24);
-        picker->setMinimumWidth(picker == contextPicker_ ? 72 : 52);
-        picker->setMaximumWidth(picker == contextPicker_ ? 170 : 126);
+        picker->setMinimumWidth(picker == contextPicker_ ? 72 : 66);
+        picker->setMaximumWidth(picker == contextPicker_ ? 152 : 126);
         picker->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
         picker->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         picker->setMinimumContentsLength(2);
@@ -2769,7 +2769,6 @@ QWidget *AiAssistant::createQuestionPage() {
     });
     styleComposerPicker(*mode_);
     commands->addWidget(mode_);
-    commands->addStretch();
 
     modelPicker_ = new ContextSelect(nullptr, ContextSelect::View::Tree);
     modelPicker_->setObjectName("aiActiveModel");
@@ -2829,6 +2828,7 @@ QWidget *AiAssistant::createQuestionPage() {
     });
     modelPicker_->opening = [this] { discoverModels(); };
     commands->addWidget(modelPicker_);
+    commands->addStretch();
 
     preview_ = iconButton(Icon::Views, "预览发送内容");
     preview_->setObjectName("aiPreview");
@@ -4479,16 +4479,15 @@ void AiAssistant::send() {
                 setStatus("此连接使用原生 MCP 写入工具。当前模式用于 SQL。查看「连接授权」。", &context);
                 return;
             }
+            const auto scopeDeniedMessage = [&] {
+                return database.isEmpty() ? QStringLiteral("当前目标库尚未授权。查看「连接授权」。")
+                    : quesail::trText(QStringLiteral("当前目标库「%1」尚未加入授权范围。查看「连接授权」。")).arg(database);
+            };
+            if (direct && access.effective < AgentPermission::DataWrite) { setStatus("直接执行需要为当前库开启「数据读写」或「完全访问」。", &context); return; }
+            if (access.effective != AgentPermission::Disabled && permission == AgentPermission::Disabled) { setStatus(scopeDeniedMessage(), &context); return; }
             if (direct) {
-                const auto write = agentReviewPermission(policy, *active, context.database);
-                if (write != AgentPermission::DataWrite && write != AgentPermission::FullAccess) {
-                    setStatus("直接执行需要为当前库开启「数据读写」或「完全访问」。", &context);
-                    return;
-                }
-            }
-            if (access.effective != AgentPermission::Disabled && permission == AgentPermission::Disabled) {
-                setStatus("当前目标库尚未授权。查看「连接授权」。", &context);
-                return;
+                const auto write = agentReviewPermission(policy, *active, database);
+                if (write != AgentPermission::DataWrite && write != AgentPermission::FullAccess) { setStatus("直接执行需要为当前库开启「数据读写」或「完全访问」。", &context); return; }
             }
             if (permission == AgentPermission::Disabled) {
                 setStatus("请在首选项 → MCP →「连接授权」中允许读取这个连接。", &context);
