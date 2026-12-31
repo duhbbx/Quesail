@@ -9,6 +9,13 @@ This directory documents durable engineering and architecture decisions for Ques
 | [0003](0003-qt-native-child-window-and-iosurface-hygiene.md) | Qt Native Child Window & macOS `IOSurface` Hygiene | Accepted |
 | [0004](0004-ratchet-based-quality-gates.md) | Ratchet-Based Quality Gates Over Big-Bang Rewrites | Accepted |
 | [0005](0005-capability-driven-query-surface.md) | Capability-Driven `QueryPane` Surface for Multi-Engine & NoSQL Workloads | Accepted |
+| [0006](0006-engine-registry-and-driver-traits.md) | Declarative `EngineRegistry` & Opt-In Driver Traits | Accepted |
+| [0007](0007-command-registry-and-task-scope.md) | Unified `CommandRegistry` & `TaskScope` Structured Concurrency | Accepted |
+| [0008](0008-unified-semantic-graph.md) | Unified Semantic Graph (`SemanticGraph` Layer 1–4) | Accepted |
+
+## Strategic Blueprint
+
+- [Architecture Evolution Blueprint](../architecture-evolution-blueprint.md) — 全景架构审视、工程级改进模式、更高阶系统范式跃迁（Headless Control Plane、统一语义图谱、可验证变更流水线、AI-Native 确定性闭环、$O(M+N)$ 声明式引擎分层）与三阶段演进路线图。
 
 ## Template
 
