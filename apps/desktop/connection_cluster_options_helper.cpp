@@ -16,46 +16,33 @@ namespace quesail::ui {
 namespace {
 
 bool isPgHaUiKind(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::PostgreSQL:
-    case DatabaseKind::CustomPostgres:
-    case DatabaseKind::TimescaleDb:
-    case DatabaseKind::PolarDbPostgres:
-    case DatabaseKind::Kingbase:
-    case DatabaseKind::Vastbase:
-    case DatabaseKind::HighGo:
-    case DatabaseKind::IvorySql:
-    case DatabaseKind::GBase8c:
-    case DatabaseKind::OpenTenBase:
-    case DatabaseKind::Cloudberry:
-    case DatabaseKind::CockroachDb:
-    case DatabaseKind::YugabyteDb:
-        return true;
-    default:
-        return false;
+    static constexpr DatabaseKind kKinds[] = {
+        DatabaseKind::PostgreSQL, DatabaseKind::CustomPostgres, DatabaseKind::TimescaleDb,
+        DatabaseKind::PolarDbPostgres, DatabaseKind::Kingbase, DatabaseKind::Vastbase,
+        DatabaseKind::HighGo, DatabaseKind::IvorySql, DatabaseKind::GBase8c,
+        DatabaseKind::OpenTenBase, DatabaseKind::Cloudberry, DatabaseKind::CockroachDb,
+        DatabaseKind::YugabyteDb,
+    };
+    for (const auto k : kKinds) {
+        if (k == kind)
+            return true;
     }
+    return false;
 }
 
 bool isMySqlHaUiKind(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::MySQL:
-    case DatabaseKind::CustomMySql:
-    case DatabaseKind::MariaDB:
-    case DatabaseKind::PolarDbMySql:
-    case DatabaseKind::PolarDbX:
-    case DatabaseKind::PolarDbXStandard:
-    case DatabaseKind::GreatSql:
-    case DatabaseKind::GoldenDb:
-    case DatabaseKind::TdSql:
-    case DatabaseKind::OceanBase:
-    case DatabaseKind::TiDB:
-    case DatabaseKind::Doris:
-    case DatabaseKind::StarRocks:
-    case DatabaseKind::SelectDb:
-        return true;
-    default:
-        return false;
+    static constexpr DatabaseKind kKinds[] = {
+        DatabaseKind::MySQL, DatabaseKind::CustomMySql, DatabaseKind::MariaDB,
+        DatabaseKind::PolarDbMySql, DatabaseKind::PolarDbX, DatabaseKind::PolarDbXStandard,
+        DatabaseKind::GreatSql, DatabaseKind::GoldenDb, DatabaseKind::TdSql,
+        DatabaseKind::OceanBase, DatabaseKind::TiDB, DatabaseKind::Doris,
+        DatabaseKind::StarRocks, DatabaseKind::SelectDb,
+    };
+    for (const auto k : kKinds) {
+        if (k == kind)
+            return true;
     }
+    return false;
 }
 
 void setRowVisibleSafe(QFormLayout *form, QWidget *field, bool visible) {

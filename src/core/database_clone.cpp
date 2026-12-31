@@ -62,70 +62,49 @@ CloneFamily classifyCloneFamily(DatabaseKind kind) {
         return CloneFamily::SapHana;
     if (isH2Family(kind) || kind == DatabaseKind::HsqlDb || kind == DatabaseKind::Derby)
         return CloneFamily::H2Family;
-    switch (kind) {
-    case DatabaseKind::Informix:
-    case DatabaseKind::GBase8s:
-    case DatabaseKind::Teradata:
-    case DatabaseKind::Oscar:
-    case DatabaseKind::SunDb:
-    case DatabaseKind::XuguDb:
-    case DatabaseKind::Snowflake:
-    case DatabaseKind::Databend:
-    case DatabaseKind::Vertica:
-    case DatabaseKind::Exasol:
-    case DatabaseKind::Trino:
-    case DatabaseKind::PrestoSql:
-    case DatabaseKind::Hive:
-    case DatabaseKind::SparkSql:
-    case DatabaseKind::Impala:
-    case DatabaseKind::Kyuubi:
-    case DatabaseKind::Dremio:
-    case DatabaseKind::BigQuery:
-    case DatabaseKind::DatabricksSql:
-    case DatabaseKind::Ignite2:
-    case DatabaseKind::Ignite3:
-    case DatabaseKind::Iris:
-    case DatabaseKind::Cache:
-    case DatabaseKind::Spanner:
-    case DatabaseKind::Phoenix:
-    case DatabaseKind::Inceptor:
-    case DatabaseKind::ArgoDb:
-    case DatabaseKind::CustomJdbc:
-    case DatabaseKind::JdbcX:
-        return CloneFamily::AnsiSql;
-    default:
-        return CloneFamily::Other;
+    static constexpr DatabaseKind kAnsiSqlKinds[] = {
+        DatabaseKind::Informix, DatabaseKind::GBase8s, DatabaseKind::Teradata,
+        DatabaseKind::Oscar, DatabaseKind::SunDb, DatabaseKind::XuguDb,
+        DatabaseKind::Snowflake, DatabaseKind::Databend, DatabaseKind::Vertica,
+        DatabaseKind::Exasol, DatabaseKind::Trino, DatabaseKind::PrestoSql,
+        DatabaseKind::Hive, DatabaseKind::SparkSql, DatabaseKind::Impala,
+        DatabaseKind::Kyuubi, DatabaseKind::Dremio, DatabaseKind::BigQuery,
+        DatabaseKind::DatabricksSql, DatabaseKind::Ignite2, DatabaseKind::Ignite3,
+        DatabaseKind::Iris, DatabaseKind::Cache, DatabaseKind::Spanner,
+        DatabaseKind::Phoenix, DatabaseKind::Inceptor, DatabaseKind::ArgoDb,
+        DatabaseKind::CustomJdbc, DatabaseKind::JdbcX,
+    };
+    for (const auto k : kAnsiSqlKinds) {
+        if (k == kind)
+            return CloneFamily::AnsiSql;
     }
+    return CloneFamily::Other;
 }
 
 sql::Dialect lexicalDialectFor(DatabaseKind kind) {
-    switch (classifyCloneFamily(kind)) {
-    case CloneFamily::MySql:
-    case CloneFamily::AnalyticalMySql:
-        return sql::Dialect::MySQL;
-    case CloneFamily::Postgres:
-    case CloneFamily::DuckDb:
-        return sql::Dialect::PostgreSQL;
-    case CloneFamily::SQLite:
-    case CloneFamily::RemoteSqlite:
-    case CloneFamily::AccessFile:
-        return sql::Dialect::SQLite;
-    case CloneFamily::Oracle:
-    case CloneFamily::Dameng:
-        return sql::Dialect::Oracle;
-    case CloneFamily::SqlServer:
-        return sql::Dialect::SQLServer;
-    case CloneFamily::ClickHouse:
-        return sql::Dialect::ClickHouse;
-    case CloneFamily::Firebird:
-        return sql::Dialect::Firebird;
-    case CloneFamily::SapHana:
-        return sql::Dialect::SapHana;
-    case CloneFamily::H2Family:
-        return sql::Dialect::H2;
-    case CloneFamily::Cql:
-        return sql::Dialect::Cassandra;
-    case CloneFamily::AnsiSql:
+    const CloneFamily family = classifyCloneFamily(kind);
+    static constexpr struct { CloneFamily family; sql::Dialect dialect; } kFamilyDialects[] = {
+        {CloneFamily::MySql, sql::Dialect::MySQL},
+        {CloneFamily::AnalyticalMySql, sql::Dialect::MySQL},
+        {CloneFamily::Postgres, sql::Dialect::PostgreSQL},
+        {CloneFamily::DuckDb, sql::Dialect::PostgreSQL},
+        {CloneFamily::SQLite, sql::Dialect::SQLite},
+        {CloneFamily::RemoteSqlite, sql::Dialect::SQLite},
+        {CloneFamily::AccessFile, sql::Dialect::SQLite},
+        {CloneFamily::Oracle, sql::Dialect::Oracle},
+        {CloneFamily::Dameng, sql::Dialect::Oracle},
+        {CloneFamily::SqlServer, sql::Dialect::SQLServer},
+        {CloneFamily::ClickHouse, sql::Dialect::ClickHouse},
+        {CloneFamily::Firebird, sql::Dialect::Firebird},
+        {CloneFamily::SapHana, sql::Dialect::SapHana},
+        {CloneFamily::H2Family, sql::Dialect::H2},
+        {CloneFamily::Cql, sql::Dialect::Cassandra},
+    };
+    for (const auto &entry : kFamilyDialects) {
+        if (entry.family == family)
+            return entry.dialect;
+    }
+    if (family == CloneFamily::AnsiSql) {
         if (isTrinoFamily(kind))
             return sql::Dialect::Trino;
         if (isHiveThrift(kind) || kind == DatabaseKind::Kyuubi)
@@ -153,9 +132,8 @@ sql::Dialect lexicalDialectFor(DatabaseKind kind) {
         if (kind == DatabaseKind::BigQuery || kind == DatabaseKind::Spanner)
             return sql::Dialect::GoogleSql;
         return sql::Dialect::PostgreSQL;
-    default:
-        return sql::Dialect::PostgreSQL;
     }
+    return sql::Dialect::PostgreSQL;
 }
 
 QString stripIdentifierQuotes(const QString &raw) {

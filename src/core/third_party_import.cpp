@@ -67,48 +67,27 @@ int defaultPortFor(DatabaseKind kind) {
         if (info.id == kind)
             return info.defaultPort;
     }
-    switch (kind) {
-    case DatabaseKind::MySQL:
-    case DatabaseKind::MariaDB:
-    case DatabaseKind::CustomMySql:
-    case DatabaseKind::PolarDbMySql:
-        return 3306;
-    case DatabaseKind::PostgreSQL:
-    case DatabaseKind::CustomPostgres:
-    case DatabaseKind::PolarDbPostgres:
-    case DatabaseKind::OpenGauss:
-    case DatabaseKind::TimescaleDb:
-        return 5432;
-    case DatabaseKind::Oracle:
-        return 1521;
-    case DatabaseKind::SQLServer:
-        return 1433;
-    case DatabaseKind::Dameng:
-        return 5236;
-    case DatabaseKind::OceanBase:
-    case DatabaseKind::OceanBaseOracle:
-        return 2881;
-    case DatabaseKind::TiDB:
-        return 4000;
-    case DatabaseKind::Redis:
-    case DatabaseKind::Valkey: case DatabaseKind::AliyunTair: case DatabaseKind::Dragonfly: case DatabaseKind::Garnet: case DatabaseKind::FalkorDb:
-        return 6379;
-    case DatabaseKind::MongoDb:
-    case DatabaseKind::DocumentDb:
-        return 27017;
-    case DatabaseKind::ClickHouse:
-        return 9000;
-    case DatabaseKind::Db2:
-        return 50000;
-    case DatabaseKind::H2:
-        return 9092;
-    case DatabaseKind::Kingbase:
-        return 54321;
-    case DatabaseKind::GaussDb:
-        return 8000;
-    default:
-        return 5432;
+    static constexpr struct { DatabaseKind kind; int port; } kFallbackPorts[] = {
+        {DatabaseKind::MySQL, 3306}, {DatabaseKind::MariaDB, 3306},
+        {DatabaseKind::CustomMySql, 3306}, {DatabaseKind::PolarDbMySql, 3306},
+        {DatabaseKind::PostgreSQL, 5432}, {DatabaseKind::CustomPostgres, 5432},
+        {DatabaseKind::PolarDbPostgres, 5432}, {DatabaseKind::OpenGauss, 5432},
+        {DatabaseKind::TimescaleDb, 5432}, {DatabaseKind::Oracle, 1521},
+        {DatabaseKind::SQLServer, 1433}, {DatabaseKind::Dameng, 5236},
+        {DatabaseKind::OceanBase, 2881}, {DatabaseKind::OceanBaseOracle, 2881},
+        {DatabaseKind::TiDB, 4000}, {DatabaseKind::Redis, 6379},
+        {DatabaseKind::Valkey, 6379}, {DatabaseKind::AliyunTair, 6379},
+        {DatabaseKind::Dragonfly, 6379}, {DatabaseKind::Garnet, 6379},
+        {DatabaseKind::FalkorDb, 6379}, {DatabaseKind::MongoDb, 27017},
+        {DatabaseKind::DocumentDb, 27017}, {DatabaseKind::ClickHouse, 9000},
+        {DatabaseKind::Db2, 50000}, {DatabaseKind::H2, 9092},
+        {DatabaseKind::Kingbase, 54321}, {DatabaseKind::GaussDb, 8000},
+    };
+    for (const auto &entry : kFallbackPorts) {
+        if (entry.kind == kind)
+            return entry.port;
     }
+    return 5432;
 }
 
 bool parseBoolFlag(const QString &value, bool fallback) {
@@ -1808,25 +1787,17 @@ DatabaseKind mapSqlarkDriverKind(const QString &rawType) {
 }
 
 int defaultPortForSqlarkKind(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::PostgreSQL:
-    case DatabaseKind::Kingbase:
-        return 5432;
-    case DatabaseKind::Oracle:
-        return 1521;
-    case DatabaseKind::Dameng:
-        return 5236;
-    case DatabaseKind::OceanBase:
-        return 2881;
-    case DatabaseKind::SQLServer:
-        return 1433;
-    case DatabaseKind::Redis:
-        return 6379;
-    case DatabaseKind::SQLite:
-        return 0;
-    default:
-        return 3306;
+    static constexpr struct { DatabaseKind kind; int port; } kSqlarkPorts[] = {
+        {DatabaseKind::PostgreSQL, 5432}, {DatabaseKind::Kingbase, 5432},
+        {DatabaseKind::Oracle, 1521}, {DatabaseKind::Dameng, 5236},
+        {DatabaseKind::OceanBase, 2881}, {DatabaseKind::SQLServer, 1433},
+        {DatabaseKind::Redis, 6379}, {DatabaseKind::SQLite, 0},
+    };
+    for (const auto &entry : kSqlarkPorts) {
+        if (entry.kind == kind)
+            return entry.port;
     }
+    return 3306;
 }
 
 } // namespace

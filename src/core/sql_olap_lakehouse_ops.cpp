@@ -121,21 +121,17 @@ QString quoteBacktickId(const QString &ident) {
 }
 
 QString quoteIdForKind(DatabaseKind kind, const QString &ident) {
-    switch (kind) {
-    case DatabaseKind::Hive:
-    case DatabaseKind::SparkSql:
-    case DatabaseKind::Kyuubi:
-    case DatabaseKind::DatabricksSql:
-    case DatabaseKind::Impala:
-    case DatabaseKind::BigQuery:
-    case DatabaseKind::ClickHouse:
-    case DatabaseKind::Doris:
-    case DatabaseKind::StarRocks:
-    case DatabaseKind::SelectDb:
-        return quoteBacktickId(ident);
-    default:
-        return quoteDoubleId(ident);
+    static constexpr DatabaseKind kBacktickKinds[] = {
+        DatabaseKind::Hive, DatabaseKind::SparkSql, DatabaseKind::Kyuubi,
+        DatabaseKind::DatabricksSql, DatabaseKind::Impala, DatabaseKind::BigQuery,
+        DatabaseKind::ClickHouse, DatabaseKind::Doris, DatabaseKind::StarRocks,
+        DatabaseKind::SelectDb,
+    };
+    for (const auto k : kBacktickKinds) {
+        if (k == kind)
+            return quoteBacktickId(ident);
     }
+    return quoteDoubleId(ident);
 }
 
 QString qualifyTable(DatabaseKind kind,
@@ -838,29 +834,33 @@ QVector<DistPlanNode> parseDistributedExplainPlan(DatabaseKind kind,
             return jsonNodes;
     }
 
-    switch (kind) {
-    case DatabaseKind::Trino:
-    case DatabaseKind::PrestoSql:
-        return parseTrinoTextPlan(trimmed);
-    case DatabaseKind::SparkSql:
-    case DatabaseKind::Hive:
-    case DatabaseKind::Kyuubi:
-    case DatabaseKind::DatabricksSql:
-    case DatabaseKind::Impala:
-        return parseSparkOrHiveTextPlan(kind, trimmed);
-    case DatabaseKind::Snowflake:
-    case DatabaseKind::BigQuery:
-    case DatabaseKind::Redshift:
-    case DatabaseKind::SapHana:
-    case DatabaseKind::Db2:
-        return parseCloudDwTextPlan(kind, trimmed);
-    default:
-        if (trimmed.contains(QStringLiteral("Fragment ")))
-            return parseTrinoTextPlan(trimmed);
-        if (trimmed.contains(QStringLiteral("+- ")) || trimmed.contains(QStringLiteral("Stage:")))
-            return parseSparkOrHiveTextPlan(DatabaseKind::SparkSql, trimmed);
-        return parseCloudDwTextPlan(kind, trimmed);
+    struct PlanParserSpec {
+        DatabaseKind kind;
+        QVector<DistPlanNode> (*parse)(DatabaseKind, const QString &);
+    };
+    static constexpr PlanParserSpec kPlanParsers[] = {
+        {DatabaseKind::Trino, [](DatabaseKind, const QString &t) { return parseTrinoTextPlan(t); }},
+        {DatabaseKind::PrestoSql, [](DatabaseKind, const QString &t) { return parseTrinoTextPlan(t); }},
+        {DatabaseKind::SparkSql, &parseSparkOrHiveTextPlan},
+        {DatabaseKind::Hive, &parseSparkOrHiveTextPlan},
+        {DatabaseKind::Kyuubi, &parseSparkOrHiveTextPlan},
+        {DatabaseKind::DatabricksSql, &parseSparkOrHiveTextPlan},
+        {DatabaseKind::Impala, &parseSparkOrHiveTextPlan},
+        {DatabaseKind::Snowflake, &parseCloudDwTextPlan},
+        {DatabaseKind::BigQuery, &parseCloudDwTextPlan},
+        {DatabaseKind::Redshift, &parseCloudDwTextPlan},
+        {DatabaseKind::SapHana, &parseCloudDwTextPlan},
+        {DatabaseKind::Db2, &parseCloudDwTextPlan},
+    };
+    for (const auto &spec : kPlanParsers) {
+        if (spec.kind == kind)
+            return spec.parse(kind, trimmed);
     }
+    if (trimmed.contains(QStringLiteral("Fragment ")))
+        return parseTrinoTextPlan(trimmed);
+    if (trimmed.contains(QStringLiteral("+- ")) || trimmed.contains(QStringLiteral("Stage:")))
+        return parseSparkOrHiveTextPlan(DatabaseKind::SparkSql, trimmed);
+    return parseCloudDwTextPlan(kind, trimmed);
 }
 
 QString decompileLakehouseTableDdl(DatabaseKind kind, const LakehouseTableMeta &meta) {
@@ -1403,19 +1403,17 @@ QString buildLakehousePartitionsSql(DatabaseKind kind,
     const QString s = schema.trimmed();
     const QString t = table.trimmed().isEmpty() ? QStringLiteral("tbl") : table.trimmed();
 
-    switch (kind) {
-    case DatabaseKind::Trino:
-    case DatabaseKind::PrestoSql: {
+    auto trinoPartitions = [](const QString &s, const QString &t) {
         const QString metaTable = quoteDoubleId(t + QStringLiteral("$partitions"));
-        if (!s.isEmpty())
-            return QStringLiteral("SELECT * FROM %1.%2 LIMIT 200;").arg(quoteDoubleId(s), metaTable);
-        return QStringLiteral("SELECT * FROM %1 LIMIT 200;").arg(metaTable);
-    }
-    case DatabaseKind::Snowflake: {
+        return !s.isEmpty()
+                   ? QStringLiteral("SELECT * FROM %1.%2 LIMIT 200;").arg(quoteDoubleId(s), metaTable)
+                   : QStringLiteral("SELECT * FROM %1 LIMIT 200;").arg(metaTable);
+    };
+    auto snowflakePartitions = [](const QString &s, const QString &t) {
         const QString fq = s.isEmpty() ? t : (s + QLatin1Char('.') + t);
         return QStringLiteral("SELECT SYSTEM$CLUSTERING_INFORMATION('%1');").arg(escapeSqlLiteral(fq));
-    }
-    case DatabaseKind::BigQuery: {
+    };
+    auto bigQueryPartitions = [](const QString &s, const QString &t) {
         const QString prefix = s.isEmpty()
                                    ? QStringLiteral("INFORMATION_SCHEMA.PARTITIONS")
                                    : QStringLiteral("%1.INFORMATION_SCHEMA.PARTITIONS").arg(quoteBacktickId(s));
@@ -1424,8 +1422,8 @@ QString buildLakehousePartitionsSql(DatabaseKind kind,
                    "FROM %1 WHERE table_name = '%2' "
                    "ORDER BY total_logical_bytes DESC LIMIT 200;")
             .arg(prefix, escapeSqlLiteral(t));
-    }
-    case DatabaseKind::Redshift: {
+    };
+    auto redshiftPartitions = [](const QString &s, const QString &t) {
         QStringList preds;
         if (!s.isEmpty())
             preds.append(QStringLiteral("\"schema\" = '%1'").arg(escapeSqlLiteral(s)));
@@ -1434,8 +1432,8 @@ QString buildLakehousePartitionsSql(DatabaseKind kind,
                    "SELECT \"schema\", \"table\", size, tbl_rows, unsorted, skew_rows, skew_sortkey1 "
                    "FROM SVV_TABLE_INFO WHERE %1 LIMIT 200;")
             .arg(preds.join(QStringLiteral(" AND ")));
-    }
-    case DatabaseKind::SapHana: {
+    };
+    auto sapHanaPartitions = [](const QString &s, const QString &t) {
         QStringList preds;
         if (!s.isEmpty())
             preds.append(QStringLiteral("SCHEMA_NAME = '%1'").arg(escapeSqlLiteral(s)));
@@ -1444,8 +1442,8 @@ QString buildLakehousePartitionsSql(DatabaseKind kind,
                    "SELECT SCHEMA_NAME, TABLE_NAME, PART_ID, RECORD_COUNT, MEMORY_SIZE_IN_TOTAL "
                    "FROM M_CS_PARTITIONS WHERE %1 ORDER BY PART_ID LIMIT 200;")
             .arg(preds.join(QStringLiteral(" AND ")));
-    }
-    case DatabaseKind::Db2: {
+    };
+    auto db2Partitions = [](const QString &s, const QString &t) {
         QStringList preds;
         if (!s.isEmpty())
             preds.append(QStringLiteral("TABSCHEMA = '%1'").arg(escapeSqlLiteral(s)));
@@ -1454,14 +1452,28 @@ QString buildLakehousePartitionsSql(DatabaseKind kind,
                    "SELECT TABSCHEMA, TABNAME, DATAPARTITIONNAME, CARD, NPAGES "
                    "FROM SYSCAT.DATAPARTITIONS WHERE %1 ORDER BY DATAPARTITIONID LIMIT 200;")
             .arg(preds.join(QStringLiteral(" AND ")));
+    };
+    struct PartitionSqlSpec {
+        DatabaseKind kind;
+        QString (*build)(const QString &, const QString &);
+    };
+    static constexpr PartitionSqlSpec kPartitionBuilders[] = {
+        {DatabaseKind::Trino, trinoPartitions},
+        {DatabaseKind::PrestoSql, trinoPartitions},
+        {DatabaseKind::Snowflake, snowflakePartitions},
+        {DatabaseKind::BigQuery, bigQueryPartitions},
+        {DatabaseKind::Redshift, redshiftPartitions},
+        {DatabaseKind::SapHana, sapHanaPartitions},
+        {DatabaseKind::Db2, db2Partitions},
+    };
+    for (const auto &spec : kPartitionBuilders) {
+        if (spec.kind == kind)
+            return spec.build(s, t);
     }
-    default: {
-        const QString fq = s.isEmpty()
-                               ? quoteBacktickId(t)
-                               : (quoteBacktickId(s) + QLatin1Char('.') + quoteBacktickId(t));
-        return QStringLiteral("SHOW PARTITIONS %1;").arg(fq);
-    }
-    }
+    const QString fq = s.isEmpty()
+                           ? quoteBacktickId(t)
+                           : (quoteBacktickId(s) + QLatin1Char('.') + quoteBacktickId(t));
+    return QStringLiteral("SHOW PARTITIONS %1;").arg(fq);
 }
 
 } // namespace quesail

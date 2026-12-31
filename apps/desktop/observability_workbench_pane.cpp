@@ -351,25 +351,26 @@ bool ObservabilityWorkbenchPane::isMetricsEngine() const {
 }
 
 QString ObservabilityWorkbenchPane::engineDisplayName() const {
-    switch (profile_.driver) {
-    case quesail::DatabaseKind::Prometheus: return QStringLiteral("Prometheus");
-    case quesail::DatabaseKind::GrafanaLoki: return QStringLiteral("Grafana Loki");
-    case quesail::DatabaseKind::VictoriaLogs: return QStringLiteral("VictoriaLogs");
-    default: return quesail::databaseKindName(profile_.driver);
+    static constexpr struct { quesail::DatabaseKind driver; const char *name; } kNames[] = {
+        {quesail::DatabaseKind::Prometheus, "Prometheus"},
+        {quesail::DatabaseKind::GrafanaLoki, "Grafana Loki"},
+        {quesail::DatabaseKind::VictoriaLogs, "VictoriaLogs"},
+    };
+    for (const auto &entry : kNames) {
+        if (entry.driver == profile_.driver)
+            return QString::fromLatin1(entry.name);
     }
+    return quesail::databaseKindName(profile_.driver);
 }
 
 QString ObservabilityWorkbenchPane::queryPlaceholder() const {
-    switch (profile_.driver) {
-    case quesail::DatabaseKind::Prometheus:
+    if (profile_.driver == quesail::DatabaseKind::Prometheus)
         return quesail::trText(QStringLiteral("输入 PromQL，例如：up 或 rate(http_requests_total[5m])"));
-    case quesail::DatabaseKind::GrafanaLoki:
+    if (profile_.driver == quesail::DatabaseKind::GrafanaLoki)
         return quesail::trText(QStringLiteral("输入 LogQL，例如：{job=\"varlogs\"} |= \"error\""));
-    case quesail::DatabaseKind::VictoriaLogs:
+    if (profile_.driver == quesail::DatabaseKind::VictoriaLogs)
         return quesail::trText(QStringLiteral("输入 LogsQL，例如：_time:1h level:error"));
-    default:
-        return quesail::trText(QStringLiteral("输入查询语句"));
-    }
+    return quesail::trText(QStringLiteral("输入查询语句"));
 }
 
 void ObservabilityWorkbenchPane::setupUi() {

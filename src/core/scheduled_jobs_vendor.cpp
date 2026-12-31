@@ -263,45 +263,57 @@ QString seconds(QString text) {
 }
 
 QString listSql(Kind kind, const ScheduledJob &old, bool details) {
-    switch (kind) {
-    case Kind::Dameng:
-        return details ? "SELECT * FROM SYSJOB.SYSJOBS WHERE NAME = " + quoted(old.name) :
-            QString("SELECT ID, NAME, USERNAME, ENABLE, DESCRIBE FROM SYSJOB.SYSJOBS ORDER BY NAME");
-    case Kind::Db2:
-        return details ? "SELECT NAME, TASKID, OWNER, "
-            "VARCHAR_FORMAT(BEGIN_TIME, 'YYYY-MM-DD HH24:MI:SS.FF6') AS BEGIN_TIME, "
-            "VARCHAR_FORMAT(END_TIME, 'YYYY-MM-DD HH24:MI:SS.FF6') AS END_TIME, MAX_INVOCATIONS, SCHEDULE, "
-            "PROCEDURE_SCHEMA, PROCEDURE_NAME, PROCEDURE_INPUT, OPTIONS, UPDATE_TIME, REMARKS "
-            "FROM SYSTOOLS.ADMIN_TASK_LIST WHERE NAME = " + quoted(old.name) :
-            QString("SELECT NAME, TASKID, OWNER, MAX_INVOCATIONS, SCHEDULE FROM SYSTOOLS.ADMIN_TASK_LIST ORDER BY NAME");
-    case Kind::Kingbase:
-        return details ? "SELECT JOB_NAME, PROGRAM_NAME, SCHEDULE_NAME, ENABLED, STATE, NEXT_RUN_DATE, "
-            "REPEAT_INTERVAL, JOB_ACTION, COMMENTS, START_DATE, END_DATE FROM KDB_SCHEDULE.ALL_SCHEDULER_JOBS WHERE JOB_NAME = " + quoted(old.name, true) :
-            QString("SELECT JOB_NAME, PROGRAM_NAME, SCHEDULE_NAME, ENABLED, STATE, NEXT_RUN_DATE, REPEAT_INTERVAL "
-                    "FROM KDB_SCHEDULE.ALL_SCHEDULER_JOBS ORDER BY JOB_NAME");
-    case Kind::OceanBaseOracle:
-        if (details) return "SELECT j.*, TO_CHAR(j.START_DATE, 'YYYY-MM-DD HH24:MI:SS TZH:TZM') QUESAIL_START, "
-            "TO_CHAR(j.END_DATE, 'YYYY-MM-DD HH24:MI:SS TZH:TZM') QUESAIL_END "
-            "FROM ALL_SCHEDULER_JOBS j WHERE OWNER = " + quoted(old.owner) + " AND JOB_NAME = " + quoted(old.name);
-        return "SELECT OWNER, JOB_NAME, ENABLED, STATE, NEXT_RUN_DATE, REPEAT_INTERVAL "
-               "FROM ALL_SCHEDULER_JOBS ORDER BY OWNER, JOB_NAME";
-    default:
-        if (isOpenGaussJobFamily(kind)) {
-            if (details) {
-                bool ok = false;
-                const auto jobId = old.key.toLongLong(&ok);
-                if (!ok || jobId <= 0) fail("无效的 openGauss / GaussDB 作业编号。");
-                return "SELECT j.job_id, j.log_user, j.job_status, j.next_run_date, j.interval, "
-                       "j.start_date, j.end_date, p.what "
-                       "FROM pg_catalog.pg_job j LEFT JOIN pg_catalog.pg_job_proc p ON p.job_id = j.job_id "
-                       "WHERE j.job_id = " + QString::number(jobId);
-            }
-            return "SELECT j.job_id, j.log_user, j.job_status, j.next_run_date, j.interval, p.what "
-                   "FROM pg_catalog.pg_job j LEFT JOIN pg_catalog.pg_job_proc p ON p.job_id = j.job_id "
-                   "ORDER BY j.job_id";
-        }
-        return {};
+    struct ListSqlSpec {
+        Kind kind;
+        QString (*build)(const ScheduledJob &, bool);
+    };
+    static constexpr ListSqlSpec kListSpecs[] = {
+        {Kind::Dameng, [](const ScheduledJob &o, bool d) {
+             return d ? "SELECT * FROM SYSJOB.SYSJOBS WHERE NAME = " + quoted(o.name)
+                      : QString("SELECT ID, NAME, USERNAME, ENABLE, DESCRIBE FROM SYSJOB.SYSJOBS ORDER BY NAME");
+         }},
+        {Kind::Db2, [](const ScheduledJob &o, bool d) {
+             return d ? "SELECT NAME, TASKID, OWNER, "
+                        "VARCHAR_FORMAT(BEGIN_TIME, 'YYYY-MM-DD HH24:MI:SS.FF6') AS BEGIN_TIME, "
+                        "VARCHAR_FORMAT(END_TIME, 'YYYY-MM-DD HH24:MI:SS.FF6') AS END_TIME, MAX_INVOCATIONS, SCHEDULE, "
+                        "PROCEDURE_SCHEMA, PROCEDURE_NAME, PROCEDURE_INPUT, OPTIONS, UPDATE_TIME, REMARKS "
+                        "FROM SYSTOOLS.ADMIN_TASK_LIST WHERE NAME = " + quoted(o.name)
+                      : QString("SELECT NAME, TASKID, OWNER, MAX_INVOCATIONS, SCHEDULE FROM SYSTOOLS.ADMIN_TASK_LIST ORDER BY NAME");
+         }},
+        {Kind::Kingbase, [](const ScheduledJob &o, bool d) {
+             return d ? "SELECT JOB_NAME, PROGRAM_NAME, SCHEDULE_NAME, ENABLED, STATE, NEXT_RUN_DATE, "
+                        "REPEAT_INTERVAL, JOB_ACTION, COMMENTS, START_DATE, END_DATE FROM KDB_SCHEDULE.ALL_SCHEDULER_JOBS WHERE JOB_NAME = " + quoted(o.name, true)
+                      : QString("SELECT JOB_NAME, PROGRAM_NAME, SCHEDULE_NAME, ENABLED, STATE, NEXT_RUN_DATE, REPEAT_INTERVAL "
+                                "FROM KDB_SCHEDULE.ALL_SCHEDULER_JOBS ORDER BY JOB_NAME");
+         }},
+        {Kind::OceanBaseOracle, [](const ScheduledJob &o, bool d) {
+             if (d)
+                 return "SELECT j.*, TO_CHAR(j.START_DATE, 'YYYY-MM-DD HH24:MI:SS TZH:TZM') QUESAIL_START, "
+                        "TO_CHAR(j.END_DATE, 'YYYY-MM-DD HH24:MI:SS TZH:TZM') QUESAIL_END "
+                        "FROM ALL_SCHEDULER_JOBS j WHERE OWNER = " + quoted(o.owner) + " AND JOB_NAME = " + quoted(o.name);
+             return QString("SELECT OWNER, JOB_NAME, ENABLED, STATE, NEXT_RUN_DATE, REPEAT_INTERVAL "
+                            "FROM ALL_SCHEDULER_JOBS ORDER BY OWNER, JOB_NAME");
+         }},
+    };
+    for (const auto &spec : kListSpecs) {
+        if (spec.kind == kind)
+            return spec.build(old, details);
     }
+    if (isOpenGaussJobFamily(kind)) {
+        if (details) {
+            bool ok = false;
+            const auto jobId = old.key.toLongLong(&ok);
+            if (!ok || jobId <= 0) fail("无效的 openGauss / GaussDB 作业编号。");
+            return "SELECT j.job_id, j.log_user, j.job_status, j.next_run_date, j.interval, "
+                   "j.start_date, j.end_date, p.what "
+                   "FROM pg_catalog.pg_job j LEFT JOIN pg_catalog.pg_job_proc p ON p.job_id = j.job_id "
+                   "WHERE j.job_id = " + QString::number(jobId);
+        }
+        return "SELECT j.job_id, j.log_user, j.job_status, j.next_run_date, j.interval, p.what "
+               "FROM pg_catalog.pg_job j LEFT JOIN pg_catalog.pg_job_proc p ON p.job_id = j.job_id "
+               "ORDER BY j.job_id";
+    }
+    return {};
 }
 
 void damengDetails(Database &db, ScheduledJob &job, const QString &id, const Cancellation &cancel) {
@@ -357,15 +369,22 @@ QStringList vendorJobStatements(DatabaseKind kind, const ScheduledJobRequest &re
             nameOf(job.name);
         if (!old.key.isEmpty() && (!old.editable || (!isOpenGaussJobFamily(kind) && old.name != job.name)))
             fail("此任务的定义或名称无法在表单中修改。");
-        switch (kind) {
-        case Kind::Dameng: return damengSave(old, job);
-        case Kind::Kingbase: return kingbaseSave(job);
-        case Kind::Db2: return db2Save(old, job);
-        case Kind::OceanBaseOracle: return oceanBaseOracleSave(old, job);
-        default:
-            if (isOpenGaussJobFamily(kind)) return openGaussJobSave(old, job);
-            return {};
+        struct SaveSpec {
+            Kind kind;
+            QStringList (*save)(const ScheduledJob &, const ScheduledJob &);
+        };
+        static constexpr SaveSpec kSaveSpecs[] = {
+            {Kind::Dameng, &damengSave},
+            {Kind::Kingbase, [](const ScheduledJob &, const ScheduledJob &j) { return kingbaseSave(j); }},
+            {Kind::Db2, &db2Save},
+            {Kind::OceanBaseOracle, &oceanBaseOracleSave},
+        };
+        for (const auto &spec : kSaveSpecs) {
+            if (spec.kind == kind)
+                return spec.save(old, job);
         }
+        if (isOpenGaussJobFamily(kind)) return openGaussJobSave(old, job);
+        return {};
     }
 
     if (isOpenGaussJobFamily(kind)) {
@@ -383,19 +402,32 @@ QStringList vendorJobStatements(DatabaseKind kind, const ScheduledJobRequest &re
     const bool remove = request.action == Action::Remove;
     const bool enable = request.action == Action::Enable;
     const auto name = quoted(old.name, kind == Kind::Kingbase);
-    switch (kind) {
-    case Kind::Dameng: return {remove ? call("SP_DROP_JOB", {name}) : call("SP_ENABLE_JOB", {name, bit(enable)})};
-    case Kind::Kingbase:
-        return {call(remove ? "DBMS_SCHEDULER.DROP_JOB" : enable ? "DBMS_SCHEDULER.ENABLE" :
-            "DBMS_SCHEDULER.DISABLE", {name})};
-    case Kind::Db2:
-        if (!remove) fail("Db2 使用任务计划和最大执行次数控制执行。");
-        return {call("SYSPROC.ADMIN_TASK_REMOVE", {name, "NULL"})};
-    case Kind::OceanBaseOracle:
-        return {oracleBlock({(remove ? QString("DBMS_SCHEDULER.DROP_JOB(") : enable ? QString("DBMS_SCHEDULER.ENABLE(") :
-            QString("DBMS_SCHEDULER.DISABLE(")) + oracleIdentity(old) + ")"})};
-    default: return {};
+    struct ActionSpec {
+        Kind kind;
+        QStringList (*build)(const ScheduledJob &, const QString &, bool, bool);
+    };
+    static constexpr ActionSpec kActionSpecs[] = {
+        {Kind::Dameng, [](const ScheduledJob &, const QString &n, bool rem, bool en) {
+             return QStringList{rem ? call("SP_DROP_JOB", {n}) : call("SP_ENABLE_JOB", {n, bit(en)})};
+         }},
+        {Kind::Kingbase, [](const ScheduledJob &, const QString &n, bool rem, bool en) {
+             return QStringList{call(rem ? "DBMS_SCHEDULER.DROP_JOB" : en ? "DBMS_SCHEDULER.ENABLE" :
+                 "DBMS_SCHEDULER.DISABLE", {n})};
+         }},
+        {Kind::Db2, [](const ScheduledJob &, const QString &n, bool rem, bool) {
+             if (!rem) fail("Db2 使用任务计划和最大执行次数控制执行。");
+             return QStringList{call("SYSPROC.ADMIN_TASK_REMOVE", {n, "NULL"})};
+         }},
+        {Kind::OceanBaseOracle, [](const ScheduledJob &o, const QString &, bool rem, bool en) {
+             return QStringList{oracleBlock({(rem ? QString("DBMS_SCHEDULER.DROP_JOB(") : en ? QString("DBMS_SCHEDULER.ENABLE(") :
+                 QString("DBMS_SCHEDULER.DISABLE(")) + oracleIdentity(o) + ")"})};
+         }},
+    };
+    for (const auto &spec : kActionSpecs) {
+        if (spec.kind == kind)
+            return spec.build(old, name, remove, enable);
     }
+    return {};
 }
 
 ScheduledJobResult readVendorJobs(Database &db, Kind kind, const ScheduledJob &old, const Cancellation &cancel) {

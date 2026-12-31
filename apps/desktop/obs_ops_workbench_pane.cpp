@@ -149,13 +149,17 @@ ObsOpsWorkbenchPane::ObsOpsWorkbenchPane(const quesail::ConnectionProfile &profi
 ObsOpsWorkbenchPane::~ObsOpsWorkbenchPane() = default;
 
 QString ObsOpsWorkbenchPane::engineDisplayName() const {
-    switch (profile_.driver) {
-    case quesail::DatabaseKind::Alertmanager: return QStringLiteral("Alertmanager");
-    case quesail::DatabaseKind::Grafana: return QStringLiteral("Grafana");
-    case quesail::DatabaseKind::Sentry: return QStringLiteral("Sentry");
-    case quesail::DatabaseKind::Pyroscope: return QStringLiteral("Pyroscope");
-    default: return quesail::databaseKindName(profile_.driver);
+    static constexpr struct { quesail::DatabaseKind driver; const char *name; } kNames[] = {
+        {quesail::DatabaseKind::Alertmanager, "Alertmanager"},
+        {quesail::DatabaseKind::Grafana, "Grafana"},
+        {quesail::DatabaseKind::Sentry, "Sentry"},
+        {quesail::DatabaseKind::Pyroscope, "Pyroscope"},
+    };
+    for (const auto &entry : kNames) {
+        if (entry.driver == profile_.driver)
+            return QString::fromLatin1(entry.name);
     }
+    return quesail::databaseKindName(profile_.driver);
 }
 
 void ObsOpsWorkbenchPane::changeEvent(QEvent *event) {
@@ -248,13 +252,23 @@ void ObsOpsWorkbenchPane::setupUi() {
     bodyLayout->setContentsMargins(0, 0, 0, 0);
     bodyLayout->setSpacing(0);
 
-    switch (profile_.driver) {
-    case quesail::DatabaseKind::Grafana: setupGrafanaViews(bodyContainer); break;
-    case quesail::DatabaseKind::Sentry: setupSentryViews(bodyContainer); break;
-    case quesail::DatabaseKind::Pyroscope: setupPyroscopeViews(bodyContainer); break;
-    case quesail::DatabaseKind::Alertmanager:
-    default: setupAlertmanagerViews(bodyContainer); break;
+    static constexpr struct {
+        quesail::DatabaseKind driver;
+        void (ObsOpsWorkbenchPane::*setup)(QWidget *);
+    } kSetupTable[] = {
+        {quesail::DatabaseKind::Grafana, &ObsOpsWorkbenchPane::setupGrafanaViews},
+        {quesail::DatabaseKind::Sentry, &ObsOpsWorkbenchPane::setupSentryViews},
+        {quesail::DatabaseKind::Pyroscope, &ObsOpsWorkbenchPane::setupPyroscopeViews},
+        {quesail::DatabaseKind::Alertmanager, &ObsOpsWorkbenchPane::setupAlertmanagerViews},
+    };
+    void (ObsOpsWorkbenchPane::*setupFn)(QWidget *) = &ObsOpsWorkbenchPane::setupAlertmanagerViews;
+    for (const auto &entry : kSetupTable) {
+        if (entry.driver == profile_.driver) {
+            setupFn = entry.setup;
+            break;
+        }
     }
+    (this->*setupFn)(bodyContainer);
     verticalSplitter_->addWidget(bodyContainer);
 
     detailEdit_ = new QPlainTextEdit(verticalSplitter_);
@@ -444,29 +458,45 @@ void ObsOpsWorkbenchPane::updateActionStates() {
 }
 
 void ObsOpsWorkbenchPane::refreshAll() {
-    switch (profile_.driver) {
-    case quesail::DatabaseKind::Alertmanager: refreshAlertmanager(); break;
-    case quesail::DatabaseKind::Grafana: refreshGrafana(); break;
-    case quesail::DatabaseKind::Sentry: refreshSentryProjects(); break;
-    case quesail::DatabaseKind::Pyroscope: refreshPyroscopeApps(); break;
-    default: break;
+    static constexpr struct {
+        quesail::DatabaseKind driver;
+        void (ObsOpsWorkbenchPane::*refresh)();
+    } kRefreshTable[] = {
+        {quesail::DatabaseKind::Alertmanager, &ObsOpsWorkbenchPane::refreshAlertmanager},
+        {quesail::DatabaseKind::Grafana, &ObsOpsWorkbenchPane::refreshGrafana},
+        {quesail::DatabaseKind::Sentry, &ObsOpsWorkbenchPane::refreshSentryProjects},
+        {quesail::DatabaseKind::Pyroscope, &ObsOpsWorkbenchPane::refreshPyroscopeApps},
+    };
+    for (const auto &entry : kRefreshTable) {
+        if (entry.driver == profile_.driver) {
+            (this->*entry.refresh)();
+            return;
+        }
     }
 }
 
 void ObsOpsWorkbenchPane::applyFilter() {
-    switch (profile_.driver) {
-    case quesail::DatabaseKind::Alertmanager: populateAlertmanagerTables(); break;
-    case quesail::DatabaseKind::Grafana: populateGrafanaTables(); break;
-    case quesail::DatabaseKind::Sentry:
-        populateSentryProjectsTable();
-        populateSentryIssuesTable();
-        populateSentryEventsTable();
-        break;
-    case quesail::DatabaseKind::Pyroscope:
-        populatePyroscopeAppsTable();
-        populatePyroscopeTopFunctionsTable();
-        break;
-    default: break;
+    static constexpr struct {
+        quesail::DatabaseKind driver;
+        void (*apply)(ObsOpsWorkbenchPane *);
+    } kFilterTable[] = {
+        {quesail::DatabaseKind::Alertmanager, [](ObsOpsWorkbenchPane *p) { p->populateAlertmanagerTables(); }},
+        {quesail::DatabaseKind::Grafana, [](ObsOpsWorkbenchPane *p) { p->populateGrafanaTables(); }},
+        {quesail::DatabaseKind::Sentry, [](ObsOpsWorkbenchPane *p) {
+             p->populateSentryProjectsTable();
+             p->populateSentryIssuesTable();
+             p->populateSentryEventsTable();
+         }},
+        {quesail::DatabaseKind::Pyroscope, [](ObsOpsWorkbenchPane *p) {
+             p->populatePyroscopeAppsTable();
+             p->populatePyroscopeTopFunctionsTable();
+         }},
+    };
+    for (const auto &entry : kFilterTable) {
+        if (entry.driver == profile_.driver) {
+            entry.apply(this);
+            return;
+        }
     }
 }
 

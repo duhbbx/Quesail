@@ -84,16 +84,16 @@ CloudPlatformWorkbenchPane::CloudPlatformWorkbenchPane(const quesail::Connection
 CloudPlatformWorkbenchPane::~CloudPlatformWorkbenchPane() = default;
 
 QString CloudPlatformWorkbenchPane::engineDisplayName() const {
-    switch (profile_.driver) {
-    case quesail::DatabaseKind::Supabase:
-        return QStringLiteral("Supabase");
-    case quesail::DatabaseKind::Neon:
-        return QStringLiteral("Neon");
-    case quesail::DatabaseKind::PocketBase:
-        return QStringLiteral("PocketBase");
-    default:
-        return quesail::databaseKindName(profile_.driver);
+    static constexpr struct { quesail::DatabaseKind driver; const char *name; } kNames[] = {
+        {quesail::DatabaseKind::Supabase, "Supabase"},
+        {quesail::DatabaseKind::Neon, "Neon"},
+        {quesail::DatabaseKind::PocketBase, "PocketBase"},
+    };
+    for (const auto &entry : kNames) {
+        if (entry.driver == profile_.driver)
+            return QString::fromLatin1(entry.name);
     }
+    return quesail::databaseKindName(profile_.driver);
 }
 
 void CloudPlatformWorkbenchPane::changeEvent(QEvent *event) {
@@ -543,20 +543,21 @@ QString CloudPlatformWorkbenchPane::selectedNeonEndpointHost() const {
 void CloudPlatformWorkbenchPane::refreshAll() {
     if (busy_)
         return;
-    switch (profile_.driver) {
-    case quesail::DatabaseKind::Supabase:
-        refreshSupabase();
-        break;
-    case quesail::DatabaseKind::Neon:
-        refreshNeon();
-        break;
-    case quesail::DatabaseKind::PocketBase:
-        refreshPocketBase();
-        break;
-    default:
-        setStatus(quesail::trText(QStringLiteral("不支持的云平台连接类型")), QStringLiteral("error"));
-        break;
+    static constexpr struct {
+        quesail::DatabaseKind driver;
+        void (CloudPlatformWorkbenchPane::*refresh)();
+    } kRefreshTable[] = {
+        {quesail::DatabaseKind::Supabase, &CloudPlatformWorkbenchPane::refreshSupabase},
+        {quesail::DatabaseKind::Neon, &CloudPlatformWorkbenchPane::refreshNeon},
+        {quesail::DatabaseKind::PocketBase, &CloudPlatformWorkbenchPane::refreshPocketBase},
+    };
+    for (const auto &entry : kRefreshTable) {
+        if (entry.driver == profile_.driver) {
+            (this->*entry.refresh)();
+            return;
+        }
     }
+    setStatus(quesail::trText(QStringLiteral("不支持的云平台连接类型")), QStringLiteral("error"));
 }
 
 void CloudPlatformWorkbenchPane::refreshSupabase() {
