@@ -208,8 +208,6 @@ void DumpConfigDialog::applyTheme() {
             QLabel#dumpTargetChip { background:%5; color:%6; border:1px solid %7; border-radius:2px; padding:2px 6px; }
             QScrollArea#dumpConfigScroll { background:transparent; border:none; }
             QWidget#dumpConfigScrollBody { background:transparent; }
-            QProgressBar#dumpOverallProgress { border:1px solid %7; border-radius:3px; background:%8; color:%2; text-align:center; min-height:16px; }
-            QProgressBar#dumpOverallProgress::chunk { background:%12; border-radius:2px; }
         )")
             .arg(c.bgCanvas, c.textPrimary, c.bgSurface, c.border, c.accentSoft, c.accentText,
                  c.accentBorder, c.bgSubtle, c.textSecondary, c.danger, c.warning, c.accent)

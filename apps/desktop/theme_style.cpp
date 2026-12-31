@@ -12,11 +12,13 @@
 #include <QLabel>
 #include <QMenu>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPointer>
 #include <QPolygonF>
 #include <QResizeEvent>
 #include <QStyleHints>
 #include <QStyleOption>
+#include <QStyleOptionProgressBar>
 #include <QToolButton>
 #include <QWidget>
 #include <algorithm>
@@ -272,6 +274,128 @@ void ChromeStyle::drawPrimitive(PrimitiveElement element, const QStyleOption *op
     if (drawIndicatorPrimitive(element, option, painter, widget))
         return;
     QProxyStyle::drawPrimitive(element, option, painter, widget);
+}
+
+QSize ChromeStyle::sizeFromContents(ContentsType type, const QStyleOption *option, const QSize &size,
+                                    const QWidget *widget) const {
+    QSize s = QProxyStyle::sizeFromContents(type, option, size, widget);
+    if (type == QStyle::CT_ProgressBar) {
+        if (const auto *pb = qstyleoption_cast<const QStyleOptionProgressBar *>(option);
+            pb && pb->textVisible) {
+            s.setHeight(std::max(s.height(), 18));
+        }
+    }
+    return s;
+}
+
+void ChromeStyle::drawControl(ControlElement element, const QStyleOption *option, QPainter *painter,
+                              const QWidget *widget) const {
+    if (element == QStyle::CE_ProgressBar && painter) {
+        if (const auto *pb = qstyleoption_cast<const QStyleOptionProgressBar *>(option)) {
+            const auto &c = quesail::activeThemeSpec().colors;
+            const QColor trackBg(c.bgSubtle);
+            const QColor borderColor(c.border);
+            const QColor chunkColor(c.accent);
+            const QColor unfilledTextColor(c.textPrimary);
+            const auto luminance = [](const QColor &color) -> double {
+                return 0.2126 * color.redF() + 0.7152 * color.greenF() + 0.0722 * color.blueF();
+            };
+            const QColor filledTextColor = luminance(chunkColor) < 0.55
+                ? QColor(Qt::white)
+                : (luminance(unfilledTextColor) < 0.55 ? unfilledTextColor : QColor(Qt::black));
+
+            painter->save();
+            painter->setRenderHint(QPainter::Antialiasing, true);
+
+            const QRectF outer = QRectF(pb->rect).adjusted(0.5, 0.5, -0.5, -0.5);
+            painter->setPen(QPen(borderColor, 1.0));
+            painter->setBrush(trackBg);
+            painter->drawRoundedRect(outer, 2.0, 2.0);
+
+            const QRectF inner = QRectF(pb->rect).adjusted(1.0, 1.0, -1.0, -1.0);
+            const bool determinate = pb->maximum > pb->minimum;
+            const bool horizontal = (pb->state & QStyle::State_Horizontal) ||
+                                    pb->rect.width() >= pb->rect.height();
+            QRectF fillRect;
+
+            if (determinate) {
+                const double ratio = std::clamp(
+                    double(pb->progress - pb->minimum) / double(pb->maximum - pb->minimum),
+                    0.0, 1.0);
+                if (horizontal) {
+                    const bool rtl = (pb->direction == Qt::RightToLeft) != pb->invertedAppearance;
+                    const qreal fillW = inner.width() * ratio;
+                    fillRect = rtl
+                        ? QRectF(inner.right() - fillW, inner.top(), fillW, inner.height())
+                        : QRectF(inner.left(), inner.top(), fillW, inner.height());
+                    if (fillW > 0.5) {
+                        painter->save();
+                        QPainterPath clipPath;
+                        clipPath.addRoundedRect(inner, 1.5, 1.5);
+                        painter->setClipPath(clipPath);
+                        painter->setPen(Qt::NoPen);
+                        painter->setBrush(chunkColor);
+                        painter->drawRect(fillRect);
+                        painter->restore();
+                    }
+                } else {
+                    const qreal fillH = inner.height() * ratio;
+                    fillRect = pb->invertedAppearance
+                        ? QRectF(inner.left(), inner.top(), inner.width(), fillH)
+                        : QRectF(inner.left(), inner.bottom() - fillH, inner.width(), fillH);
+                    if (fillH > 0.5) {
+                        painter->save();
+                        QPainterPath clipPath;
+                        clipPath.addRoundedRect(inner, 1.5, 1.5);
+                        painter->setClipPath(clipPath);
+                        painter->setPen(Qt::NoPen);
+                        painter->setBrush(chunkColor);
+                        painter->drawRect(fillRect);
+                        painter->restore();
+                    }
+                }
+            } else {
+                QStyleOptionProgressBar indOpt = *pb;
+                indOpt.rect = inner.toRect();
+                indOpt.palette.setColor(QPalette::Highlight, chunkColor);
+                QProxyStyle::drawControl(QStyle::CE_ProgressBarContents, &indOpt, painter, widget);
+            }
+
+            if (pb->textVisible && !pb->text.isEmpty()) {
+                QFont f = painter->font();
+                f.setWeight(QFont::DemiBold);
+                painter->setFont(f);
+                if (determinate && horizontal) {
+                    const QRectF full(pb->rect);
+                    const bool rtl = (pb->direction == Qt::RightToLeft) != pb->invertedAppearance;
+                    const QRectF unfilledRect = rtl
+                        ? QRectF(full.left(), full.top(), std::max<qreal>(0.0, fillRect.left() - full.left()), full.height())
+                        : QRectF(fillRect.right(), full.top(), std::max<qreal>(0.0, full.right() - fillRect.right()), full.height());
+                    if (unfilledRect.width() > 0.5) {
+                        painter->save();
+                        painter->setClipRect(unfilledRect);
+                        painter->setPen(unfilledTextColor);
+                        painter->drawText(pb->rect, Qt::AlignCenter, pb->text);
+                        painter->restore();
+                    }
+                    if (fillRect.width() > 0.5) {
+                        painter->save();
+                        painter->setClipRect(fillRect);
+                        painter->setPen(filledTextColor);
+                        painter->drawText(pb->rect, Qt::AlignCenter, pb->text);
+                        painter->restore();
+                    }
+                } else {
+                    painter->setPen(unfilledTextColor);
+                    painter->drawText(pb->rect, Qt::AlignCenter, pb->text);
+                }
+            }
+
+            painter->restore();
+            return;
+        }
+    }
+    QProxyStyle::drawControl(element, option, painter, widget);
 }
 
 ThemePalette themePaletteFromSpec(const quesail::ThemeSpec &spec) {
@@ -727,8 +851,6 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QTableView QTableCornerButton::section, QTableWidget QTableCornerButton::section { background:%35; border:0; border-right:1px solid %17; border-bottom:1px solid %17; }
         QAbstractScrollArea::corner { background:transparent; border:0; }
         QToolTip { background:%3; color:%7; border:1px solid %6; padding:4px 8px; border-radius:3px; }
-        QProgressBar { border:1px solid %6; border-radius:2px; background:%4; color:%7; text-align:center; min-height:14px; }
-        QProgressBar::chunk { background:%10; border-radius:1px; }
         QSplitter::handle { background:%17; width:1px; height:1px; }
         QSplitter::handle:horizontal { width:1px; }
         QSplitter::handle:vertical { height:1px; }
