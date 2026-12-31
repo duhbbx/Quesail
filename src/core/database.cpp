@@ -8,6 +8,7 @@
 #include "quesail/driver_packages.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/database.hpp"
+#include "quesail/driver_traits.hpp"
 #include "quesail/driver_isolation.hpp"
 #include "quesail/namespace_design.hpp"
 #include "quesail/http_services.hpp"
@@ -206,6 +207,7 @@ QString normalizeSqliteDatabasePath(const QString &rawPath) {
 #endif
 }
 
+namespace detail { void collectFileDbStorageSnapshot(Database &, const ConnectionProfile &, const Cancellation &, DatabaseStorageSnapshot &); }
 namespace {
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toUtf8().constData()); }
 struct Collector {
@@ -249,7 +251,7 @@ void validate(const QString& query, sql::Dialect dialect,bool definitionMode=fal
     if (definitionMode && sql::isCompoundDefinition(std::string_view(bytes.constData(),bytes.size()),dialect)) return;
     if (!sql::isSingleStatement(std::string_view(bytes.constData(), bytes.size()), dialect, error)) fail(QString::fromStdString(error));
 }
-class SQLiteDatabase final : public Database {
+class SQLiteDatabase final : public Database, private IStorageInspector {
     sqlite3* db_ = nullptr;
     bool agentRead_ = false;
 
@@ -330,6 +332,8 @@ public:
         });
         return executeBound(query, parameters, limits, cancel);
     }
+    void *queryTrait(DriverTraitId id) override { return id == DriverTraitId::StorageInspector ? static_cast<IStorageInspector *>(this) : nullptr; }
+    bool inspectStorageUsage(const StorageInspectionRequest &req, const Cancellation &cancel, DatabaseStorageSnapshot &out) override { detail::collectFileDbStorageSnapshot(*this, req.profile, cancel, out); return true; }
     QueryResult executeBound(const QString& query,const QVector<QVariant>& parameters,QueryLimits limits,const Cancellation& cancel) override {
         validate(query, sql::Dialect::SQLite,definitionMode_); Collector c(limits); c.preview = &preview_;
         const auto bytes = query.toUtf8(); sqlite3_stmt* raw = nullptr;const char* tail=nullptr;
@@ -1903,6 +1907,7 @@ public:
     }
     TransactionState transactionState() const override { return inner_->transactionState(); }
     bool healthy() const override { return inner_->healthy(); }
+    void *queryTrait(DriverTraitId id) override { return inner_ ? inner_->queryTrait(id) : nullptr; }
     void setAutoCommit(bool value) override { inner_->setAutoCommit(value); }
     void setJdbcSerializable(const Cancellation& token) override { inner_->setJdbcSerializable(token); }
     void setQuerySchema(const QString& schema, const Cancellation& token) override { inner_->setQuerySchema(schema, token); }

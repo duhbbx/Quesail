@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#pragma once
+
+#include "types.hpp"
+
+#include <QtGlobal>
+
+namespace quesail {
+
+struct CatalogNode;
+struct CatalogResult;
+struct DatabaseStorageSnapshot;
+
+enum class DriverTraitId : quint16 {
+    StorageInspector = 1,
+    CatalogProvider = 2,
+    TableDesigner = 3,
+    RoutineDebugger = 4,
+    SessionDiagnostics = 5,
+};
+
+struct StorageInspectionRequest {
+    ConnectionProfile profile;
+    QString databaseScope;
+    QString schemaScope;
+    bool summaryOnly = false;
+};
+
+class IStorageInspector {
+public:
+    static constexpr DriverTraitId kTraitId = DriverTraitId::StorageInspector;
+    virtual ~IStorageInspector() = default;
+    virtual bool inspectStorageUsage(const StorageInspectionRequest &request,
+                                     const Cancellation &cancel,
+                                     DatabaseStorageSnapshot &outSnapshot) = 0;
+};
+
+class ICatalogProvider {
+public:
+    static constexpr DriverTraitId kTraitId = DriverTraitId::CatalogProvider;
+    virtual ~ICatalogProvider() = default;
+    virtual CatalogResult loadCatalogNode(const ConnectionProfile &profile,
+                                          const CatalogNode &node,
+                                          const Cancellation &cancel) = 0;
+};
+
+class ITableDesigner {
+public:
+    static constexpr DriverTraitId kTraitId = DriverTraitId::TableDesigner;
+    virtual ~ITableDesigner() = default;
+    virtual bool supportsTransactionalDdl() const = 0;
+    virtual QString quoteIdentifier(const QString &name) const = 0;
+};
+
+} // namespace quesail

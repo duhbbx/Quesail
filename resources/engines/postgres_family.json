@@ -1,0 +1,136 @@
+{
+  "schemaVersion": 1,
+  "family": "postgres",
+  "engines": [
+    {
+      "key": "postgres",
+      "family": "postgres",
+      "protocol": "pgwire",
+      "dialect": "postgresql",
+      "scopeMode": "database_and_schema",
+      "defaultPort": 5432,
+      "capabilities": {
+        "transactions": true,
+        "storageUsage": true,
+        "catalogDdl": true,
+        "typedPgwire": true,
+        "gaussCatalog": false,
+        "renamedCatalog": false,
+        "distributed": false,
+        "tableDesignJdbc": false
+      }
+    },
+    {
+      "key": "custom-postgres",
+      "inherits": "postgres"
+    },
+    {
+      "key": "timescaledb",
+      "inherits": "postgres"
+    },
+    {
+      "key": "polardb-postgres",
+      "inherits": "postgres"
+    },
+    {
+      "key": "ivorysql",
+      "inherits": "postgres",
+      "defaultPort": 1521
+    },
+    {
+      "key": "highgo",
+      "inherits": "postgres",
+      "defaultPort": 5866
+    },
+    {
+      "key": "vastbase",
+      "inherits": "postgres",
+      "capabilities": {
+        "gaussCatalog": true
+      }
+    },
+    {
+      "key": "gbase8c",
+      "inherits": "postgres",
+      "capabilities": {
+        "gaussCatalog": true
+      }
+    },
+    {
+      "key": "opentenbase",
+      "inherits": "postgres",
+      "defaultPort": 11000
+    },
+    {
+      "key": "cloudberry",
+      "inherits": "postgres"
+    },
+    {
+      "key": "cockroachdb",
+      "inherits": "postgres",
+      "defaultPort": 26257,
+      "capabilities": {
+        "catalogDdl": false,
+        "distributed": true
+      }
+    },
+    {
+      "key": "yugabytedb",
+      "inherits": "postgres",
+      "defaultPort": 5433,
+      "capabilities": {
+        "catalogDdl": false,
+        "distributed": true
+      }
+    },
+    {
+      "key": "doltgres",
+      "inherits": "postgres",
+      "capabilities": {
+        "catalogDdl": false
+      }
+    },
+    {
+      "key": "opengauss",
+      "inherits": "postgres",
+      "protocol": "jdbc",
+      "dialect": "opengauss",
+      "capabilities": {
+        "catalogDdl": false,
+        "typedPgwire": false,
+        "gaussCatalog": true
+      }
+    },
+    {
+      "key": "mogdb",
+      "inherits": "opengauss",
+      "scopeMode": "schema_only"
+    },
+    {
+      "key": "gaussdb",
+      "inherits": "opengauss",
+      "defaultPort": 8000,
+      "capabilities": {
+        "tableDesignJdbc": true
+      }
+    },
+    {
+      "key": "kingbase",
+      "inherits": "postgres",
+      "protocol": "jdbc",
+      "dialect": "kingbase",
+      "defaultPort": 54321,
+      "capabilities": {
+        "catalogDdl": false,
+        "typedPgwire": false,
+        "renamedCatalog": true,
+        "tableDesignJdbc": true
+      }
+    },
+    {
+      "key": "uxdb",
+      "inherits": "kingbase",
+      "defaultPort": 5432
+    }
+  ]
+}

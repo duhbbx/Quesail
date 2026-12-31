@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#pragma once
+
+#include "database_types.hpp"
+
+#include <QByteArray>
+#include <QHash>
+#include <QString>
+#include <QStringList>
+#include <QVector>
+
+#include <optional>
+
+namespace quesail {
+
+struct EngineCapabilities {
+    bool transactions = true;
+    bool storageUsage = false;
+    bool catalogDdl = false;
+    bool typedPgwire = false;
+    bool gaussCatalog = false;
+    bool renamedCatalog = false;
+    bool distributed = false;
+    bool tableDesignJdbc = false;
+};
+
+struct EngineManifest {
+    DatabaseKind kind = DatabaseKind::Unknown;
+    QString key;
+    QString family;
+    QString inherits;
+    QString protocol;
+    QString dialect;
+    QString scopeMode;
+    int defaultPort = 0;
+    EngineCapabilities capabilities;
+};
+
+class EngineRegistry {
+public:
+    EngineRegistry() = default;
+
+    static const EngineRegistry &instance();
+
+    bool loadManifestJson(const QByteArray &jsonBytes, QString *errorOut = nullptr);
+    bool loadManifestResource(const QString &resourcePath, QString *errorOut = nullptr);
+
+    bool contains(DatabaseKind kind) const;
+    bool containsKey(const QString &key) const;
+    int count() const;
+
+    std::optional<EngineManifest> find(DatabaseKind kind) const;
+    std::optional<EngineManifest> findByKey(const QString &key) const;
+    QVector<EngineManifest> enginesInFamily(const QString &family) const;
+    QStringList loadErrors() const;
+
+private:
+    QStringList order_;
+    QHash<QString, EngineManifest> byKey_;
+    QHash<DatabaseKind, QString> keyByKind_;
+    QStringList loadErrors_;
+};
+
+} // namespace quesail

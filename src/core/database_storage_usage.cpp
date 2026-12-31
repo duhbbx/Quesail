@@ -5,6 +5,7 @@
 #include "quesail/catalog.hpp"
 #include "quesail/database.hpp"
 #include "quesail/database_scope.hpp"
+#include "quesail/driver_traits.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/types.hpp"
@@ -708,6 +709,15 @@ void saveHistoryMap(const QString &storePath, const QHash<QString, StoredStorage
 
 } // namespace
 
+namespace detail {
+void collectFileDbStorageSnapshot(Database &db,
+                                  const ConnectionProfile &profile,
+                                  const Cancellation &cancel,
+                                  DatabaseStorageSnapshot &snap) {
+    collectFileDbStorage(db, profile, cancel, snap);
+}
+} // namespace detail
+
 QJsonObject storageAlertPolicyToJson(const StorageAlertPolicy &p) {
     return QJsonObject{
         {QStringLiteral("enabled"), p.enabled},
@@ -807,7 +817,18 @@ DatabaseStorageSnapshot collectDatabaseStorageUsage(const ConnectionProfile &pro
             snap.error = quesail::trText(QStringLiteral("无法建立数据库连接"));
             return snap;
         }
-        if (isMySqlFamily(effective.driver) || isAnalyticalMySql(effective.driver)) {
+        bool handledByTrait = false;
+        if (auto *inspector = db->asTrait<IStorageInspector>()) {
+            StorageInspectionRequest req;
+            req.profile = effective;
+            req.databaseScope = snap.databaseScope;
+            req.schemaScope = snap.schemaScope;
+            req.summaryOnly = summaryOnly;
+            handledByTrait = inspector->inspectStorageUsage(req, cancel, snap);
+        }
+        if (handledByTrait) {
+            // Dispatched through the driver's IStorageInspector trait.
+        } else if (isMySqlFamily(effective.driver) || isAnalyticalMySql(effective.driver)) {
             collectMySqlStorage(*db, effective, snap.databaseScope, summaryOnly, cancel, snap);
         } else if (usesNativePostgres(effective.driver) || usesGaussCatalog(effective.driver) ||
                    usesPostgresDatabaseCatalogJdbc(effective.driver)) {

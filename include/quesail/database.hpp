@@ -10,6 +10,7 @@ namespace quesail {
 struct CatalogNode;
 struct CatalogResult;
 struct NamespaceResult;
+enum class DriverTraitId : quint16;
 enum class OracleInputKind { Number, Blob, Clob, NationalClob };
 struct OracleInput {
     OracleInputKind kind;
@@ -182,6 +183,12 @@ public:
     }
     virtual QueryResult redisPreview(const QByteArray&, QueryLimits, const Cancellation&, const RedisValuePage& = {}) {
         throw std::runtime_error("此驱动未提供 Redis 键预览");
+    }
+    virtual void *queryTrait(DriverTraitId) { return nullptr; }
+    bool hasTrait(DriverTraitId id) { return queryTrait(id) != nullptr; }
+    template <typename TraitT>
+    TraitT *asTrait() {
+        return static_cast<TraitT *>(queryTrait(TraitT::kTraitId));
     }
     virtual QStringList tables() = 0;
     virtual QString serverVersion() = 0;

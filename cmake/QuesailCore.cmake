@@ -260,6 +260,7 @@ set(quesail_core_sources
     src/core/dba_live_monitor.cpp
     src/core/dba_health_report.cpp
     src/core/database_storage_usage.cpp
+    src/core/engine_registry.cpp
     src/core/database_storage_memory.cpp
     src/core/storage_waste_advisor.cpp
     src/core/snowflake_dba.cpp
@@ -557,6 +558,7 @@ set(quesail_core_sources
     src/core/xlsx_codec.cpp
     resources/i18n/i18n_meta.qrc
     resources/themes/themes.qrc
+    resources/engines/engines.qrc
 
     # Built-in HTTP/wire & worker client driver adapters
     src/drivers/artemis_stomp.cpp
