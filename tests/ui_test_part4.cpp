@@ -254,16 +254,16 @@ void UiTest::namespaceMenusFollowDriverAndSeparateGroups() {
         QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;QStringList labels;for(auto* a:menu->actions())labels<< (a->isSeparator()?"---":a->text());const auto* create=menu->findChild<QAction*>("contextNewSchema");const auto* drop=menu->findChild<QAction*>("contextDropNamespace");const auto* cascade=menu->findChild<QAction*>("contextCascadeDrop");const auto screenshot=qEnvironmentVariable("QUESAIL_MENU_SCREENSHOT");const bool captured=item!=root || screenshot.isEmpty() || menu->grab().save(screenshot);checked=true;menu->close();QCOMPARE(labels,expected);if(create)QCOMPARE(create->isEnabled(),enabled);if(drop)QCOMPARE(drop->isEnabled(),enabled);if(cascade)QCOMPARE(cascade->isEnabled(),enabled);QVERIFY(captured);});
         tree->setCurrentItem(item);QTest::keyClick(tree,Qt::Key_F10,Qt::ShiftModifier);QVERIFY(checked);
     };
-    inspect(root,{"打开连接","---","查看连接","编辑连接","新建连接","删除连接","复制连接","重命名","导出连接","复制连接信息","---","新建数据库","新建查询","执行 SQL 文件","用户与权限","服务器仪表盘","运维与诊断","在连接中查找","---","管理组","---","刷新","---","对象过滤器"},true);
+    inspect(root,{"查看连接","编辑连接","新建连接","删除连接","复制连接","重命名","导出连接","复制连接信息","---","新建数据库","新建查询","执行 SQL 文件","用户与权限","服务器仪表盘","运维与诊断","在连接中查找","同步元数据","---","管理组","---","刷新","---","对象过滤器"},true);
     // Catalog fixtures only; never connect these profiles to any server.
     quesail::ProfileStore store(directory.filePath("quesail.sqlite"));auto profiles=store.load();quesail::ConnectionProfile pg;pg.id="pg-menu-fixture";pg.name="PG fixture";pg.driver=quesail::DatabaseKind::PostgreSQL;pg.database="owned";pg.readOnly=true;profiles<<pg;store.save(profiles);
     MainWindow pgWindow(withSqliteFixture(directory.path()));pgWindow.show();tree=pgWindow.findChild<QTreeWidget*>("connectionTree");auto* parent=tree->topLevelItem(1);
     quesail::CatalogNode node;node.kind="database";node.name=node.database="owned";auto* database=new QTreeWidgetItem(parent,{node.name});database->setData(0,Qt::UserRole,pg.id);database->setData(0,Qt::UserRole+2,QVariant::fromValue(node));
     // Mark the parent loaded before expanding to avoid fixture network access.
     parent->setData(0,Qt::UserRole+3,true);parent->setExpanded(true);
-    inspect(database,{"打开数据库","---","编辑数据库","新建数据库","新建 Schema","级联删除数据库","属性","---","新建查询","---","命令列","执行 SQL 文件","转储 SQL 文件","拷贝数据库","重命名数据库","运维与诊断","数据库字典","逆向到 ER 图","在数据库中查找","---","清空所有表数据","删除所有表","---","生成 SQL","刷新","复制名称","复制连接信息","---","过滤器"},false);
+    inspect(database,{"打开数据库","---","编辑数据库","新建数据库","新建 Schema","级联删除数据库","属性","---","新建查询","---","命令列","执行 SQL 文件","转储 SQL 文件","拷贝数据库","重命名数据库","运维与诊断","数据库字典","逆向到 ER 图","在数据库中查找","---","清空所有表数据","删除所有表","---","生成 SQL","同步元数据","刷新","复制名称","复制连接信息","---","过滤器"},false);
     node.kind="schema";node.name=node.schema="draft";database->setData(0,Qt::UserRole+2,QVariant::fromValue(node));
-    inspect(database,{"打开 Schema","---","新建数据库","新建 Schema","删除 Schema","级联删除Schema","属性","---","新建查询","新建表","新建对象","---","命令列","执行 SQL 文件","转储 SQL 文件","拷贝 Schema","重命名 Schema","运维与诊断","数据库字典","逆向到 ER 图","在 Schema 中查找","---","清空所有表数据","删除所有表","---","批量编译","生成 SQL","刷新","复制名称","复制连接信息","---","过滤器"},false);
+    inspect(database,{"打开 Schema","---","新建数据库","新建 Schema","删除 Schema","级联删除Schema","属性","---","新建查询","新建表","新建对象","---","命令列","执行 SQL 文件","转储 SQL 文件","拷贝 Schema","重命名 Schema","运维与诊断","数据库字典","逆向到 ER 图","在 Schema 中查找","---","清空所有表数据","删除所有表","---","批量编译","生成 SQL","同步元数据","刷新","复制名称","复制连接信息","---","过滤器"},false);
 }
 
 void UiTest::bulkTableMenusRequireExactConfirmation() {
@@ -3726,11 +3726,11 @@ void UiTest::selectedConnectionLifecyclePreservesOtherConnectionsAndTabs() {
     quesail::ProfileStore store(dir.filePath("quesail.sqlite"));store.save({a,b});MainWindow window(withSqliteFixture(dir.path()));window.show();
     auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* itemA=tree->topLevelItem(1);auto* itemB=tree->topLevelItem(2);
     auto* open=window.findChild<QAction*>("menuOpenConnection");auto* close=window.findChild<QAction*>("menuCloseConnection");
-    tree->setCurrentItem(itemA);QVERIFY(open->isEnabled());QVERIFY(!close->isEnabled());open->trigger();QTRY_VERIFY_WITH_TIMEOUT(itemA->data(0,Qt::UserRole+6).toBool(),3000);QTRY_COMPARE_WITH_TIMEOUT(itemA->childCount(),1,3000);
-    tree->setCurrentItem(itemB);open->trigger();QTRY_VERIFY_WITH_TIMEOUT(itemB->data(0,Qt::UserRole+6).toBool(),3000);QTRY_COMPARE_WITH_TIMEOUT(itemB->childCount(),1,3000);auto* cachedB=itemB->child(0);
-    tree->setCurrentItem(itemA);QVERIFY(!open->isEnabled());QVERIFY(close->isEnabled());
+    tree->setCurrentItem(itemA);QVERIFY(!open->isVisible());QVERIFY(!close->isEnabled());itemA->setExpanded(true);QTRY_VERIFY_WITH_TIMEOUT(itemA->data(0,Qt::UserRole+6).toBool(),3000);QTRY_COMPARE_WITH_TIMEOUT(itemA->childCount(),1,3000);
+    tree->setCurrentItem(itemB);itemB->setExpanded(true);QTRY_VERIFY_WITH_TIMEOUT(itemB->data(0,Qt::UserRole+6).toBool(),3000);QTRY_COMPARE_WITH_TIMEOUT(itemB->childCount(),1,3000);auto* cachedB=itemB->child(0);
+    tree->setCurrentItem(itemA);QVERIFY(!open->isVisible());QVERIFY(close->isEnabled());
     QTimer::singleShot(30,&window,[]{if(auto* box=qobject_cast<quesail::ui::MessageDialog*>(QApplication::activeModalWidget()))box->button(QMessageBox::Yes)->click();});close->trigger();
-    QTRY_VERIFY_WITH_TIMEOUT(!itemA->data(0,Qt::UserRole+6).toBool(),3000);QVERIFY(itemB->data(0,Qt::UserRole+6).toBool());QCOMPARE(itemB->child(0),cachedB);QCOMPARE(itemA->childCount(),0);
+    QTRY_VERIFY_WITH_TIMEOUT(!itemA->data(0,Qt::UserRole+6).toBool(),3000);QVERIFY(itemB->data(0,Qt::UserRole+6).toBool());QCOMPARE(itemB->child(0),cachedB);QVERIFY(!itemA->isExpanded());QCOMPARE(itemA->childCount(),1);
     QTimer::singleShot(30,&window,[]{if(auto* dlg=qobject_cast<QDialog*>(QApplication::activeModalWidget())){dlg->findChild<QLineEdit*>("renameConnectionInput")->setText("Owned A renamed");dlg->findChild<QPushButton*>("confirmRenameConnection")->click();}});
     window.findChild<QAction*>("menuRenameConnection")->trigger();QCOMPARE(itemA->text(0),QString("Owned A renamed"));QVERIFY(itemB->data(0,Qt::UserRole+6).toBool());QCOMPARE(itemB->child(0),cachedB);
     tree->setCurrentItem(itemB);QTimer::singleShot(30,&window,[]{if(auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget())){dialog->findChild<QLineEdit*>("connectionName")->setText("Owned B edited");dialog->findChild<QPushButton*>("saveConnection")->click();}});

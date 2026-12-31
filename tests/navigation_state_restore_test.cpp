@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "application_settings.hpp"
+#include "metadata_controller.hpp"
 #include "navigation_inline_actions.hpp"
 #include "navigation_pane.hpp"
 #include "navigation_pane_roles.hpp"
+#include "quesail/connection_options.hpp"
+#include "quesail/database.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/node_actions.hpp"
 #include "quesail/profile_store.hpp"
@@ -895,6 +898,176 @@ private slots:
         QTRY_VERIFY(optMenu->isVisible());
         QTest::keyClick(optMenu, Qt::Key_Escape);
         QTRY_VERIFY(!optMenu->isVisible());
+    }
+
+    void perConnectionIdleTimeoutOverrideAndDisable() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = dir.filePath(QStringLiteral("per_conn_idle.db"));
+        quesail::ConnectionProfile a;
+        a.id = QStringLiteral("idle-disable-sqlite");
+        a.name = QStringLiteral("Idle Disabled");
+        a.driver = quesail::DatabaseKind::SQLite;
+        a.database = dbPath;
+        a.advanced.idleSessionTimeoutMinutes = 0;
+
+        // Roundtrip JSON serialization preserves -1, 0, and custom minutes.
+        for (int v : {-1, 0, 5}) {
+            quesail::ConnectionProfile copy = a;
+            copy.advanced.idleSessionTimeoutMinutes = v;
+            quesail::ConnectionProfile decoded;
+            decoded.driver = quesail::DatabaseKind::SQLite;
+            quesail::readConnectionOptions(decoded, quesail::connectionOptionsJson(copy));
+            QCOMPARE(decoded.advanced.idleSessionTimeoutMinutes, v);
+        }
+
+        {
+            QFile initFile(dbPath);
+            QVERIFY(initFile.open(QIODevice::WriteOnly));
+            initFile.close();
+            auto db = quesail::connectDatabase(a);
+            const auto created = db->execute(
+                QStringLiteral("CREATE VIEW v_keep AS SELECT 1 AS id;"),
+                {}, std::make_shared<std::atomic_bool>(false));
+            QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+        }
+
+        quesail::CatalogNode node;
+        node.kind = QStringLiteral("view"); node.database = dbPath; node.name = node.object = QStringLiteral("v_keep");
+        quesail::QueryService service;
+        service.setIdleSessionTimeoutMinutes(15);
+        bool done = false;
+        QObject::connect(&service, &quesail::QueryService::sourceDesignCompleted,
+                         [&](const QString &id, const quesail::SourceDesignResult &) {
+                             if (id == QLatin1String("keep-open")) done = true;
+                         });
+        QVERIFY(service.sourceDefinition(a, node, QStringLiteral("keep-open")));
+        QTRY_VERIFY_WITH_TIMEOUT(done, 5000);
+        QVERIFY(service.isConnected(a.id));
+
+        // Automatic reap (override == -1) respects per-connection 0 (disabled).
+        service.reapIdleSessions(-1);
+        QTest::qWait(150);
+        QVERIFY(service.isConnected(a.id));
+
+        // Explicit 0ms override reaps immediately.
+        service.reapIdleSessions(0);
+        QTRY_VERIFY_WITH_TIMEOUT(!service.isConnected(a.id), 5000);
+    }
+
+    void explicitMetadataSyncCallbackReportsCompletion() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = dir.filePath(QStringLiteral("explicit_sync.db"));
+        const QString cachePath = dir.filePath(QStringLiteral("explicit_sync_cache.sqlite"));
+        quesail::ConnectionProfile p;
+        p.id = QStringLiteral("explicit-sync-sqlite");
+        p.name = QStringLiteral("Explicit Sync");
+        p.driver = quesail::DatabaseKind::SQLite;
+        p.database = dbPath;
+        {
+            QFile initFile(dbPath);
+            QVERIFY(initFile.open(QIODevice::WriteOnly));
+            initFile.close();
+            auto db = quesail::connectDatabase(p);
+            const auto created = db->execute(
+                QStringLiteral("CREATE TABLE orders(id INTEGER PRIMARY KEY);"),
+                {}, std::make_shared<std::atomic_bool>(false));
+            QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+        }
+        QVector<quesail::ConnectionProfile> profiles{p};
+        quesail::QueryService service;
+        QTabWidget tabs;
+        MetadataController controller(service, tabs, profiles, cachePath, true);
+        bool called = false, gotOk = false;
+        int gotCount = 0;
+        controller.setExplicitSyncCallback([&](const QString &, bool ok, int count, const QString &) {
+            called = true; gotOk = ok; gotCount = count;
+        });
+        QVERIFY(controller.forceRefreshScope(p.id, dbPath, {}));
+        QTRY_VERIFY_WITH_TIMEOUT(called, 5000);
+        QVERIFY(gotOk);
+        QVERIFY(gotCount >= 1);
+    }
+
+    void dataReadClearsManuallyDisconnectedState() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = dir.filePath(QStringLiteral("data_wake.db"));
+        const QString cachePath = dir.filePath(QStringLiteral("data_wake_cache.sqlite"));
+        quesail::ConnectionProfile p;
+        p.id = QStringLiteral("data-wake-sqlite");
+        p.name = QStringLiteral("Data Wake");
+        p.driver = quesail::DatabaseKind::SQLite;
+        p.database = dbPath;
+        {
+            QFile initFile(dbPath);
+            QVERIFY(initFile.open(QIODevice::WriteOnly));
+            initFile.close();
+            auto db = quesail::connectDatabase(p);
+            const auto created = db->execute(
+                QStringLiteral("CREATE TABLE items(id INTEGER PRIMARY KEY);"),
+                {}, std::make_shared<std::atomic_bool>(false));
+            QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+        }
+        QVector<quesail::ConnectionProfile> profiles{p};
+        quesail::QueryService service;
+        QTabWidget tabs;
+        MetadataController controller(service, tabs, profiles, cachePath, true);
+        controller.markManuallyDisconnected(p.id);
+        QVERIFY(controller.isManuallyDisconnected(p.id));
+
+        quesail::CatalogNode tbl;
+        tbl.kind = QStringLiteral("table"); tbl.database = dbPath; tbl.name = tbl.object = QStringLiteral("items");
+        bool done = false;
+        QObject::connect(&service, &quesail::QueryService::tableDesignCompleted,
+                         [&](const QString &id, const quesail::TableDesignResult &) {
+                             if (id == QLatin1String("wake-tbl")) done = true;
+                         });
+        QVERIFY(service.tableDefinition(p, tbl, QStringLiteral("wake-tbl")));
+        QTRY_VERIFY_WITH_TIMEOUT(done, 5000);
+        QVERIFY(!controller.isManuallyDisconnected(p.id));
+    }
+
+    void navigationThreeStateVisualAndReExpandWakesDisconnected() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        quesail::ConnectionProfile p;
+        p.id = QStringLiteral("three-state-sqlite");
+        p.name = QStringLiteral("Three State");
+        p.driver = quesail::DatabaseKind::SQLite;
+        p.database = dir.filePath(QStringLiteral("three_state.db"));
+        QVector<quesail::ConnectionProfile> profiles{p};
+        quesail::ProfileStore store(dir.filePath(QStringLiteral("profiles.sqlite")));
+        store.save(profiles);
+        quesail::QueryService service;
+        QJsonObject tableSettings;
+        NavigationPane pane(service, profiles, store, dir.filePath(QStringLiteral("meta.sqlite")),
+                            tableSettings, [](const QJsonObject &) { return true; },
+                            [](quesail::ConnectionProfile &) { return false; });
+        bool manuallyDisc = false;
+        pane.setManuallyDisconnectedChecker([&](const QString &id) { return id == p.id && manuallyDisc; });
+        pane.rebuild();
+        auto *item = pane.connectionItem(p.id);
+        QVERIFY(item != nullptr);
+
+        // Standby: full-color icon (not muted) + tooltip mentions standby.
+        pane.refreshConnectionStates({});
+        QCOMPARE(item->data(0, MutedIconRole).toBool(), false);
+        QVERIFY(item->toolTip(0).contains(QStringLiteral("待机")));
+
+        // Manually disconnected: dimmed icon + tooltip mentions disconnected.
+        manuallyDisc = true;
+        pane.refreshConnectionStates({});
+        QCOMPARE(item->data(0, MutedIconRole).toBool(), true);
+        QVERIFY(item->toolTip(0).contains(QStringLiteral("已断开")));
+
+        // Expanding a cached connection still emits connectionExpanded.
+        item->setData(0, LoadedRole, true);
+        QSignalSpy expandedSpy(&pane, &NavigationPane::connectionExpanded);
+        pane.requestLoad(item);
+        QCOMPARE(expandedSpy.count(), 1);
+        QCOMPARE(expandedSpy.first().first().toString(), p.id);
     }
 };
 

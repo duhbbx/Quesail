@@ -1120,8 +1120,8 @@ void ThemeSystemTest::enUsRuntimeNoUntranslatedCjk() {
     copilot.close();
 
     ui::MessageDialog msgDlg(QMessageBox::Information,
-                             QStringLiteral("关闭连接"),
-                             QStringLiteral("关闭此连接的所有会话？未提交的 SQL 事务会回滚，查询文本和本地编辑草稿会保留。"),
+                             QStringLiteral("断开会话"),
+                             QStringLiteral("断开此连接的所有活跃会话？未提交的 SQL 事务会回滚，查询文本、目录缓存和本地编辑草稿会保留。"),
                              QMessageBox::Ok);
     msgDlg.show();
     QCoreApplication::processEvents();

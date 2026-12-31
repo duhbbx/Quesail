@@ -1657,6 +1657,320 @@ private slots:
         popup->render(&img);
         QVERIFY(!img.isNull());
     }
+
+    void autonomousMetadataSyncWithoutOpeningConnection() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = dir.filePath(QStringLiteral("auto_sync.db"));
+        const QString cachePath = dir.filePath(QStringLiteral("auto_sync_cache.sqlite"));
+        quesail::ConnectionProfile profile;
+        profile.id = QStringLiteral("auto-sync-sqlite");
+        profile.name = QStringLiteral("Auto Sync SQLite");
+        profile.driver = quesail::DatabaseKind::SQLite;
+        profile.database = dbPath;
+        {
+            QFile initFile(dbPath);
+            QVERIFY(initFile.open(QIODevice::WriteOnly));
+            initFile.close();
+            auto db = quesail::connectDatabase(profile);
+            const auto created = db->execute(
+                QStringLiteral("CREATE TABLE orders(id INTEGER PRIMARY KEY, amount REAL);"),
+                {}, std::make_shared<std::atomic_bool>(false));
+            QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+        }
+        QVector<quesail::ConnectionProfile> profiles{profile};
+
+        quesail::QueryService service;
+        QVERIFY(!service.isConnected(profile.id));
+        QTabWidget tabs;
+        MetadataController controller(service, tabs, profiles, cachePath, true);
+        int silentCalls = 0;
+        controller.setCredentialPreparer([&](quesail::ConnectionProfile &, bool interactive) {
+            if (!interactive) ++silentCalls;
+            return true;
+        });
+
+        auto *pane = new QueryPane(profiles, quesail::WorkspaceTabKind::Query);
+        pane->profileId = profile.id;
+        pane->database = dbPath;
+        pane->editor->setDiagnosticContext(profile.driver, pane->database, {});
+        tabs.addTab(pane, QStringLiteral("Auto Sync"));
+        controller.updateContext(*pane);
+
+        QTRY_VERIFY_WITH_TIMEOUT(
+            pane->editor->metadataAvailability().state == MetadataAvailabilityState::Ready, 5000);
+        QVERIFY(silentCalls >= 1);
+        QVERIFY(!service.isConnected(profile.id));
+        const auto snap = controller.snapshot(profile, dbPath, {});
+        QVERIFY(snap != nullptr);
+        const bool hasOrders = std::any_of(snap->objects.cbegin(), snap->objects.cend(),
+            [](const quesail::MetadataObject &obj) {
+                return obj.name.compare(QLatin1String("orders"), Qt::CaseInsensitive) == 0;
+            });
+        QVERIFY(hasOrders);
+    }
+
+    void needsAuthDefersPassivePromptAndConnectsOnForceRefresh() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = dir.filePath(QStringLiteral("needs_auth.db"));
+        const QString cachePath = dir.filePath(QStringLiteral("needs_auth_cache.sqlite"));
+        quesail::ConnectionProfile profile;
+        profile.id = QStringLiteral("needs-auth-sqlite");
+        profile.name = QStringLiteral("Needs Auth");
+        profile.driver = quesail::DatabaseKind::SQLite;
+        profile.database = dbPath;
+        {
+            QFile initFile(dbPath);
+            QVERIFY(initFile.open(QIODevice::WriteOnly));
+            initFile.close();
+            auto db = quesail::connectDatabase(profile);
+            const auto created = db->execute(
+                QStringLiteral("CREATE TABLE invoices(id INTEGER PRIMARY KEY);"),
+                {}, std::make_shared<std::atomic_bool>(false));
+            QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+        }
+        QVector<quesail::ConnectionProfile> profiles{profile};
+
+        quesail::QueryService service;
+        QTabWidget tabs;
+        MetadataController controller(service, tabs, profiles, cachePath, true);
+        int interactiveCalls = 0;
+        bool unlocked = false;
+        controller.setCredentialPreparer([&](quesail::ConnectionProfile &, bool interactive) {
+            if (!interactive) return unlocked;
+            ++interactiveCalls;
+            unlocked = true;
+            return true;
+        });
+
+        auto *pane = new QueryPane(profiles, quesail::WorkspaceTabKind::Query);
+        pane->profileId = profile.id;
+        pane->database = dbPath;
+        pane->editor->setDiagnosticContext(profile.driver, pane->database, {});
+        tabs.addTab(pane, QStringLiteral("Auth Gate"));
+        controller.updateContext(*pane);
+        QTest::qWait(250);
+
+        QCOMPARE(interactiveCalls, 0);
+        QVERIFY(pane->editor->metadataAvailability().canForceRefresh);
+        QVERIFY(controller.forceRefreshCurrent());
+        QTRY_VERIFY_WITH_TIMEOUT(
+            pane->editor->metadataAvailability().state == MetadataAvailabilityState::Ready, 5000);
+        QCOMPARE(interactiveCalls, 1);
+    }
+
+    void manualDisconnectPausesSilentSyncUntilExplicitAction() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = dir.filePath(QStringLiteral("manual_disc.db"));
+        const QString cachePath = dir.filePath(QStringLiteral("manual_disc_cache.sqlite"));
+        quesail::ConnectionProfile profile;
+        profile.id = QStringLiteral("manual-disc-sqlite");
+        profile.name = QStringLiteral("Manual Disc");
+        profile.driver = quesail::DatabaseKind::SQLite;
+        profile.database = dbPath;
+        {
+            QFile initFile(dbPath);
+            QVERIFY(initFile.open(QIODevice::WriteOnly));
+            initFile.close();
+            auto db = quesail::connectDatabase(profile);
+            const auto created = db->execute(
+                QStringLiteral("CREATE TABLE products(id INTEGER PRIMARY KEY);"),
+                {}, std::make_shared<std::atomic_bool>(false));
+            QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+        }
+        QVector<quesail::ConnectionProfile> profiles{profile};
+
+        quesail::QueryService service;
+        QTabWidget tabs;
+        MetadataController controller(service, tabs, profiles, cachePath, true);
+        int silentCalls = 0;
+        controller.setCredentialPreparer([&](quesail::ConnectionProfile &, bool interactive) {
+            if (!interactive) ++silentCalls;
+            return true;
+        });
+
+        controller.markManuallyDisconnected(profile.id);
+        QVERIFY(controller.isManuallyDisconnected(profile.id));
+
+        auto *pane = new QueryPane(profiles, quesail::WorkspaceTabKind::Query);
+        pane->profileId = profile.id;
+        pane->database = dbPath;
+        pane->editor->setDiagnosticContext(profile.driver, pane->database, {});
+        tabs.addTab(pane, QStringLiteral("Manual Disc"));
+        controller.updateContext(*pane);
+        QTest::qWait(250);
+
+        QCOMPARE(silentCalls, 0);
+        QVERIFY(pane->editor->metadataAvailability().canForceRefresh);
+        QVERIFY(controller.forceRefreshCurrent());
+        QVERIFY(!controller.isManuallyDisconnected(profile.id));
+        QTRY_VERIFY_WITH_TIMEOUT(
+            pane->editor->metadataAvailability().state == MetadataAvailabilityState::Ready, 5000);
+    }
+
+    void sourceDefinitionPoolsSessionAndMarksConnected() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = dir.filePath(QStringLiteral("source_pool.db"));
+        quesail::ConnectionProfile profile;
+        profile.id = QStringLiteral("source-pool-sqlite");
+        profile.name = QStringLiteral("Source Pool");
+        profile.driver = quesail::DatabaseKind::SQLite;
+        profile.database = dbPath;
+        {
+            QFile initFile(dbPath);
+            QVERIFY(initFile.open(QIODevice::WriteOnly));
+            initFile.close();
+            auto db = quesail::connectDatabase(profile);
+            const auto created = db->execute(
+                QStringLiteral("CREATE VIEW v_orders AS SELECT 1 AS id;"),
+                {}, std::make_shared<std::atomic_bool>(false));
+            QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+        }
+        quesail::CatalogNode node;
+        node.kind = QStringLiteral("view");
+        node.database = dbPath;
+        node.name = QStringLiteral("v_orders");
+        node.object = QStringLiteral("v_orders");
+
+        quesail::QueryService service;
+        QVERIFY(!service.isConnected(profile.id));
+        int stateChanges = 0;
+        QObject::connect(&service, &quesail::QueryService::connectionStatesChanged,
+                         [&] { ++stateChanges; });
+        bool done = false;
+        quesail::SourceDesignResult got;
+        QObject::connect(&service, &quesail::QueryService::sourceDesignCompleted,
+                         [&](const QString &id, const quesail::SourceDesignResult &result) {
+                             if (id == QLatin1String("src-pool-req")) {
+                                 got = result;
+                                 done = true;
+                             }
+                         });
+        QVERIFY(service.sourceDefinition(profile, node, QStringLiteral("src-pool-req")));
+        QTRY_VERIFY_WITH_TIMEOUT(done, 5000);
+        QVERIFY2(got.error.isEmpty(), qPrintable(got.error));
+        QVERIFY(got.definition.sql.contains(QLatin1String("v_orders"), Qt::CaseInsensitive));
+        QVERIFY(service.isConnected(profile.id));
+        QVERIFY(stateChanges >= 1);
+    }
+
+    void forceRefreshScopeSyncsWithoutOpenTabs() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = dir.filePath(QStringLiteral("scope_sync.db"));
+        const QString cachePath = dir.filePath(QStringLiteral("scope_sync_cache.sqlite"));
+        quesail::ConnectionProfile profile;
+        profile.id = QStringLiteral("scope-sync-sqlite");
+        profile.name = QStringLiteral("Scope Sync");
+        profile.driver = quesail::DatabaseKind::SQLite;
+        profile.database = dbPath;
+        {
+            QFile initFile(dbPath);
+            QVERIFY(initFile.open(QIODevice::WriteOnly));
+            initFile.close();
+            auto db = quesail::connectDatabase(profile);
+            const auto created = db->execute(
+                QStringLiteral("CREATE TABLE shipments(id INTEGER PRIMARY KEY);"),
+                {}, std::make_shared<std::atomic_bool>(false));
+            QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+        }
+        QVector<quesail::ConnectionProfile> profiles{profile};
+        quesail::QueryService service;
+        QTabWidget tabs;
+        MetadataController controller(service, tabs, profiles, cachePath, true);
+        QVERIFY(controller.forceRefreshScope(profile.id, dbPath, {}));
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            const auto snap = controller.snapshot(profile, dbPath, {});
+            return snap && snap->usable() && std::any_of(snap->objects.cbegin(), snap->objects.cend(),
+                [](const quesail::MetadataObject &o) { return o.name.compare(QLatin1String("shipments"), Qt::CaseInsensitive) == 0; });
+        }(), 5000);
+    }
+
+    void objectDetailsPoolsSessionAndMarksConnected() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = dir.filePath(QStringLiteral("details_pool.db"));
+        quesail::ConnectionProfile profile;
+        profile.id = QStringLiteral("details-pool-sqlite");
+        profile.name = QStringLiteral("Details Pool");
+        profile.driver = quesail::DatabaseKind::SQLite;
+        profile.database = dbPath;
+        {
+            QFile initFile(dbPath);
+            QVERIFY(initFile.open(QIODevice::WriteOnly));
+            initFile.close();
+            auto db = quesail::connectDatabase(profile);
+            const auto created = db->execute(
+                QStringLiteral("CREATE TABLE audit_log(id INTEGER PRIMARY KEY);"),
+                {}, std::make_shared<std::atomic_bool>(false));
+            QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+        }
+        quesail::CatalogNode node;
+        node.kind = QStringLiteral("table"); node.database = dbPath; node.name = node.object = QStringLiteral("audit_log");
+        quesail::QueryService service;
+        QVERIFY(!service.isConnected(profile.id));
+        bool done = false; quesail::CatalogObjectDetails details;
+        QObject::connect(&service, &quesail::QueryService::objectDetailsCompleted,
+                         [&](const QString &id, const quesail::CatalogObjectDetails &d) {
+                             if (id == QLatin1String("details-pool-req")) { details = d; done = true; }
+                         });
+        QVERIFY(service.objectDetails(profile, node, QStringLiteral("details-pool-req")));
+        QTRY_VERIFY_WITH_TIMEOUT(done, 5000);
+        QVERIFY2(details.error.isEmpty(), qPrintable(details.error));
+        QVERIFY(service.isConnected(profile.id));
+    }
+
+    void idleSessionReapReleasesIdleButKeepsActiveTransaction() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = dir.filePath(QStringLiteral("idle_reap.db"));
+        quesail::ConnectionProfile profile;
+        profile.id = QStringLiteral("idle-reap-sqlite");
+        profile.name = QStringLiteral("Idle Reap");
+        profile.driver = quesail::DatabaseKind::SQLite;
+        profile.database = dbPath;
+        {
+            QFile initFile(dbPath);
+            QVERIFY(initFile.open(QIODevice::WriteOnly));
+            initFile.close();
+            auto db = quesail::connectDatabase(profile);
+            const auto created = db->execute(
+                QStringLiteral("CREATE VIEW v_idle AS SELECT 1 AS id;"),
+                {}, std::make_shared<std::atomic_bool>(false));
+            QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+        }
+        quesail::CatalogNode node;
+        node.kind = QStringLiteral("view"); node.database = dbPath; node.name = node.object = QStringLiteral("v_idle");
+        quesail::QueryService service;
+        QStringList reapedIds;
+        QObject::connect(&service, &quesail::QueryService::idleSessionsReaped,
+                         [&](const QStringList &ids) { reapedIds << ids; });
+        bool srcDone = false;
+        QObject::connect(&service, &quesail::QueryService::sourceDesignCompleted,
+                         [&](const QString &id, const quesail::SourceDesignResult &) {
+                             if (id == QLatin1String("idle-open")) srcDone = true;
+                         });
+        QVERIFY(service.sourceDefinition(profile, node, QStringLiteral("idle-open")));
+        QTRY_VERIFY_WITH_TIMEOUT(srcDone, 5000);
+        QVERIFY(service.isConnected(profile.id));
+        service.reapIdleSessions(0);
+        QTRY_VERIFY_WITH_TIMEOUT(!service.isConnected(profile.id), 5000);
+        QVERIFY(reapedIds.contains(profile.id));
+
+        bool txDone = false;
+        QObject::connect(&service, &quesail::QueryService::completed,
+                         [&](const quesail::QueryOutcome &) { txDone = true; });
+        quesail::QueryExecutionOptions txOpts; txOpts.autoCommit = false;
+        QVERIFY(service.run(profile, QStringLiteral("BEGIN;"), {}, txOpts));
+        QTRY_VERIFY_WITH_TIMEOUT(txDone, 5000);
+        QVERIFY(service.isConnected(profile.id));
+        service.reapIdleSessions(0);
+        QTest::qWait(150);
+        QVERIFY(service.isConnected(profile.id));
+    }
 };
 
 QTEST_MAIN(SystemMetadataCacheTest)
