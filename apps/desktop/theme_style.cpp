@@ -635,7 +635,7 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QGroupBox { border:1px solid %17; border-radius:3px; margin-top:8px; padding-top:10px; color:%8; }
         QGroupBox::title { subcontrol-origin:margin; left:10px; padding:0 4px; }
         QTreeView, QTreeWidget, QListWidget, QListView { border:0; background:%4; alternate-background-color:%3; color:%7; outline:0; }
-        QTreeWidget#connectionTree, QTreeWidget#cachedNavigationResults { padding:2px 4px; }
+        QTreeWidget#connectionTree, QTreeWidget#cachedNavigationResults { padding:0px; }
         QTreeView::item, QTreeWidget::item { padding:3px 6px; border-radius:0px; }
         QListWidget::item, QListView::item { padding:4px 6px; border-radius:2px; }
         QTreeWidget#connectionTree::item, QTreeWidget#cachedNavigationResults::item { padding:2px 6px 2px 4px; border-radius:0px; }
@@ -725,7 +725,7 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QHeaderView::section:horizontal:checked { background:%35; color:%8; font-weight:600; }
         QHeaderView::section:vertical:checked { background:%33; color:%34; font-weight:600; }
         QTableView QTableCornerButton::section, QTableWidget QTableCornerButton::section { background:%35; border:0; border-right:1px solid %17; border-bottom:1px solid %17; }
-        QAbstractScrollArea::corner { background:%36; border:0; }
+        QAbstractScrollArea::corner { background:transparent; border:0; }
         QToolTip { background:%3; color:%7; border:1px solid %6; padding:4px 8px; border-radius:3px; }
         QProgressBar { border:1px solid %6; border-radius:2px; background:%4; color:%7; text-align:center; min-height:14px; }
         QProgressBar::chunk { background:%10; border-radius:1px; }
@@ -778,14 +778,16 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QLabel#objectInspectorName { font-size:%40px; font-weight:650; color:%7; }
         QLabel#objectInspectorScope, QLabel#objectDefinitionStatus, QLabel#objectPropertyKey { color:%8; }
         QLabel#objectPropertySection { font-weight:650; color:%26; padding-top:6px; }
-        QScrollBar:vertical { width:8px; background:%36; margin:0px; }
-        QScrollBar::handle:vertical { background:%37; min-height:28px; border-radius:2px; margin:2px; }
+        QScrollBar:vertical { width:6px; background:transparent; border:0; margin:0px; }
+        QScrollBar::handle:vertical { background:%37; min-height:28px; border-radius:3px; margin:0px; }
         QScrollBar::handle:vertical:hover { background:%9; }
-        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
-        QScrollBar:horizontal { height:8px; background:%36; margin:0px; }
-        QScrollBar::handle:horizontal { background:%37; min-width:28px; border-radius:2px; margin:2px; }
+        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; width:0; background:transparent; }
+        QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:transparent; }
+        QScrollBar:horizontal { height:6px; background:transparent; border:0; margin:0px; }
+        QScrollBar::handle:horizontal { background:%37; min-width:28px; border-radius:3px; margin:0px; }
         QScrollBar::handle:horizontal:hover { background:%9; }
-        QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width:0; }
+        QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width:0; height:0; background:transparent; }
+        QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background:transparent; }
     )")).arg(menuCss, c.bgCanvas, c.bgSurface, c.bgSubtle, c.bgHover, c.border,
                                       c.textPrimary, c.textSecondary, c.textMuted, c.accent, c.accentHover,
                                       c.borderFocus, c.bgSelected, c.bgToolbar, c.textDisabled, c.bgDisabled,
@@ -793,7 +795,7 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
                                       c.accentSoft, c.accentBorder, c.accentText, c.danger, c.dangerHover,
                                       c.tabSelectedText, c.tabSelectedBorder, c.borderToolbar, c.bgPressed)
                                       .arg(c.tabInactiveBg, ed.background, ed.foreground, ed.selectionBg,
-                                           ed.selectionFg, c.bgPanelHeader, c.scrollTrack, c.scrollHandle, c.warning)
+                                           ed.selectionFg, c.bgPanelHeader, c.scrollHandle, c.warning)
                                       .arg(basePx)
                                       .arg(basePx + 3)
                                       .arg(basePx + 6)

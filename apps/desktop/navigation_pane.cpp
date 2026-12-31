@@ -1055,7 +1055,7 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
     searchBoxLayout->addWidget(searchOptionsBtn_);
 
     auto *searchRow = new QHBoxLayout;
-    searchRow->setContentsMargins(4, 3, 4, 4);
+    searchRow->setContentsMargins(4, 0, 4, 4);
     searchRow->setSpacing(4);
     searchRow->addWidget(searchBar_, 1);
     auto *navQuickBtns = new QHBoxLayout;
