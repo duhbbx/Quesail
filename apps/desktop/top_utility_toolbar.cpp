@@ -253,6 +253,20 @@ public:
         update();
     }
 
+    QSize sizeHint() const override {
+        if (toolButtonStyle() == Qt::ToolButtonIconOnly) {
+            return QSize(objectName() == QLatin1String("utilityExpandToggle") ? 24 : 26, 28);
+        }
+        const int iconW = icon().isNull() ? 0 : iconSize().width();
+        const QFontMetrics fm(font());
+        const int textW = text().isEmpty() ? 0 : qMax(fm.horizontalAdvance(text()), fm.boundingRect(text()).width());
+        const int iconTextGap = (iconW > 0 && textW > 0) ? 4 : 0;
+        const int hPad = property("utilityPill").toBool() ? 14 : 10;
+        return QSize(iconW + iconTextGap + textW + hPad, 28);
+    }
+
+    QSize minimumSizeHint() const override { return sizeHint(); }
+
     void refreshIcon(const QColor &overrideColor = QColor()) {
         const auto &c = quesail::activeThemeSpec().colors;
         const QColor fg = overrideColor.isValid()
@@ -400,6 +414,7 @@ void TopUtilityToolbar::applyExpansionState() {
             btn->style()->unpolish(btn);
             btn->style()->polish(btn);
         }
+        btn->updateGeometry();
     }
     static_cast<UtilityToolButton *>(expandBtn_)->setGlyph(
         expanded_ ? UtilityGlyph::ExpandRight : UtilityGlyph::ExpandLeft);
@@ -423,6 +438,7 @@ void TopUtilityToolbar::refreshUpdateLabel() {
         updateBtn_->style()->unpolish(updateBtn_);
         updateBtn_->style()->polish(updateBtn_);
     }
+    updateBtn_->updateGeometry();
 }
 
 void TopUtilityToolbar::retranslate() {

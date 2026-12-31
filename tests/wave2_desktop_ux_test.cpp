@@ -460,11 +460,17 @@ private slots:
             window.grab().save(QDir(captureDir).filePath(QStringLiteral("light_compact.png")));
         }
 
-        // Toggle expand -> icon+text mode.
+        // Toggle expand -> icon+text mode with compact button spacing.
         expandBtn->click();
         QTRY_VERIFY(utilityBar->isExpanded());
         QCOMPARE(repoBtn->toolButtonStyle(), Qt::ToolButtonTextBesideIcon);
         QTest::qWait(80);
+        const QFontMetrics aiFm(aiBtn->font());
+        const QFontMetrics repoFm(repoBtn->font());
+        QVERIFY(aiBtn->sizeHint().width() >= aiFm.horizontalAdvance(aiBtn->text()) + aiBtn->iconSize().width());
+        QVERIFY(repoBtn->sizeHint().width() >= repoFm.horizontalAdvance(repoBtn->text()) + repoBtn->iconSize().width());
+        QVERIFY2(aiBtn->sizeHint().width() <= 54, qPrintable(QStringLiteral("AI btn too wide: %1").arg(aiBtn->sizeHint().width())));
+        QVERIFY2(repoBtn->sizeHint().width() <= 96, qPrintable(QStringLiteral("Repo btn too wide: %1").arg(repoBtn->sizeHint().width())));
 
         // Open right ScriptRepoDock via top-right utility toolbar button.
         const int navWidthInitial = wsSplit->widget(0)->width();
