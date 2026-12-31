@@ -1277,9 +1277,9 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     const auto db = node.database.isEmpty() ? profile.database.toLower() : node.database.toLower();
     auto scopeNode = node;
     scopeNode.database = db;
-    if (((usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind == K::TiDB || kind == K::PolarDbX || kind == K::Dolt || kind == K::TdSql) &&
-         isSystemCatalogNode(kind, scopeNode)) ||
-        ((kind == K::TimescaleDb || kind == K::CockroachDb) && isSystemCatalogNode(kind,scopeNode)) ||
+    if (((usesOracleSql(kind) || usesSchemaOnlyJdbc(original.driver) || kind == K::TiDB || kind == K::PolarDbX || kind == K::Dolt || kind == K::TdSql) &&
+         isSystemCatalogNode(original.driver, scopeNode)) ||
+        ((original.driver == K::TimescaleDb || original.driver == K::CockroachDb) && isSystemCatalogNode(original.driver,scopeNode)) ||
         ((usesNativePostgres(kind) || usesPostgresJdbcBindings(kind)) &&
             (schema.startsWith("pg_") || schema == "information_schema")) ||
         (isMySqlFamily(kind) && QStringList{"mysql","sys","information_schema","performance_schema","oceanbase"}.contains(db)) ||
@@ -1494,7 +1494,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     if (node.kind == "table") sql = "DROP TABLE " + tableQualifiedName(profile, node);
     else if (supportsSourceDesign(kind, node.kind)) sql = sourceDropSql(original, node);
     else fail("此对象不支持删除");
-    if (cascade) sql += (usesOracleSql(kind) || kind == K::YashanDb || kind==K::Exasol) ? " CASCADE CONSTRAINTS" : " CASCADE";
+    if (cascade) sql += (usesOracleSql(kind) || original.driver == K::YashanDb || kind==K::Exasol) ? " CASCADE CONSTRAINTS" : " CASCADE";
     return sql;
 }
 
@@ -2313,7 +2313,7 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
             }
             if(d.creationContext.contains("packageSecurityDefiner"))add(props,"权限模式",d.creationContext["packageSecurityDefiner"].toBool()?"AUTHID DEFINER":"AUTHID CURRENT_USER");
             if(profile.driver==K::Db2){add(props,"编译 Schema",d.creationContext["db2Qualifier"].toString());add(props,"编译 PATH",d.creationContext["db2Path"].toString());if(d.creationContext["readOnlyDefinition"].toBool())details.warning=d.creationContext["readOnlyReason"].toString();}
-            if (profile.driver == K::IvorySql) {
+            if (original.driver == K::IvorySql) {
                 const auto context = d.creationContext;
                 add(props, "Edition", d.sql.startsWith("CREATE OR REPLACE EDITIONABLE ") ? "EDITIONABLE" : "NONEDITIONABLE");
                 if (!context.value("accesssource").toString().isEmpty())
@@ -2496,13 +2496,13 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
             details.sql = definition.rows.front().value(0).toString();
             return details;
         }
-        if ((usesNativePostgres(profile.driver) || usesGaussJdbc(profile.driver) || usesRenamedPostgresCatalog(profile.driver)) && routine(node.kind)) {
-            addRow(details, read(db, PostgresCatalogNames(profile.driver).qualifyCatalogSql(
+        if ((usesNativePostgres(original.driver) || usesGaussJdbc(original.driver) || usesRenamedPostgresCatalog(original.driver)) && routine(node.kind)) {
+            addRow(details, read(db, PostgresCatalogNames(original.driver).qualifyCatalogSql(
                 "SELECT pg_catalog.pg_get_userbyid(p.proowner) AS \"所有者\",l.lanname AS \"语言\", "
                 "pg_catalog.obj_description(p.oid,'pg_proc') AS \"注释\" FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_language l ON l.oid=p.prolang "
-                "JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace WHERE p.oid=") + literal(node.key, profile.driver) +
-                "::oid AND n.nspname=" + literal(node.schema, profile.driver) +
-                " AND p.proname=" + literal(node.object, profile.driver), cancel, 2));
+                "JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace WHERE p.oid=") + literal(node.key, original.driver) +
+                "::oid AND n.nspname=" + literal(node.schema, original.driver) +
+                " AND p.proname=" + literal(node.object, original.driver), cancel, 2));
         }
         if (isMySqlFamily(profile.driver) && node.kind != "materializedView") {
             const auto name = literal(node.object, profile.driver);
@@ -2731,7 +2731,7 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                 add(props, "SQL 来源", "根据目录中的查询定义生成");
             }
         }
-        if (usesGaussCatalog(profile.driver) && definition.creationContext.contains("incremental"))
+        if (usesGaussCatalog(original.driver) && definition.creationContext.contains("incremental"))
             add(props, "刷新类型", definition.creationContext["incremental"].toBool() ? "增量" : "全量");
         if (profile.driver==K::Cloudberry && node.kind=="materializedView") {
             add(props,"刷新类型",definition.creationContext["cloudberryIncremental"].toBool() ? "增量" : "全量");

@@ -1889,16 +1889,30 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
             return usesRenamedPostgresCatalog(p.driver) ? names.object(suffix) : "pg_"+suffix;
         };
         const auto scope="s.nspname="+literal(node.schema,p.driver)+" AND c.relname="+literal(node.object,p.driver);
-        const auto options=checked(db,"SELECT option FROM "+catalog("class")+" c JOIN "+
-            catalog("namespace")+" s ON s.oid=c.relnamespace CROSS JOIN unnest(c.reloptions) AS option WHERE "+scope,
-            cancel,{100,1048576,8192});
-        if (options.truncated || options.cellTruncated) fail("视图选项超过完整读取上限");
         QStringList values;
         static const QRegularExpression viewOption("^(security_barrier|security_invoker|check_option)=(true|false|local|cascaded)$");
-        for (const auto& row:options.rows) {
-            const auto option=row.value(0).toString();
-            if (!viewOption.match(option).hasMatch()) fail("视图含无法完整保留的选项");
-            values<<option;
+        if (usesGaussCatalog(original.driver)) {
+            const auto options=checked(db,"SELECT pg_catalog.array_to_string(c.reloptions, E'\\n') FROM pg_catalog.pg_class c JOIN "
+                "pg_catalog.pg_namespace s ON s.oid=c.relnamespace WHERE "+scope,
+                cancel,{2,1048576,8192});
+            if (options.truncated || options.cellTruncated) fail("视图选项超过完整读取上限");
+            const QString packed = options.rows.value(0).value(0).toString();
+            if (!packed.isEmpty()) {
+                for (const auto& option : packed.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+                    if (!viewOption.match(option).hasMatch()) fail("视图含无法完整保留的选项");
+                    values << option;
+                }
+            }
+        } else {
+            const auto options=checked(db,"SELECT option FROM "+catalog("class")+" c JOIN "+
+                catalog("namespace")+" s ON s.oid=c.relnamespace CROSS JOIN unnest(c.reloptions) AS option WHERE "+scope,
+                cancel,{100,1048576,8192});
+            if (options.truncated || options.cellTruncated) fail("视图选项超过完整读取上限");
+            for (const auto& row:options.rows) {
+                const auto option=row.value(0).toString();
+                if (!viewOption.match(option).hasMatch()) fail("视图含无法完整保留的选项");
+                values<<option;
+            }
         }
         const auto columns=checked(db,"SELECT a.attname FROM "+catalog("attribute")+" a JOIN "+
             catalog("class")+" c ON c.oid=a.attrelid JOIN "+catalog("namespace")+
@@ -2128,7 +2142,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
                                    node.kind=="trigger")) &&
             !remove && before.exists && before.creationContext["readOnlyDefinition"].toBool())
             fail(before.creationContext["readOnlyReason"].toString());
-        if ((clickHouseMaterializedView || heatWaveView || oceanBaseView || polarView || polarXView || greatSqlView || p.driver == K::YashanDb) && isSystemCatalogNode(p.driver, node)) fail("此菜单只操作用户对象");
+        if ((clickHouseMaterializedView || heatWaveView || oceanBaseView || polarView || polarXView || greatSqlView || original.driver == K::YashanDb) && isSystemCatalogNode(original.driver, node)) fail("此菜单只操作用户对象");
         if (clickHouseMaterializedView && before.exists && !hasClickHouseMaterializedViewIdentity(before.node))
             fail("请刷新目录并选择具有 UUID 的物化视图");
         if(isSourceRelation(node.kind) && before.exists && (before.node.kind!=node.kind || before.node.object!=node.object ||
@@ -2253,10 +2267,10 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         }
         if ((original.driver==K::IvorySql || usesPostgresCoordinator(original.driver) || usesPostgresJdbcBindings(original.driver)) && !node.database.isEmpty())
             connection.database=node.database;
-        if ((postgresMaterializedView || isDistributedPostgres(p.driver)) && !node.database.isEmpty())
+        if ((postgresMaterializedView || isDistributedPostgres(original.driver)) && !node.database.isEmpty())
             connection.database = node.database;
-        if (isDistributedPostgres(p.driver)) {
-            if (isSystemCatalogNode(p.driver,node)) fail("此菜单只操作用户对象。");
+        if (isDistributedPostgres(original.driver)) {
+            if (isSystemCatalogNode(original.driver,node)) fail("此菜单只操作用户对象。");
             connection.advanced.initialSql.clear();
         }
         if (hasGaussDatabaseNode(original.driver) || usesPostgresDatabaseCatalogJdbc(original.driver) || usesGaussWireCatalog(original.driver) || usesPostgresCoordinator(original.driver)) {
@@ -2361,7 +2375,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         if (cockroachView && before.exists && !remove)
             return replaceCockroachMaterializedView(*db,connection,before,statement,cancel);
         if (postgresMaterializedView && before.exists && !remove)
-            return usesGaussCatalog(p.driver) ? replaceOpenGaussMaterializedView(*db,connection,before,node,statement,cancel) :
+            return usesGaussCatalog(original.driver) ? replaceOpenGaussMaterializedView(*db,connection,before,node,statement,cancel) :
                 replacePostgresMaterializedView(*db,original,before,node,statement,cancel);
         if (p.driver == K::Dolt) prepareDoltWrite(*db,connection.database,cancel);
         if (original.driver==K::Doltgres) prepareDoltgresWrite(*db,connection.database,cancel);

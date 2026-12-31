@@ -2844,8 +2844,8 @@ private slots:
                     DatabaseKind::OpenTenBase,DatabaseKind::HighGo,DatabaseKind::Vastbase,
                     DatabaseKind::GBase8c,DatabaseKind::IvorySql,DatabaseKind::MogDb}) {
             ConnectionProfile p;p.driver=k;auto n=viewNode("owned.schema","quoted.view");ViewCatalog db;
-            db.answer=[](const QString& q){
-                if(q.contains("unnest"))return rows({{"security_barrier=true"}});
+            db.answer=[k](const QString& q){ if(usesGaussCatalog(k) && q.contains("unnest")) { QueryResult e; e.error="correlated unnest"; return e; }
+                if(q.contains("unnest") || q.contains("array_to_string(c.reloptions"))return rows({{"security_barrier=true"}});
                 if(q.contains("pg_attribute"))return rows({{"column.alias"}});
                 return rows({{"SELECT 1 AS original"}});
             };
@@ -3203,8 +3203,8 @@ private slots:
             QString option="security_barrier=true";
             const QString attributes=kind==DatabaseKind::Kingbase ? "sys_catalog.sys_attribute" :
                 kind==DatabaseKind::UxDb ? "ux_catalog.ux_attribute" : "pg_attribute";
-            db.answer=[&](const QString& sql){
-                if(sql.contains("unnest"))return rows({{option}});
+            db.answer=[&](const QString& sql){ if(usesGaussCatalog(kind) && sql.contains("unnest")) { QueryResult e; e.error="correlated unnest"; return e; }
+                if(sql.contains("unnest") || sql.contains("array_to_string(c.reloptions"))return rows({{option}});
                 if(sql.contains(attributes))return rows({{"alias"}});
                 return rows({{"SELECT 1 AS original;"}});
             };
