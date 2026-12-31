@@ -1,6 +1,7 @@
 #include "bi_dashboard_dialogs.hpp"
 #include "bi_dashboard_pane.hpp"
 #include "catalog_surface_spec.hpp"
+#include "scope_catalog_service.hpp"
 #include "main_window_internal.hpp"
 #include "main_window_app_lock.hpp"
 #include "app_lock_controller.hpp"
@@ -637,8 +638,8 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                                               .arg(profiles_.size())
                                               .arg(count));
             });
-    connect(&service_, &quesail::QueryService::connectionStatesChanged, this,
-            [this] {
+    connect(&service_, &quesail::QueryService::connectionStatesChanged, this, [this] {
+                quesail::ui::ScopeCatalogService::instance().syncConnectedProfiles(profiles_, [this](const QString &id) { return service_.isConnected(id); });
                 refreshConnectionStates();
                 refreshWorkspaceActivity();
                 startPendingNamespaceDrop();

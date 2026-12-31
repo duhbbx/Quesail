@@ -6,6 +6,7 @@
 namespace quesail {
 // Invoked only by the database worker / explicit discovery command, never the GUI thread.
 bool useSessionCredentialsOnly(ConnectionProfile&);
+bool tryPrepareSilentCredentials(ConnectionProfile& profile, const QString& storePath = {});
 ConnectionProfile resolveCredentials(const ConnectionProfile&);
 QJsonArray localDockerContainers();
 bool verifyMasterPasswordRotation(bool oldPasswordVerified,

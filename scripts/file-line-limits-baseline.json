@@ -70,7 +70,7 @@
     "apps/web/src/pages/WorkflowsPage.tsx": 1080,
     "apps/web/src/types/api.ts": 4676,
     "apps/web/src/utils/connectionCatalog.ts": 1360,
-    "include/quesail/node_actions.hpp": 1517,
+    "include/quesail/node_actions.hpp": 1098,
     "services/web-api/internal/db/repo_governance.go": 1055,
     "services/web-api/internal/httpapi/handlers_multimodal.go": 1289,
     "services/web-api/internal/httpapi/handlers_workbench.go": 1932,

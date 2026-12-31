@@ -12,6 +12,7 @@
 #include "message_dialog.hpp"
 #include "navigation_pane.hpp"
 #include "quesail/database_tools.hpp"
+#include "quesail/dump_config.hpp"
 #include "object_dialogs.hpp"
 #include "source_pane.hpp"
 #include "table_pane.hpp"
@@ -197,7 +198,7 @@ void MainWindow::populateBatchObjectMenu(QMenu* menu, const QString& id, const Q
     const bool allNamespaces = std::all_of(nodes.cbegin(), nodes.cend(), [](const auto& entry) {
         return entry.kind == QLatin1String("database") || entry.kind == QLatin1String("schema");
     });
-    if (allNamespaces) {
+    if (allNamespaces && quesail::supportsConfigurableDump(driver)) {
         quesail::ui::addIconAction(*menu, quesail::ui::QuickActionIcon::Export,
                                    QStringLiteral("多目标转储配置"), this,
                                    [this, id, nodes] { openDumpConfigDialog(id, nodes, true); })

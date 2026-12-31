@@ -2660,6 +2660,11 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added = nullptr;
       break;
     case A::DeleteRows:
+      if (!quesail::supportsBulkTables(driver, kind)) {
+        added = menu.addAction("清空表", this, [this, item] { tableTaskDialog(item, quesail::TableAction::DeleteRows); });
+        added->setEnabled(idle && !readOnly); added = nullptr; break;
+      }
+      [[fallthrough]];
     case A::ClearAllTables:
     case A::DropAllTables: {
       const bool drop=action==A::DropAllTables;
@@ -2764,6 +2769,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         taskAction(repairs, "扩展", T::Repair, "EXTENDED");
       }
       if (quesail::supportsTableAction(driver, T::CountRows)) taskAction(maintain, "获取行的总数", T::CountRows);
+      if (maintain->isEmpty()) { menu.removeAction(maintain->menuAction()); delete maintain; }
       break;
     }
     case A::CopyTableReference:

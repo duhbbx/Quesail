@@ -41,6 +41,40 @@ bool useSessionCredentialsOnly(ConnectionProfile& p) {
     if(p.credentialSource==CredentialSource::SystemStore)p.credentialSource=CredentialSource::Prompt;
     return changed;
 }
+bool tryPrepareSilentCredentials(ConnectionProfile& p, const QString& storePath) {
+    useSessionCredentialsOnly(p);
+    if (p.credentialStorePath.isEmpty() && !storePath.isEmpty())
+        p.credentialStorePath = storePath;
+    if (hasRememberedSecrets(p) && !p.secretsLoaded) {
+        try {
+            loadConnectionSecrets(p);
+        } catch (...) {
+            return false;
+        }
+    }
+    if (p.credentialSource == CredentialSource::LocalDocker)
+        return false;
+    if (p.ssh.enabled && p.ssh.password.isEmpty() &&
+        (p.ssh.authentication == SshAuthentication::Password ||
+         p.ssh.authentication == SshAuthentication::PasswordAndKey))
+        return false;
+    if (p.http.enabled && p.http.authentication && p.http.password.isEmpty())
+        return false;
+    if (p.proxy.type != ConnectionProxyType::None &&
+        !p.proxy.user.trimmed().isEmpty() && p.proxy.password.isEmpty())
+        return false;
+    if (p.driver == DatabaseKind::Dameng && p.tls && p.ssl.damengKeystorePassword.isEmpty())
+        return false;
+    if (isRedisFamily(p.driver) && p.redis.mode == RedisMode::Sentinel &&
+        p.redis.sentinelAuthentication && p.redis.sentinelPassword.isEmpty())
+        return false;
+    return isFileDatabase(p.driver) ||
+        p.driver == DatabaseKind::Kubernetes ||
+        (p.driver == DatabaseKind::Ldap && p.user.trimmed().isEmpty()) ||
+        p.credentialSource == CredentialSource::Passwordless ||
+        usesExternalDatabaseAuth(p) ||
+        !p.password.isEmpty();
+}
 ConnectionProfile resolveCredentials(const ConnectionProfile& original) {
     auto profile=original;
     const bool legacy=profile.credentialSource==CredentialSource::SystemStore;

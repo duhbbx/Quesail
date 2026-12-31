@@ -24,6 +24,16 @@ struct QueryScopeSpec {
     QString secondaryFallbackLabel;
 };
 
+struct ScopeNamespaceSpec {
+    bool hasDatabase = false;
+    bool hasSchema = false;
+    bool schemaAtRoot = false;
+    QString databaseLabel;
+    QString schemaLabel;
+    QString defaultSchema;
+};
+
+ScopeNamespaceSpec scopeNamespaceSpec(const ConnectionProfile &profile);
 bool queryTransactionsSupported(const ConnectionProfile &profile);
 QueryScopeSpec queryScopeSpec(const ConnectionProfile &profile, bool isQueryTab);
 QString queryCatalogRequestNodeKind(const ConnectionProfile &profile, bool schemas);

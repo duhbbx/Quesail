@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "catalog_surface_spec.hpp"
 #include "main_window.hpp"
 #include "navigation_pane.hpp"
 #include "quesail/i18n.hpp"
@@ -101,6 +102,27 @@ private slots:
                     QVERIFY(sawMove);
                 }
             }
+        }
+    }
+
+    void newlyUnifiedPreviewableKindsActivateAsPreview() {
+        using namespace quesail;
+        const QStringList previewKinds{
+            QStringLiteral("externalCatalogTable"), QStringLiteral("hivePartition"),
+            QStringLiteral("impalaPartition"), QStringLiteral("iotdbDevice"),
+            QStringLiteral("cnosStream"), QStringLiteral("tdStream"),
+            QStringLiteral("neoLabel"), QStringLiteral("neoType"),
+            QStringLiteral("nebulaTag"), QStringLiteral("nebulaEdge"),
+            QStringLiteral("apolloItem"), QStringLiteral("zooNode"),
+            QStringLiteral("cassandraTable"), QStringLiteral("kylinLogicalView"),
+            QStringLiteral("kylinInternalTable")};
+        for (const auto &kind : previewKinds) {
+            CatalogNode node;
+            node.kind = kind;
+            node.name = QStringLiteral("sample");
+            node.expandable = false;
+            QCOMPARE(resolveCatalogActivation(node, DatabaseKind::Unknown, false),
+                     CatalogActivationAction::PreviewNode);
         }
     }
 };

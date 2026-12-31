@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "navigation_menu_spec.hpp"
 #include "node_action_policy.hpp"
 #include "quesail/analytical_jdbc.hpp"
 #include "quesail/graph_workbench.hpp"
@@ -46,13 +47,8 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         return actions;
     };
     if (isGenericJdbc(driver)) {
-        if (kind=="schema")
-            return {A::NewQuery,A::SearchDatabase,A::ObjectProperties,A::Refresh,A::CopyName};
-        if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::ExportTable,A::Dictionary,A::MaintainTable,A::Refresh,A::CopyName};
-        if (kind=="view" || kind=="materializedView") return {A::Preview,A::ObjectProperties,A::NewQuery,A::Refresh,A::CopyName};
         if (kind=="function" || kind=="procedure") return {A::ObjectProperties,A::NewQuery,A::Refresh,A::CopyName};
-        if (QStringList{"column","primaryKey","index","foreignKey"}.contains(kind)) return {A::ObjectProperties,A::CopyName};
-        if (QStringList{"tables","views","materializedViews","columns","primaryKeys","indexes","foreignKeys","functions","procedures","parameters"}.contains(kind)) return {A::Refresh,A::CopyName};
+        if (kind=="parameters") return {A::Refresh,A::CopyName};
     }
     if (driver == DatabaseKind::MariaDB) {
         if (kind == "tablespaces") return {A::Refresh, A::CopyName};
@@ -110,16 +106,6 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (supportsObjectRename(driver, kind)) actions << A::RenameObject;
         return actions << A::Separator << A::GenerateSql << A::Definition << A::ObjectProperties << A::Refresh << A::CopyName;
     }
-    if (kind=="views" && supportsSourceDesign(driver,"view"))
-        return {A::NewSource,A::Separator,A::Refresh,A::CopyName};
-    if (kind=="view" && supportsSourceDesign(driver,"view")) {
-        QVector<A> actions{A::Preview,A::NewQuery,A::GenerateSql};
-        actions<<A::EditSource<<A::NewSource<<A::DropSource;
-        if(supportsObjectRename(driver,kind))actions<<A::RenameObject;
-        if(supportsObjectCascade(driver,kind))actions<<A::DropCascade;
-        if(supportsObjectCompile(driver,kind))actions<<A::CompileObject;
-        return actions<<A::Separator<<A::Definition<<A::ObjectProperties<<A::Refresh<<A::CopyName;
-    }
     if (kind == "queryLibrary" || kind == "queryLibraryFile") return {A::OpenQueryLibrary};
     if(isMySqlFamily(driver)) {
         if(kind=="querySnippets") return {A::OpenQueryLibrary,A::Separator,A::NewSnippet,A::NewSnippetGroup,A::ArchivedSnippets,A::Refresh};
@@ -128,85 +114,18 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     }
     if(kind=="root") return {A::NewConnection,A::NewGroup,A::ImportConnections,A::Separator,A::DisconnectAll};
     if(kind=="group") return {A::NewConnection,A::NewGroup,A::Separator,A::DisconnectGroup,A::RenameGroup,A::DeleteGroup,A::Refresh};
-    if(kind=="connection" && driver==DatabaseKind::Ssh) {
-        QVector<A> actions{A::Connect};
-        if (opened) actions << A::Disconnect;
-        return actions << A::Separator << A::ViewConnection << A::EditConnection << A::DeleteConnection <<
-            A::DuplicateConnection << A::RenameConnection << A::ExportConnection << A::CopyConnectionInfo << A::MoveConnection <<
-            A::Separator << A::Refresh;
-    }
-    if (kind == "connection" && (isObjectStorage(driver) || isCommProtocol(driver) || isInfraService(driver))) {
-        QVector<A> actions{A::Connect, A::Separator, A::ViewConnection, A::EditConnection,
-                           A::DeleteConnection, A::DuplicateConnection, A::RenameConnection,
-                           A::ExportConnection, A::CopyConnectionInfo, A::MoveConnection};
-        if (!isCommProtocol(driver))
-            actions << A::Separator << A::Refresh;
-        return actions;
-    }
-    if (kind == "k8s_namespace")
-        return {A::Preview, A::Separator, A::Refresh, A::CopyName};
-    if (QStringList{"ssh_terminal", "ssh_sftp", "ssh_forwards", "ssh_processes", "ssh_monitor",
-                    "ssh_systemd", "ssh_nginx", "ssh_docker", "ssh_frp",
-                    "ssh_dns", "ssh_firewall", "ssh_python", "ssh_updates", "ssh_file_search",
-                    "storage_bucket", "k8s_resource_kind", "ldap_entry"}.contains(kind))
-        return {A::Preview, A::CopyName};
-    if(kind=="connection") {
-        QVector<A> a={A::ViewConnection,A::EditConnection,A::NewConnection,A::DeleteConnection,A::DuplicateConnection,A::RenameConnection,A::ExportConnection,A::CopyConnectionInfo,A::Separator};
-        if(supportsNamespace(driver,NamespaceKind::Database))a<<A::NewDatabase;
-        if(usesOracleSql(driver) || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || driver==DatabaseKind::DuckDb ||
-           driver==DatabaseKind::Iris || supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver) || driver==DatabaseKind::BigQuery || isSpanner(driver) || driver==DatabaseKind::SapHana || driver==DatabaseKind::Ignite3 || driver==DatabaseKind::Phoenix || driver==DatabaseKind::Vertica || driver==DatabaseKind::Exasol)a<<A::NewSchema;
-        a<<A::NewQuery;
-        if (supportsVectorService(driver)) a<<A::VectorCommands<<A::SearchDatabase;
-        if (isEtcd(driver) || driver==DatabaseKind::ZooKeeper || driver==DatabaseKind::Consul || driver==DatabaseKind::Nacos || driver==DatabaseKind::Apollo) a<<A::SearchDatabase;
-        if (driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::Access || driver==DatabaseKind::QuestDb || driver==DatabaseKind::KwDb || driver==DatabaseKind::Tdengine || driver==DatabaseKind::IoTDb || driver==DatabaseKind::CnosDb) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
-        if (driver==DatabaseKind::BigQuery || isSpanner(driver) || driver==DatabaseKind::SapHana) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
-        if (driver==DatabaseKind::Ignite3 || driver==DatabaseKind::Ignite2) a<<A::DatabaseConsole<<A::SearchDatabase;
-        if (isStreamingSql(driver)) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile<<A::SearchDatabase;
-        if (isInterSystems(driver)) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
-        if (driver==DatabaseKind::NebulaGraph) a<<A::DesignGraphObject;
-        if(isRedisFamily(driver))a<<A::BrowseRedisKeys<<A::FlushRedisAllDatabases;
-        if(isSearchService(driver))a<<A::OpenSearchWorkbench;
-        if(isMongoFamily(driver))a<<A::OpenMongoWorkbench;
-        if(supportsMqWorkbench(driver))a<<A::OpenMqWorkbench;
-        if(supportsGraphWorkbench(driver))a<<A::OpenGraphWorkbench;
-        if(supportsOlapTsWorkbench(driver))a<<A::OpenOlapTsWorkbench;
-        if(isEtcd(driver)||driver==DatabaseKind::ZooKeeper||driver==DatabaseKind::Consul||driver==DatabaseKind::Nacos||driver==DatabaseKind::Apollo)a<<A::OpenKvBrowser;
-        if(accountEngine(driver)!=AccountEngine::None)a<<A::ServerAccounts;if(supportsServerDashboard(driver))a<<A::ServerDashboard;a<<A::DbaTools;if(supportsBatchCompile(driver))a<<A::BatchCompileInvalid;
-        if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq && driver!=DatabaseKind::Kafka && driver!=DatabaseKind::RocketMq && driver!=DatabaseKind::ZooKeeper && !isEtcd(driver) && !isGraphDatabase(driver) && !isHttpMetadataService(driver) && driver!=DatabaseKind::Mqtt && driver!=DatabaseKind::Nats && !isStreamingSql(driver) && (!isManualJdbc(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala || driver==DatabaseKind::Kylin || driver==DatabaseKind::SapHana || usesTranswarpWarehouse(driver) || usesSchemaOnlyJdbc(driver) || driver == DatabaseKind::MogDb || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) && !isTrinoFamily(driver) && (!isHiveThrift(driver) || driver==DatabaseKind::Hive || driver==DatabaseKind::SparkSql) && driver != DatabaseKind::Databend && driver!=DatabaseKind::Tdengine && driver!=DatabaseKind::Ignite2 && driver!=DatabaseKind::Ignite3)a<<A::SearchDatabase;
-        if(!isCommandDatabase(driver))a<<A::SyncMetadata;if(opened)a<<A::Separator<<A::Disconnect;return a<<A::Separator<<A::MoveConnection<<A::Separator<<A::Refresh;
-    }
+    if (kind=="connection") return buildConnectionActions(driver, opened);
     if (driver==DatabaseKind::ManticoreSearch) {
-        if (kind=="tables") return {A::NewTable,A::ManticoreManageObject,A::ClearAllTables,A::DropAllTables,A::Refresh};
-        if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,A::ManticoreManageObject,
-            A::AlterTable,A::RenameTable,A::DropTable,A::DeleteRows,A::CopyTable,A::ImportTable,A::ExportTable,A::DumpTable,
-            A::Dictionary,A::MaintainTable,A::TablePermissions,A::GenerateTableData,A::TableModel,A::TableViews,A::Refresh,A::CopyName};
-        if (kind=="functions" || kind=="materializedViews") return {A::ManticoreManageObject,A::Refresh};
-        if (kind=="materializedView") return {A::Preview,A::Definition,A::ObjectProperties,A::ManticoreManageObject,A::Refresh,A::CopyName};
+        if (kind=="tables") return buildSqlTablesFolderActions(driver,kind,{A::ManticoreManageObject});
+        if (kind=="table") return buildSqlTableActions(driver,{A::ManticoreManageObject});
+        if (kind=="materializedViews") return buildSqlViewsFolderActions(driver,kind,{A::ManticoreManageObject});
+        if (kind=="materializedView") return buildSqlViewActions(driver,kind,{A::ManticoreManageObject});
+        if (kind=="functions") return {A::ManticoreManageObject,A::Refresh};
         if (kind=="function") return {A::Definition,A::ObjectProperties,A::ManticoreManageObject,A::Refresh,A::CopyName};
-        if (kind=="columns" || kind=="indexes") return {A::Preview,A::ManticoreManageObject,A::Refresh};
-        if (kind=="column" || kind=="index") return {A::ObjectProperties,A::ManticoreManageObject,A::CopyName};
+        if (kind=="columns" || kind=="indexes") return buildSqlTableChildFolderActions(driver,kind,{A::Preview,A::ManticoreManageObject});
+        if (kind=="column" || kind=="index") return buildSqlTableChildActions(driver,kind,{A::ManticoreManageObject});
         if (kind=="manticoreAccounts" || kind=="manticoreAccount") return {A::ServerAccounts,A::Preview,A::Refresh};
         if (kind=="nativeWireInfo") return {A::Preview,A::CopyName};
-    }
-    if (driver==DatabaseKind::QuestDb) {
-        if (kind=="tables") return {A::NewTable,A::Refresh,A::CopyName};
-        if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,
-            A::AlterTable,A::RenameTable,A::DropTable,A::DeleteRows,A::CopyTable,A::ImportTable,A::ExportTable,
-            A::DumpTable,A::Dictionary,A::MaintainTable,A::TablePermissions,A::GenerateTableData,A::TableModel,A::Refresh,A::CopyName};
-        if (kind=="columns" || kind=="indexes") return {A::NewTableChild,A::Refresh,A::CopyName};
-        if (kind=="column" || kind=="index")
-            return {A::ObjectProperties,A::EditTableChild,A::DeleteTableChild,A::Refresh,A::CopyName};
-    }
-    if (usesRemoteSqliteDialect(driver)) {
-        if (kind == "table")
-            return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,
-                    A::ExportTable,A::Dictionary,A::MaintainTable,A::Refresh,A::CopyName};
-        if (kind == "view")
-            return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::Refresh,A::CopyName};
-        if (kind == "index" || kind == "trigger")
-            return {A::Definition,A::ObjectProperties,A::CopyName};
-        if (kind == "tables" || kind == "views" || kind == "columns" || kind == "indexes" || kind == "triggers")
-            return {A::Refresh,A::CopyName};
     }
     if ((driver==DatabaseKind::SQLite || driver==DatabaseKind::PrestoSql) && kind=="builtin")
         return {A::ObjectProperties,A::Separator,A::Refresh,A::CopyName};
@@ -253,218 +172,41 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         return {A::Refresh,A::CopyName};
     if (driver == DatabaseKind::TimescaleDb && kind == "timescaleChunk")
         return {A::Preview,A::NewQuery,A::CopyName};
-    if (kind == "materializedViews") {
-        if (supportsSourceDesign(driver, "materializedView"))
-            return {A::NewSource, A::Separator, A::Refresh, A::CopyName};
-        return {A::Refresh, A::CopyName};
-    }
-    if (kind == "materializedView" &&
-        (supportsSourceDesign(driver, kind) || supportsMaterializedViewRefresh(driver))) {
-        QVector<A> actions{A::Preview, A::NewQuery};
-        if (supportsMaterializedViewRevision(driver) || driver == DatabaseKind::Trino || driver == DatabaseKind::QuestDb || driver==DatabaseKind::GBase8s || driver == DatabaseKind::ClickHouse || driver==DatabaseKind::Databend || driver == DatabaseKind::MySQL || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Oscar || usesNativePostgres(driver) ||
-            hasGaussDatabaseNode(driver) || usesPostgresDatabaseCatalogJdbc(driver) || isStreamingSql(driver)) actions << A::EditSource;
-        if (supportsMaterializedViewRefresh(driver)) actions << A::RefreshMaterializedView;
-        if (supportsObjectRename(driver, kind)) actions << A::RenameObject;
-        if (!materializedViewSettings(driver).isEmpty()) actions << A::EditMaterializedViewSettings;
-        if (supportsObjectCompile(driver, kind)) actions << A::CompileObject;
-        if (supportsSourceDesign(driver, kind)) {
-            actions << A::NewSource << A::DropSource;
-            if (supportsObjectCascade(driver, kind)) actions << A::DropCascade;
-        }
-        return actions << A::Separator << A::GenerateSql << A::Definition << A::ObjectProperties << A::Refresh << A::CopyName;
-    }
-    if (isCqlFamily(driver) && kind == "schema")
-        return {opened ? A::CloseDatabase : A::OpenDatabase, A::NamespaceProperties,
-            A::EditDatabase, A::NewSchema, A::DropNamespace, A::Separator, A::NewQuery, A::NewCqlTable, A::DumpDatabaseSql,
-            A::SearchDatabase, A::TableModel, A::Refresh, A::CopyName};
+    if (kind == "k8s_namespace")
+        return {A::Preview, A::Separator, A::Refresh, A::CopyName};
+    if (QStringList{"ssh_terminal", "ssh_sftp", "ssh_forwards", "ssh_processes", "ssh_monitor",
+                    "ssh_systemd", "ssh_nginx", "ssh_docker", "ssh_frp",
+                    "ssh_dns", "ssh_firewall", "ssh_python", "ssh_updates", "ssh_file_search",
+                    "storage_bucket", "k8s_resource_kind", "ldap_entry"}.contains(kind))
+        return {A::Preview, A::CopyName};
     if (isCqlFamily(driver)) {
-        if (kind == "tables") return {A::NewCqlTable, A::Separator, A::Refresh, A::CopyName};
-        if (kind == "views") return {A::NewCqlView, A::Separator, A::Refresh, A::CopyName};
-        if (kind == "table") return {A::Preview, A::TableViews, A::Definition, A::ObjectProperties, A::NewQuery,
-                                     A::ImportTable, A::ExportTable, A::DumpTable, A::Dictionary, A::CopyTable,
-                                     A::GenerateSql, A::GenerateTableData, A::TruncateTable, A::TablePermissions, A::TableModel,
-                                     A::EditCqlTableOptions, A::AddCqlColumn, A::DropCqlColumn, A::RenameCqlKeyColumn,
-                                     A::NewCqlIndex, A::NewCqlView, A::DropSource, A::Refresh, A::CopyName};
-        if (kind == "view") return {A::Preview, A::TableViews, A::Definition, A::ObjectProperties, A::NewQuery,
-                                    A::EditCqlView, A::DropSource, A::Refresh, A::CopyName};
+        if (kind == "schema") return buildSqlNamespaceActions(driver, kind, opened, {A::NewCqlTable});
+        if (kind == "tables") return buildSqlTablesFolderActions(driver, kind, {A::NewCqlTable});
+        if (kind == "views") return buildSqlViewsFolderActions(driver, kind, {A::NewCqlView});
+        if (kind == "table") return buildSqlTableActions(driver, {A::EditCqlTableOptions, A::AddCqlColumn, A::DropCqlColumn, A::RenameCqlKeyColumn, A::NewCqlIndex, A::NewCqlView, A::DropSource});
+        if (kind == "view") return buildSqlViewActions(driver, kind);
         if (kind == "indexes") return {A::NewCqlIndex, A::Refresh, A::CopyName};
         if (kind == "index") return {A::ObjectProperties, A::DropCqlIndex, A::Refresh, A::CopyName};
-        if (QStringList{"types","functions","aggregates","triggers"}.contains(kind)) return {A::Refresh, A::CopyName}; if (QStringList{"type","function","aggregate","trigger"}.contains(kind)) return {A::Definition, A::ObjectProperties, A::CopyName};
-    }
-    if (driver==DatabaseKind::Phoenix) {
-        if (kind=="connection") return {A::NewSchema,A::NewQuery,A::DatabaseConsole,A::SearchDatabase,A::Refresh};
-        if (kind=="schema") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewSchema,
-            A::DropNamespace,A::NewQuery,A::DatabaseConsole,A::NewTable,A::NewSourceList,A::DumpDatabaseSql,A::SearchDatabase,A::Refresh,A::CopyName};
-        if (kind=="tables") return {A::NewTable,A::DumpDatabaseSql,A::ClearAllTables,A::DropAllTables,A::Refresh};
-        if (kind=="views" || kind=="functions") return {A::NewSource,A::Refresh};
-        if (kind=="function") return {A::EditSource,A::CallSource,A::Definition,A::ObjectProperties,A::DropSource,A::Refresh,A::CopyName};
-        if (kind=="view") return {A::Preview,A::EditSource,A::Definition,A::ObjectProperties,A::NewQuery,A::DropSource,A::DropCascade,A::Refresh,A::CopyName};
-        if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::GenerateSql,A::AlterTable,
-            A::DropTable,A::DropCascade,A::DeleteRows,A::CopyTable,A::DumpTable,A::ImportTable,A::ExportTable,A::Dictionary,
-            A::MaintainTable,A::GenerateTableData,A::TablePermissions,A::TableModel,A::Refresh,A::CopyName};
-        if (kind=="columns" || kind=="indexes") return {A::NewTableChild,A::Refresh};
-        if (kind=="column" || kind=="index") return details({A::DeleteTableChild,A::Definition,A::CopyName});
-        if (kind=="primaryKey") return details({A::Definition,A::ObjectProperties,A::CopyName});
-    }
-    if (driver==DatabaseKind::Dremio) {
-        if (kind=="connection") return {A::NewQuery,A::DatabaseConsole,A::ServerAccounts,A::SearchDatabase,A::Refresh};
-        if (kind=="schema") return {A::NamespaceProperties,A::NewQuery,A::DatabaseConsole,A::NewTable,
-            A::NewSourceList,A::SearchDatabase,A::Refresh,A::CopyName};
-        if (kind=="tables") return {A::NewTable,A::Refresh};
-        if (kind=="views") return {A::NewSource,A::Refresh};
-        if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,
-            A::AlterTable,A::DropTable,A::TruncateTable,A::CopyTable,A::ImportTable,A::ExportTable,
-            A::DumpTable,A::Dictionary,A::GenerateTableData,A::MaintainTable,A::TablePermissions,A::TableModel,A::Refresh,A::CopyName};
-        if (kind=="view") return {A::Preview,A::NewQuery,A::EditSource,A::DropSource,A::Definition,A::ObjectProperties,A::Refresh,A::CopyName};
-        if (kind=="columns") return {A::NewTableChild,A::Refresh,A::CopyName};
-        if (kind=="column") return {A::EditTableChild,A::DeleteTableChild,A::Definition,A::Refresh,A::CopyName};
-        if (kind=="primaryKeys") return {A::NewTableChild,A::Refresh};
-        if (kind=="primaryKey") return {A::EditTableChild,A::DeleteTableChild,A::ObjectProperties,A::CopyName};
-    }
-    if (hasAnalyticalJdbcWorkbench(driver)) {
-        if (kind=="database" && driver==DatabaseKind::GBase8a) return {opened?A::CloseDatabase:A::OpenDatabase,
-            A::NamespaceProperties,A::EditDatabase,A::NewDatabase,A::DropNamespace,A::DropCascade,A::SetDatabaseTablespace,A::DumpDatabaseSql,
-            A::NewQuery,A::DatabaseConsole,A::NewTable,A::NewSourceList,A::SearchDatabase,A::Refresh,A::CopyName};
-        if (kind=="database" && driver==DatabaseKind::Teradata) return {opened?A::CloseDatabase:A::OpenDatabase,
-            A::NamespaceProperties,A::NewDatabase,A::DropNamespace,A::DropCascade,A::DumpDatabaseSql,
-            A::NewQuery,A::DatabaseConsole,A::NewTable,A::NewSourceList,A::SearchDatabase,A::Refresh,A::CopyName};
-        if (kind=="database" && analyticalJdbcDatabaseScope(driver)) return {opened?A::CloseDatabase:A::OpenDatabase,
-            A::NamespaceProperties,A::NewQuery,A::DatabaseConsole,A::NewTable,A::NewSourceList,A::SearchDatabase,A::Refresh,A::CopyName};
-        if (kind=="connection") {
-            QVector<A> actions{A::NewQuery,A::DatabaseConsole,A::SearchDatabase,A::Refresh};
-            if (supportsNamespace(driver,NamespaceKind::Schema)) actions.prepend(A::NewSchema);
-            if (supportsNamespace(driver,NamespaceKind::Database)) actions.prepend(A::NewDatabase);
-            return actions;
-        }
-        if (kind=="schema") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewQuery,
-            A::NewTable,A::NewSourceList,A::DropNamespace,A::DropCascade,A::DumpDatabaseSql,A::SearchDatabase,A::Refresh,A::CopyName};
-        if (kind=="tables") return {A::NewTable,A::DumpDatabaseSql,A::ClearAllTables,A::DropAllTables,A::Refresh};
-        if (kind=="table") {
-            QVector<A> actions{A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,A::AlterTable,A::RenameTable,
-                A::DropTable,A::TruncateTable,A::CopyTable,A::ImportTable,A::ExportTable,A::DumpTable,A::Dictionary,A::MaintainTable,A::TablePermissions};
-            if (driver==DatabaseKind::Teradata || driver==DatabaseKind::Vertica || driver==DatabaseKind::Exasol || driver==DatabaseKind::GBase8a) actions<<A::GenerateTableData;
-            return actions<<A::TableModel<<A::Refresh<<A::CopyName;
-        }
-        const bool indexes=driver==DatabaseKind::GBase8a || driver==DatabaseKind::Teradata;
-        if (kind=="columns" || kind=="foreignKeys" || kind=="checks" || (kind=="indexes" && indexes)) return {A::NewTableChild,A::Refresh,A::CopyName};
-        if (kind=="column" || kind=="foreignKey" || kind=="check" || (kind=="index" && indexes))
-            return details({A::EditTableChild,A::DeleteTableChild,A::Definition,A::Refresh,A::CopyName});
+        if (QStringList{"types","functions","aggregates","triggers"}.contains(kind)) return {A::Refresh, A::CopyName};
+        if (QStringList{"type","function","aggregate","trigger"}.contains(kind)) return {A::Definition, A::ObjectProperties, A::CopyName};
     }
     if (hasOlapWorkbench(driver)) {
-        if (kind=="database") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewQuery,A::DatabaseConsole,A::NewDatabase,A::DropNamespace,A::DropCascade,A::NewTable,A::NewSourceList,A::DumpDatabaseSql,A::SearchDatabase,A::TableModel,A::Refresh,A::CopyName};
-        if (kind=="tables") return {A::NewTable,A::DumpDatabaseSql,A::ClearAllTables,A::DropAllTables,A::Refresh};
-        if (kind=="views" || kind=="materializedViews") return {A::NewSource,A::Refresh,A::CopyName};
-        if (kind=="view") return {A::Preview,A::Definition,A::ObjectProperties,A::EditSource,A::DropSource,A::Refresh,A::CopyName};
         if (kind=="externalCatalogs") return {A::Refresh,A::CopyName};
         if (kind=="externalCatalog") return {A::Definition,A::Refresh,A::CopyName};
         if (kind=="externalCatalogDb") return {A::NewQuery,A::Refresh,A::CopyName};
         if (kind=="externalCatalogTable") return {A::Preview,A::Definition,A::NewQuery,A::Refresh,A::CopyName};
-        if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,A::AlterTable,A::RenameTable,A::DropTable,A::TruncateTable,A::CopyTable,A::ImportTable,A::ExportTable,A::DumpTable,A::Dictionary,A::MaintainTable,A::GenerateTableData,A::TablePermissions,A::TableModel,A::Refresh,A::CopyName};
-        if (kind=="columns" || kind=="indexes" || (kind=="foreignKeys" && isAnalyticalMySql(driver))) return {A::NewTableChild,A::Refresh,A::CopyName};
-        if (kind=="column" || kind=="index" || (kind=="foreignKey" && isAnalyticalMySql(driver))) return details({A::EditTableChild,A::DeleteTableChild,A::Definition,A::Refresh,A::CopyName});
     }
-    if (driver==DatabaseKind::Databend) {
-        if (kind=="database") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewQuery,A::DatabaseConsole,
-            A::NewDatabase,A::DropNamespace,A::DropCascade,A::NewTable,A::NewSourceList,A::NewSequence,A::SearchDatabase,A::TableModel,A::Refresh,A::CopyName};
-        if (kind=="tables") return {A::NewTable,A::ClearAllTables,A::DropAllTables,A::Refresh};
-        if (kind=="views" || kind=="materializedViews") return {A::NewSource,A::Refresh,A::CopyName};
-        if (kind=="view") return {A::Preview,A::Definition,A::ObjectProperties,A::EditSource,A::DropSource,A::Refresh,A::CopyName};
-        if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,A::AlterTable,
-            A::RenameTable,A::DropTable,A::TruncateTable,A::CopyTable,A::ImportTable,A::ExportTable,A::DumpTable,
-            A::Dictionary,A::MaintainTable,A::GenerateTableData,A::TablePermissions,A::TableModel,A::Refresh,A::CopyName};
-        if (kind=="columns" || kind=="indexes") return {A::NewTableChild,A::Refresh,A::CopyName};
-        if (kind=="column" || kind=="index") return details({A::EditTableChild,A::DeleteTableChild,A::Definition,A::Refresh,A::CopyName});
-    }
-    if (isTrinoFamily(driver)) {
-        if (kind=="database") return {opened ? A::CloseDatabase : A::OpenDatabase,A::NewQuery,A::DatabaseConsole,A::SearchDatabase,A::NewSchema,A::Refresh,A::CopyName};
-        if (kind=="schema") {
-            QVector<A> actions{opened ? A::CloseDatabase : A::OpenDatabase,A::NamespaceProperties,
-                A::NewQuery,A::DatabaseConsole,A::SearchDatabase,A::NewTable,A::NewSchema,A::DropNamespace};
-            if (driver==DatabaseKind::Trino) actions << A::DropCascade;
-            return actions << A::DumpDatabaseSql << A::ClearAllTables << A::DropAllTables << A::Refresh << A::CopyName;
-        }
-        if (kind=="tables") return {A::NewTable,A::ClearAllTables,A::DropAllTables,A::Refresh,A::CopyName};
-        if (kind=="views") return {A::NewSource,A::Refresh,A::CopyName};
-        if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,
-            A::AlterTable,A::RenameTable,A::DropTable,A::DeleteRows,A::CopyTable,A::ImportTable,A::ExportTable,
-            A::DumpTable,A::GenerateSql,A::Dictionary,A::MaintainTable,A::TablePermissions,A::GenerateTableData,
-            A::TableModel,A::Refresh,A::CopyName};
-        if (kind=="view") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,
-            A::EditSource,A::DropSource,A::Refresh,A::CopyName};
-        if (kind=="columns") return {A::Refresh,A::CopyName};
-    }
-    if(isTrinoFamily(driver) || (isHiveThrift(driver) && driver!=DatabaseKind::Hive && driver!=DatabaseKind::SparkSql) || isCqlFamily(driver) || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Databend || driver==DatabaseKind::CnosDb || driver==DatabaseKind::Tdengine) {
-        if(kind=="database" || kind=="schema")
-            return {opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,A::Refresh,A::CopyName};
-        if(kind=="table" || kind=="view" || kind=="iotdbDevice")return {A::Preview,A::Definition,A::NewQuery,A::Refresh,A::CopyName};
-        if(QStringList{"tables","views","columns","tdStables","tdChildren","hivePartitions","iotdbDevices","iotdbMeasurements"}.contains(kind))return {A::Refresh,A::CopyName};
-        return {A::CopyName};
-    }
-    if (driver==DatabaseKind::Access) {
-        if (kind=="tables") return {A::NewTable,A::ClearAllTables,A::DropAllTables,A::Refresh};
-        if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,A::AlterTable,
-            A::RenameTable,A::DropTable,A::DeleteRows,A::CopyTable,A::ImportTable,A::ExportTable,A::DumpTable,
-            A::Dictionary,A::MaintainTable,A::GenerateTableData,A::TableModel,A::Refresh,A::CopyName};
-        if (kind=="view") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::CopyName};
-        if (kind=="accessSavedQuery") return {A::Definition,A::ObjectProperties,A::CopyName};
-        if (QStringList{"views","columns","primaryKeys","foreignKeys","indexes","checks"}.contains(kind)) return {A::Refresh,A::CopyName};
-        if (QStringList{"column","foreignKey","primaryKey","index","check"}.contains(kind)) return {A::ObjectProperties,A::CopyName};
-    }
-    if(driver==DatabaseKind::Ignite3) {
-        if (kind=="schema") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewSchema,
-            A::DropNamespace,A::DropCascade,A::NewQuery,A::DatabaseConsole,A::NewTable,
-            A::SearchDatabase,A::DumpDatabaseSql,A::Refresh,A::CopyName};
-        if (kind=="tables") return {A::NewTable,A::Refresh,A::CopyName};
-        if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,
-            A::AlterTable,A::DropTable,A::DeleteRows,A::CopyTable,A::ImportTable,A::ExportTable,A::DumpTable,A::GenerateTableData,
-            A::Dictionary,A::TableModel,A::Refresh,A::CopyName};
-        if (kind=="view") return {A::Preview,A::ObjectProperties,A::NewQuery,A::Refresh,A::CopyName};
-        if (QStringList{"views","columns","primaryKeys","indexes"}.contains(kind)) return {A::Refresh,A::CopyName};
-        if (QStringList{"column","primaryKey","index"}.contains(kind)) return {A::ObjectProperties,A::CopyName};
-        return {A::CopyName};
-    }
-    if(driver==DatabaseKind::Ignite2) {
-        if (kind=="schema") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewQuery,
-            A::DatabaseConsole,A::NewTable,A::SearchDatabase,A::DumpDatabaseSql,A::Refresh,A::CopyName};
-        if (kind=="tables") return {A::NewTable,A::Refresh,A::CopyName};
-        if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,
-            A::AlterTable,A::DropTable,A::DeleteRows,A::CopyTable,A::ImportTable,A::ExportTable,A::DumpTable,A::GenerateTableData,
-            A::MaintainTable,A::Dictionary,A::TableModel,A::Refresh,A::CopyName};
-        if (kind=="views") return {A::NewSource,A::Refresh,A::CopyName};
-        if (kind=="view") return {A::Preview,A::Definition,A::EditSource,A::ObjectProperties,A::DropSource,A::NewQuery,A::Refresh,A::CopyName};
-        if (QStringList{"columns","primaryKeys","indexes"}.contains(kind)) return {A::Refresh,A::CopyName};
-        if (QStringList{"column","primaryKey","index"}.contains(kind)) return {A::ObjectProperties,A::CopyName};
-        return {A::CopyName};
-    }
+    if (driver==DatabaseKind::Access && kind=="accessSavedQuery")
+        return {A::Definition,A::ObjectProperties,A::CopyName};
     if (driver==DatabaseKind::Materialize) {
-        if (kind=="database") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewDatabase,A::NewSchema,
-            A::DropNamespace,A::DropCascade,A::DumpDatabaseSql,A::NewQuery,A::DatabaseConsole,A::RunDatabaseSqlFile,A::SearchDatabase,A::Refresh,A::CopyName};
-        if (kind=="schema") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewSchema,
-            A::DropNamespace,A::DropCascade,A::NewQuery,A::DatabaseConsole,A::RunDatabaseSqlFile,A::SearchDatabase,A::NewTable,
-            A::NewSourceList,A::DumpDatabaseSql,A::ClearAllTables,A::DropAllTables,A::Refresh,A::CopyName};
-        if (kind=="tables") return {A::NewTable,A::ClearAllTables,A::DropAllTables,A::Refresh,A::CopyName};
-        if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,A::AlterTable,
-            A::RenameTable,A::DropTable,A::DropCascade,A::DeleteRows,A::CopyTable,A::ImportTable,A::ExportTable,
-            A::DumpTable,A::GenerateTableData,A::Dictionary,A::TablePermissions,A::MaintainTable,A::TableModel,A::Refresh,A::CopyName};
-        if (kind=="column" || kind=="builtin") return {A::ObjectProperties,A::CopyName};
-        if (kind=="index") return {A::Definition,A::ObjectProperties,A::RenameObject,A::DropSource,A::CopyName};
-        if (kind=="columns" || kind=="indexes" || kind=="builtins") return {A::Refresh,A::CopyName};
+        if (kind=="builtin") return {A::ObjectProperties,A::CopyName};
+        if (kind=="builtins") return {A::Refresh,A::CopyName};
+        if (kind=="index") return buildSqlTableChildActions(driver,kind,{A::DropSource});
         if (kind=="streamSources" || kind=="streamSinks") return {A::NewSource,A::Refresh,A::CopyName};
         if (kind=="streamSource") return {A::Preview,A::Definition,A::ObjectProperties,A::DropSource,A::DropCascade,A::Refresh,A::CopyName};
         if (kind=="streamSink") return {A::Definition,A::ObjectProperties,A::DropSource,A::Refresh,A::CopyName};
     }
     if (driver==DatabaseKind::RisingWave) {
-        if (kind=="database") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewSchema,
-            A::DropNamespace,A::NewQuery,A::DatabaseConsole,A::RunDatabaseSqlFile,A::SearchDatabase,A::Refresh,A::CopyName};
-        if (kind=="schema") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewSchema,
-            A::DropNamespace,A::DropCascade,A::NewQuery,A::DatabaseConsole,A::RunDatabaseSqlFile,A::SearchDatabase,
-            A::NewTable,A::NewSourceList,A::DumpDatabaseSql,A::ClearAllTables,A::DropAllTables,A::Refresh,A::CopyName};
-        if (kind=="tables") return {A::NewTable,A::ClearAllTables,A::DropAllTables,A::Refresh,A::CopyName};
-        if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,A::AlterTable,
-            A::RenameTable,A::DropTable,A::DropCascade,A::DeleteRows,A::CopyTable,A::ImportTable,A::ExportTable,
-            A::DumpTable,A::GenerateTableData,A::Dictionary,A::TablePermissions,A::MaintainTable,A::TableModel,A::Refresh,A::CopyName};
-        if (kind=="columns" || kind=="indexes" || kind=="primaryKeys") return {A::Refresh,A::CopyName};
-        if (kind=="column" || kind=="index" || kind=="primaryKey") return {A::ObjectProperties,A::CopyName};
         if (kind=="streamSource") return {A::Definition,A::EditSource,A::DropSource,A::Refresh,A::CopyName};
         if (kind=="streamSink") return {A::Definition,A::DropSource,A::Refresh,A::CopyName};
         if (kind=="streamSources" || kind=="streamSinks") return {A::NewSource,A::Refresh,A::CopyName};
@@ -474,69 +216,11 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if (driver == DatabaseKind::TimescaleDb && kind.startsWith("timescale"))
         return {A::Preview,A::NewQuery,A::Refresh,A::CopyName};
     if (kind == "nativeWireInfo") return {A::Preview,A::CopyName};
-    if (driver==DatabaseKind::Kylin) {
-        if (kind=="database" || kind=="schema") return {opened ? A::CloseDatabase : A::OpenDatabase,
-            A::NamespaceProperties,A::NewQuery,A::DatabaseConsole,A::SearchDatabase,A::Refresh,A::CopyName};
-        if (kind=="table" || kind=="view") return {A::Preview,A::NewQuery,A::Definition,A::ObjectProperties,
-            A::GenerateSql,A::ExportTable,A::Dictionary,A::TableModel,A::Refresh,A::CopyName};
-        if (kind=="column" || QStringList{"kylinUser","kylinGroup","kylinAccess","kylinLogicalView","kylinInternalTable"}.contains(kind))
-            return {A::ObjectProperties,A::CopyName};
+    if (driver==DatabaseKind::Kylin && QStringList{"kylinUser","kylinGroup","kylinAccess","kylinLogicalView","kylinInternalTable"}.contains(kind))
+        return {A::ObjectProperties,A::CopyName};
+    if (QStringList{"tdStables","tdChildren","hivePartitions","iotdbDevices","iotdbMeasurements"}.contains(kind))
         return {A::Refresh,A::CopyName};
-    }
-    if (driver==DatabaseKind::SapHana) {
-        if (kind=="schema") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewSchema,
-            A::DropNamespace,A::DropCascade,A::NewQuery,A::DatabaseConsole,A::RunDatabaseSqlFile,A::NewTable,A::NewSourceList,
-            A::SearchDatabase,A::DumpDatabaseSql,A::Refresh,A::CopyName};
-        if (kind=="tables") return {A::NewTable,A::Refresh};
-        if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,A::AlterTable,
-            A::RenameTable,A::DropTable,A::DropCascade,A::DeleteRows,A::TruncateTable,A::CopyTable,A::ImportTable,
-            A::ExportTable,A::DumpTable,A::GenerateTableData,A::Dictionary,A::TablePermissions,A::TableModel,
-            A::MaintainTable,A::Refresh,A::CopyName};
-        if (kind=="views") return {A::NewSource,A::Refresh};
-        if (kind=="view") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::EditSource,A::DropSource,A::Refresh};
-        if (kind=="columns" || kind=="indexes" || kind=="foreignKeys" || kind=="checks")
-            return {A::NewTableChild,A::Refresh};
-        if (kind=="column" || kind=="index" || kind=="primaryKey" || kind=="foreignKey" || kind=="check")
-            return {A::ObjectProperties,A::EditTableChild,A::DeleteTableChild,A::Refresh,A::CopyName};
-    }
-    if (driver==DatabaseKind::Informix || driver==DatabaseKind::GBase8s) {
-        if (kind=="schema" || kind=="database") return {A::NewQuery,A::Refresh,A::CopyName};
-        if (kind=="table") return {A::Preview,A::AlterTable,A::ObjectProperties,A::DeleteRows,
-            A::ImportTable,A::ExportTable,A::Refresh,A::CopyName};
-        if (kind=="column") return {A::ObjectProperties,A::CopyName};
-    }
-    if (driver==DatabaseKind::SunDb || driver==DatabaseKind::Oscar || driver==DatabaseKind::XuguDb || driver==DatabaseKind::Redshift) {
-        if (kind=="schema") {
-            QVector<A> actions{A::NewQuery};
-            if (driver==DatabaseKind::Oscar)
-                actions << A::NewTable << A::ImportTable << A::ExportTable;
-            return actions << A::Refresh << A::CopyName;
-        }
-        if (kind=="tables") {
-            if (driver==DatabaseKind::Oscar)
-                return {A::NewTable,A::Separator,A::ImportTable,A::ExportTable,A::Refresh,A::CopyName};
-            return {A::Refresh,A::CopyName};
-        }
-        if (kind=="table") {
-            QVector<A> actions{A::Preview,A::ObjectProperties,A::NewQuery,A::ExportTable,A::Refresh,A::CopyName};
-            actions << A::AlterTable << A::DeleteRows << A::ImportTable;
-            return actions;
-        }
-        if (kind=="views") return {A::NewSource,A::Refresh};
-        if (kind=="view") {
-            QVector<A> actions{A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::Refresh,A::CopyName};
-            actions << A::EditSource << A::DropSource;
-            if (driver==DatabaseKind::XuguDb) actions << A::CompileObject;
-            return actions;
-        }
-        if (kind=="column") return {A::ObjectProperties,A::CopyName};
-    }
-    if (isManualJdbc(driver) && !usesSchemaOnlyJdbc(driver) && driver!=DatabaseKind::MogDb && driver!=DatabaseKind::Snowflake && driver!=DatabaseKind::DatabricksSql && driver!=DatabaseKind::Impala && !usesTranswarpWarehouse(driver)) {
-        if (kind == "database" || kind == "schema") return {A::NewQuery,A::Refresh,A::CopyName};
-        if (kind == "table" || kind == "view") return {A::Preview,A::Refresh,A::CopyName};
-        if (kind == "tables" || kind == "views" || kind == "columns") return {A::Refresh,A::CopyName};
-        return {A::CopyName};
-    }
+    if (kind=="iotdbDevice") return {A::Preview,A::Definition,A::NewQuery,A::Refresh,A::CopyName};
     if (driver==DatabaseKind::Pulsar) {
         if (kind=="pulsarTopic") return {A::Preview,A::PulsarCommands,A::Refresh,A::CopyName};
         if (kind=="pulsarPartition") return {A::Preview,A::PulsarCommands,A::CopyName};
@@ -644,7 +328,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind=="salesforceObject") return {A::Preview,A::Refresh,A::CopyName};
         if (kind=="salesforceField") return {A::Preview,A::CopyName};
     }
-    if (isHttpMetadataService(driver))
+    if (isHttpMetadataService(driver) && !usesRemoteSqliteDialect(driver))
         return kind == "httpServiceInfo" ? QVector<A>{A::Preview,A::CopyName} : QVector<A>{A::CopyName};
     if(driver==DatabaseKind::NebulaGraph) {
         if(kind=="nebulaSpace") return {A::OpenGraphWorkbench,A::NewQuery,A::Definition,A::DesignGraphObject,A::Refresh,A::CopyName};
@@ -715,264 +399,49 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if(kind=="index") return {A::OpenMongoWorkbench,A::Definition,A::ObjectProperties,A::MongoEditIndex,A::MongoDropIndex,A::Separator,A::CopyName};
         return {A::CopyName};
     }
-    if((usesExtendedCatalog(driver) && !isDistributedPostgres(driver)) || driver==DatabaseKind::OpenGauss) {
-        const bool tableDesigner = hasExtendedTableDesigner(driver), canCreateTable = tableDesigner || hasOlapNativeTableDesigner(driver);
-        if(kind=="database" || kind=="schema") {
-            QVector<A> actions{opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewQuery,A::Separator};
-            if(canCreateTable && (kind=="schema" || driver==DatabaseKind::Firebird || hasOlapNativeTableDesigner(driver))) actions << A::NewTable;
-            if(driver==DatabaseKind::ClickHouse || driver==DatabaseKind::DuckDb) actions << A::DatabaseConsole << A::NewSourceList;
-            if(kind=="database" && supportsNamespace(driver,NamespaceKind::Database)) actions << A::NewDatabase;
-            if(supportsNamespace(driver,NamespaceKind::Schema)) actions << A::NewSchema;
-            if(supportsNamespaceDrop(driver,kind=="database"?NamespaceKind::Database:NamespaceKind::Schema)) actions << A::DropNamespace;
-            if(supportsObjectCascade(driver,kind)) actions<<A::DropCascade;
-            if(supportsDatabaseSqlDump(driver,kind=="schema")) actions << A::DumpDatabaseSql;
-            return actions << A::SearchDatabase << A::Refresh << A::CopyName;
+    if (driver == DatabaseKind::Unknown && QStringList{"database", "schema"}.contains(kind))
+        return {opened ? A::CloseDatabase : A::OpenDatabase, A::Separator, A::Refresh, A::CopyName};
+    if (isSqlTabularNavigationDriver(driver)) {
+        if (kind == "database" || kind == "schema") {
+            QVector<A> extra;
+            if (driver == DatabaseKind::Databend && kind == "database") extra << A::NewSequence;
+            return buildSqlNamespaceActions(driver, kind, opened, extra);
         }
-        if(kind=="table" || kind=="view") {
-            QVector<A> actions{A::Preview,A::Definition,A::NewQuery};
-            if(kind=="table" && (tableDesigner || hasOlapNativeTableDesigner(driver)))
-                actions << A::AlterTable;
-            if (driver==DatabaseKind::ClickHouse && kind=="table")
-                actions << A::GenerateSql << A::RenameTable << A::DropTable << A::TruncateTable
-                    << A::CopyTable << A::ImportTable << A::ExportTable << A::DumpTable << A::Dictionary
-                    << A::MaintainTable << A::TablePermissions << A::GenerateTableData << A::TableModel;
-            if ((driver==DatabaseKind::ClickHouse || driver==DatabaseKind::DuckDb) && kind=="view") {
-                actions << A::EditSource << A::RenameObject << A::DropSource;
-                if (supportsObjectCascade(driver,kind)) actions << A::DropCascade;
-            }
-            if (driver==DatabaseKind::DuckDb && kind=="table")
-                actions << A::GenerateSql << A::RenameTable << A::DeleteRows << A::CopyTable
-                    << A::DumpTable << A::GenerateTableData << A::MaintainTable << A::TableModel;
-            if (kind == "table" && (driver == DatabaseKind::DuckDb || driver == DatabaseKind::Firebird))
-                actions << A::ImportTable << A::ExportTable << A::Dictionary;
-            if (kind=="table" && driver==DatabaseKind::Firebird)
-                actions << A::DeleteRows << A::DumpTable;
-            if(supportsObjectCascade(driver,kind) && kind=="table") actions << A::DropTable << A::DropCascade;
-            return details(actions << A::Separator << A::Refresh << A::CopyName);
-        }
-        if(kind=="tables" && canCreateTable)
-            return {A::NewTable,A::Separator,A::Refresh,A::CopyName};
-        if (driver==DatabaseKind::Firebird && kind=="primaryKeys")
-            return {A::NewTableChild,A::Refresh,A::CopyName};
-        if (driver==DatabaseKind::ClickHouse) {
-            if (kind=="columns" || kind=="checks") return {A::NewTableChild,A::Refresh,A::CopyName};
-            if (kind=="column" || kind=="check") return details({A::EditTableChild,A::DeleteTableChild,A::Refresh,A::CopyName});
-            if (kind=="primaryKey") return details({A::Definition,A::CopyName});
-        }
-        if (tableDesigner && kind=="indexes")
-            return {A::NewTableChild,A::Separator,A::Refresh,A::CopyName};
-        if (tableDesigner && kind=="index")
-            return details(driver==DatabaseKind::Firebird ? QVector<A>{A::EditTableChild,A::DeleteTableChild,A::Definition,A::RefreshIndexStatistics,A::Separator,A::Refresh,A::CopyName} : QVector<A>{A::EditTableChild,A::DeleteTableChild,A::Definition,A::Separator,A::Refresh,A::CopyName});
-        if ((driver==DatabaseKind::OpenGauss || driver==DatabaseKind::Firebird || driver==DatabaseKind::DuckDb || isDistributedPostgres(driver)) && QStringList{"columns","foreignKeys","checks"}.contains(kind))
-            return {A::NewTableChild,A::Separator,A::Refresh,A::CopyName};
-        if ((driver==DatabaseKind::OpenGauss || driver==DatabaseKind::Firebird || driver==DatabaseKind::DuckDb || isDistributedPostgres(driver)) && QStringList{"column","foreignKey","check","primaryKey"}.contains(kind))
-            return details({A::EditTableChild,A::DeleteTableChild,A::Separator,A::Refresh,A::CopyName});
-        if(isRoutineObject(kind) && driver==DatabaseKind::OpenGauss)
-            return {A::Definition,A::DebugSource,A::NewQuery,A::CopyName};
-        if(QStringList{"function","procedure"}.contains(kind))
-            return {A::Definition,A::NewQuery,A::CopyName};
-        if(QStringList{"index","constraint","sequence"}.contains(kind))
-            return {A::Definition,A::CopyName};
-        if(QStringList{"tables","views","columns","indexes","constraints","functions","procedures","sequences"}.contains(kind))
-            return {A::Refresh,A::CopyName};
-        return {A::CopyName};
+        if (kind == "tables" || kind == "tableGroup") return buildSqlTablesFolderActions(driver, kind);
+        if (kind == "table") return buildSqlTableActions(driver);
+        if (kind == "views" || kind == "materializedViews") return buildSqlViewsFolderActions(driver, kind);
+        if (kind == "view" || kind == "materializedView") return buildSqlViewActions(driver, kind);
+        if (QStringList{"columns","indexes","primaryKeys","foreignKeys","checks","constraints"}.contains(kind))
+            return buildSqlTableChildFolderActions(driver, kind);
+        if (QStringList{"column","index","primaryKey","foreignKey","check","constraint"}.contains(kind))
+            return buildSqlTableChildActions(driver, kind);
     }
-    if (driver==DatabaseKind::BigQuery) {
-        if (kind=="schema") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewSchema,
-            A::DropNamespace,A::DropCascade,A::NewQuery,A::DatabaseConsole,A::RunDatabaseSqlFile,A::SearchDatabase,A::NewTable,
-            A::NewSourceList,A::DumpDatabaseSql,A::Refresh,A::CopyName};
-        if (kind=="tables") return {A::NewTable,A::DumpDatabaseSql,A::ClearAllTables,A::DropAllTables,A::Refresh};
-        if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,
-            A::AlterTable,A::RenameTable,A::DropTable,A::DeleteRows,A::TruncateTable,A::CopyTable,A::ImportTable,
-            A::ExportTable,A::DumpTable,A::Dictionary,A::MaintainTable,A::GenerateTableData,A::TablePermissions,
-            A::TableModel,A::Refresh,A::CopyName};
-        if (kind=="views" || kind=="materializedViews") return {A::NewSource,A::Refresh};
-        if (kind=="view" || kind=="materializedView") {
-            QVector<A> actions{A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::EditSource,A::DropSource};
-            if (kind=="materializedView") actions<<A::RefreshMaterializedView<<A::EditSource;
-            return actions<<A::Refresh<<A::CopyName;
-        }
-        if (kind=="columns" || kind=="foreignKeys" || kind=="indexes") return {A::NewTableChild,A::Refresh};
-        if (kind=="column" || kind=="foreignKey" || kind=="primaryKey" || kind=="index")
-            return {A::ObjectProperties,A::EditTableChild,A::DeleteTableChild,A::Refresh,A::CopyName};
-        return {A::Refresh,A::CopyName};
-    }
-    if (isSpanner(driver)) {
-        if (kind=="schema") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewSchema,
-            A::DropNamespace,A::NewQuery,A::DatabaseConsole,A::RunDatabaseSqlFile,A::NewTable,A::NewSourceList,
-            A::SearchDatabase,A::DumpDatabaseSql,A::Refresh,A::CopyName};
-        if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,A::AlterTable,
-            A::RenameTable,A::DropTable,A::DeleteRows,A::CopyTable,A::ImportTable,A::ExportTable,A::DumpTable,A::Dictionary,A::TablePermissions,A::TableModel,A::GenerateTableData,A::MaintainTable,A::Refresh,A::CopyName};
-        if (kind=="view") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::EditSource,A::DropSource,A::Refresh};
-        if (kind=="tables") return {A::NewTable,A::Refresh};
-        if (kind=="views") return {A::NewSource,A::Refresh};
-        if (kind=="columns" || kind=="indexes" || kind=="foreignKeys" || kind=="checks")
-            return {A::NewTableChild,A::Refresh};
-        if (kind=="column" || kind=="index" || kind=="foreignKey" || kind=="check")
-            return {A::ObjectProperties,A::EditTableChild,A::DeleteTableChild,A::Refresh,A::CopyName};
-        if (kind=="primaryKey") return {A::ObjectProperties,A::CopyName};
-        return {A::Refresh,A::CopyName};
-    }
-    if (isInterSystems(driver)) {
-        if (kind=="database") {
-            QVector<A> actions{opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,
-                A::NewDatabase,A::DropNamespace,A::NewQuery,A::DatabaseConsole,A::RunDatabaseSqlFile,A::SearchDatabase,
-                A::DumpDatabaseSql};
-            if (driver==DatabaseKind::Iris) actions<<A::NewSchema;
-            return actions<<A::Refresh<<A::CopyName;
-        }
-        if (kind=="schema") {
-            QVector<A> actions{opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewQuery,
-                A::DatabaseConsole,A::RunDatabaseSqlFile,A::NewTable,A::NewSourceList,A::SearchDatabase,A::DumpDatabaseSql};
-            if (driver==DatabaseKind::Iris)
-                actions<<A::NewSchema<<A::DropNamespace<<A::DropCascade;
-            return actions<<A::Refresh<<A::CopyName;
-        }
-        if (kind=="tables") return {A::NewTable,A::ClearAllTables,A::DropAllTables,A::Refresh,A::CopyName};
-        if (kind=="table")
-            return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,
-                A::AlterTable,A::RenameTable,A::DropTable,A::DropCascade,A::DeleteRows,A::TruncateTable,
-                A::CopyTable,A::ImportTable,A::ExportTable,A::DumpTable,A::Dictionary,A::MaintainTable,
-                A::TablePermissions,A::GenerateTableData,A::TableModel,A::Refresh,A::CopyName};
-        if (kind=="views") return {A::NewSource,A::Refresh,A::CopyName};
-        if (kind=="view") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::EditSource,A::DropSource,A::DropCascade,A::Refresh,A::CopyName};
-        if (QStringList{"columns","indexes","foreignKeys","primaryKeys"}.contains(kind))
-            return {A::NewTableChild,A::Refresh,A::CopyName};
-        if (QStringList{"column","index","foreignKey","primaryKey"}.contains(kind))
-            return {A::ObjectProperties,A::EditTableChild,A::DeleteTableChild,A::Refresh,A::CopyName};
-        return {A::Refresh,A::CopyName};
-    }
-    if (isSpanner(driver)) {
-        if (kind == "schema") return {A::NewQuery,A::Separator,A::Refresh,A::CopyName};
-        if (kind == "table" || kind == "view") return {A::Preview,A::NewQuery,A::Separator,A::Refresh,A::CopyName};
-        if (QStringList{"tables","views","columns","functions","procedures"}.contains(kind))
-            return {A::Refresh,A::CopyName};
-        return {A::CopyName};
-    }
-    if (usesJdbcCatalog(driver) && !hasGaussDatabaseNode(driver) && !usesPostgresDatabaseCatalogJdbc(driver)) {
-        if (kind == "schema") {
-            QVector<A> actions{opened ? A::CloseDatabase : A::OpenDatabase};
-            if (supportsRestrictedSchemaDdl(driver)) {
-                actions << A::NamespaceProperties << A::NewSchema << A::DropNamespace;
-                if (supportsObjectCascade(driver, kind)) actions << A::DropCascade;
-                actions << A::Separator;
-            }
-            actions << A::NewQuery << A::NewTable;
-            if (driver == DatabaseKind::Db2 || isH2Family(driver) || driver==DatabaseKind::HsqlDb || driver==DatabaseKind::Derby) actions << A::DatabaseConsole;
-            if (supportsDatabaseSqlDump(driver, true)) actions << A::DumpDatabaseSql;
-            return actions << A::SearchDatabase << A::Separator << A::Refresh << A::CopyName;
-        }
-        if ((driver==DatabaseKind::HsqlDb || driver==DatabaseKind::Derby) && kind=="triggers") return {A::NewSource,A::Refresh,A::CopyName};
-        if ((driver==DatabaseKind::HsqlDb || driver==DatabaseKind::Derby) && kind=="trigger") return {A::EditSource,A::Definition,A::ObjectProperties,A::DropSource,A::Refresh,A::CopyName};
-        if ((isH2Family(driver) || driver==DatabaseKind::HsqlDb || driver==DatabaseKind::Derby) && kind=="views") return {A::NewSource,A::Refresh,A::CopyName};
-        if (driver==DatabaseKind::Derby && kind=="view")
-            return {A::Preview,A::NewQuery,A::EditSource,A::Definition,A::ObjectProperties,A::DropSource,A::Refresh,A::CopyName};
-        if (driver==DatabaseKind::Derby && kind=="table")
-            return details({A::Preview,A::NewQuery,A::Definition,A::GenerateSql,A::AlterTable,A::RenameTable,
-                A::DropTable,A::DeleteRows,A::TruncateTable,A::CopyTable,A::ImportTable,A::ExportTable,
-                A::DumpTable,A::Dictionary,A::MaintainTable,A::GenerateTableData,A::TablePermissions,A::TableModel,A::Refresh,A::CopyName});
-        if ((isH2Family(driver) || driver==DatabaseKind::HsqlDb) && kind=="view") {
-            QVector<A> actions{A::Preview,A::NewQuery,A::EditSource,A::Definition,A::ObjectProperties,A::DropSource,
-                A::DropCascade,A::RenameObject,A::Refresh,A::CopyName};
-            if (supportsObjectCompile(driver,kind)) actions<<A::CompileObject;
-            return actions;
-        }
-        if ((isH2Family(driver) || driver==DatabaseKind::HsqlDb) && kind=="table")
-            return details({A::Preview,A::NewQuery,A::Definition,A::GenerateSql,A::AlterTable,A::RenameTable,
-                A::DropTable,A::DropCascade,A::DeleteRows,A::TruncateTable,A::CopyTable,A::ImportTable,A::ExportTable,
-                A::DumpTable,A::Dictionary,A::MaintainTable,A::GenerateTableData,A::TablePermissions,A::TableModel,A::Refresh,A::CopyName});
-        if (driver==DatabaseKind::Db2 && kind=="table")
-            return details({A::Preview,A::FastOpen,A::Definition,A::GenerateSql,A::Separator,A::AlterTable,A::NewTable,
-                A::DropTable,A::DeleteRows,A::TruncateTable,A::CopyTable,A::Separator,A::ImportTable,A::ExportTable,
-                A::DumpTable,A::GenerateTableData,A::TablePermissions,A::MaintainTable,A::Dictionary,A::TableModel,
-                A::Separator,A::Refresh,A::CopyName});
-        if(kind=="table")return details({A::Preview,A::AlterTable,A::Separator,A::Refresh,A::CopyName});
-        if(kind=="view")return {A::Preview,A::Separator,A::Refresh,A::CopyName};
-        if(kind=="tables")return {A::NewTable,A::Separator,A::Refresh,A::CopyName};
-        const bool jdbcTableChild = hasJdbcTableObjects(driver) &&
-            QStringList{"columns","column","indexes","index","primaryKey","foreignKeys","foreignKey","checks","check"}.contains(kind);
-        const bool standardJdbcSource=(driver==DatabaseKind::HsqlDb || driver==DatabaseKind::Derby) &&
-            (isRoutineObject(kind) || QStringList{"triggers","trigger","functions","procedures"}.contains(kind));
-        if (!jdbcTableChild && !standardJdbcSource) {
-            if(QStringList{"views","columns","functions","procedures"}.contains(kind))return {A::Refresh,A::CopyName};
-            return {A::CopyName};
-        }
-    }
-    if(kind=="database" || kind=="schema") {
-        QVector<A> a={opened?A::CloseDatabase:A::OpenDatabase,A::Separator};
-        const auto target=kind=="database"?NamespaceKind::Database:NamespaceKind::Schema;
-        if((kind=="database" && supportsDatabaseEdit(driver) && driver!=DatabaseKind::DatabricksSql) ||
-           (kind=="schema" && driver==DatabaseKind::DatabricksSql)) a<<A::EditDatabase;
-        if(kind=="database" && supportsDatabaseTablespaceMove(driver))a<<A::SetDatabaseTablespace;
-        if(supportsNamespace(driver,NamespaceKind::Database))a<<A::NewDatabase;
-        if(supportsNamespace(driver,NamespaceKind::Schema))a<<A::NewSchema;
-        if(supportsNamespaceDrop(driver,target) && (kind!="database" || (driver!=DatabaseKind::SQLServer && (!usesTypedPgwireValues(driver) || driver==DatabaseKind::HighGo || driver==DatabaseKind::Doltgres || driver==DatabaseKind::CustomPostgres || usesGaussWireCatalog(driver) || usesPostgresCoordinator(driver)))))
-            a<<A::DropNamespace;
-        if(supportsObjectCascade(driver,kind))a<<A::DropCascade;
-        a<<A::NamespaceProperties;
-        if(a.last()!=A::Separator)a<<A::Separator;
-        a<<A::NewQuery;
-        // PostgreSQL / SQL Server tables belong to a schema, not directly to a database.
-        if(kind=="schema" || driver==DatabaseKind::SQLite || driver==DatabaseKind::Impala || quesail::isMySqlFamily(driver)) {
-            a<<A::NewTable;
-            if(supportsSourceDesign(driver,"view"))a<<A::NewSourceList;
-        }
-        a<<A::Separator<<A::DatabaseConsole;
-        if(supportsDatabaseSqlDump(driver,kind=="schema"))a<<A::DumpDatabaseSql;a<<A::DbaTools;
-        if(kind=="schema" && (driver==DatabaseKind::Dameng || usesOracleSql(driver)))
-            a<<A::BatchCompileInvalid;
-        return a<<A::DatabaseDictionary<<A::TableModel<<A::SearchDatabase<<A::Separator<<A::Refresh<<A::CopyName;
-    }
-    if(kind=="tables" || kind=="tableGroup"){QVector<A> a={A::NewTable,A::Separator,A::ImportTable,A::ExportTable,A::GenerateTableData,A::Dictionary,A::TableModel,A::Separator,A::ManageTableGroup};if(kind=="tableGroup")a<<A::RenameTableGroup<<A::DeleteTableGroup;return a<<A::PasteTable<<A::Refresh;}
-    if(kind=="table") {
-        QVector<A> actions{A::Preview,A::FastOpen,A::TableViews,A::Separator,A::AlterTable,A::NewTable,A::DropTable};
-        if(supportsObjectCascade(driver,kind))actions<<A::DropCascade;
-        actions<<A::DeleteRows<<A::TruncateTable<<A::CopyTable<<A::Separator<<A::TablePermissions
-               <<A::ImportTable<<A::ExportTable<<A::GenerateTableData<<A::Dictionary<<A::DumpTable
-               <<A::GenerateSql<<A::MaintainTable<<A::TableModel<<A::TableBI<<A::Separator<<A::ManageTableGroup<<A::ToggleFavoriteTable
-               <<A::CopyTableReference<<A::PasteTable<<A::ShareTable<<A::RenameTable<<A::Refresh<<A::Definition<<A::CopyName;
-        return details(actions);
-    }
-    if(QStringList{"columns","indexes","foreignKeys","checks","triggers"}.contains(kind))return {A::NewTableChild,A::Separator,A::Refresh,A::CopyName};
-    if(kind=="constraints" && driver==DatabaseKind::CockroachDb)return {A::Refresh,A::CopyName};
-    if(kind=="primaryKey")return details({A::EditTableChild,A::DeleteTableChild,A::Separator,A::Refresh,A::CopyName});
-    if(QStringList{"column","index","foreignKey","check","trigger"}.contains(kind)){
-        QVector<A> a={A::EditTableChild,A::NewTableChild,A::DeleteTableChild};
-        if(kind=="trigger" && supportsObjectRename(driver,kind))a<<A::Separator<<A::RenameObject;
-        if(kind=="trigger" && (driver==DatabaseKind::PostgreSQL || driver==DatabaseKind::Oracle || driver==DatabaseKind::SQLServer))a<<A::Separator<<A::EnableTableChild<<A::DisableTableChild;
-        if ((kind == "foreignKey" || kind == "check") &&
-            (usesSchemaOnlyJdbc(driver) || usesOracleSql(driver) || driver == DatabaseKind::SQLServer))
-            a << A::Separator << A::EnableTableChild << A::DisableTableChild;
-        if(supportsObjectCompile(driver,kind))a<<A::CompileObject;
-        return details(a<<A::Separator<<A::Refresh<<A::CopyName);
-    }
-    if(isSourceRelation(kind) || isRoutineObject(kind)) {
+    if (isRoutineObject(kind)) {
         QVector<A> actions;
-        if(isSourceRelation(kind))actions<<A::Preview<<A::NewQuery;
-        if(kind=="view")actions<<A::GenerateSql;
-        if(supportsSourceDesign(driver,kind)) {
-            if(kind!="materializedView")actions<<A::EditSource;
-            if(isRoutineObject(kind))actions<<A::CallSource<<A::DebugSource;
-            if(supportsObjectCompile(driver,kind))actions<<A::CompileObject;
-            actions<<A::NewSource<<A::DropSource;
-            if(supportsObjectCascade(driver,kind))actions<<A::DropCascade;
-            actions<<A::Separator;
+        if (supportsSourceDesign(driver, kind)) {
+            actions << A::EditSource << A::CallSource << A::DebugSource;
+            if (supportsObjectCompile(driver, kind)) actions << A::CompileObject;
+            actions << A::NewSource << A::DropSource;
+            if (supportsObjectCascade(driver, kind)) actions << A::DropCascade;
+            actions << A::Separator;
         }
-        actions<<A::Definition;
-        return details(actions<<A::Refresh<<A::CopyName);
+        actions << A::Definition;
+        return details(actions << A::Refresh << A::CopyName);
     }
-    if(kind=="views" || kind=="functions" || kind=="procedures") {
-        auto object=kind;
+    if (kind == "functions" || kind == "procedures") {
+        auto object = kind;
         object.chop(1);
-        if(supportsSourceDesign(driver,object)) {
-            QVector<A> actions{A::NewSource,A::Separator};
-            if (driver==DatabaseKind::Dameng || usesOracleSql(driver))
+        if (supportsSourceDesign(driver, object)) {
+            QVector<A> actions{A::NewSource, A::Separator};
+            if (driver == DatabaseKind::Dameng || usesOracleSql(driver))
                 actions << A::BatchCompileInvalid;
             return actions << A::Refresh << A::CopyName;
         }
     }
-    if(kind=="views" || kind=="columns" || kind=="indexes" || kind=="functions" || kind=="procedures" || kind=="parameters" || kind=="variables" || kind=="placementPolicies" || kind=="resourceGroups") return {A::Refresh,A::CopyName};
-    if(kind=="placementPolicy" || kind=="resourceGroup") return {A::Definition,A::Refresh,A::CopyName};
+    if (QStringList{"views","columns","indexes","functions","procedures","parameters","variables","placementPolicies","resourceGroups"}.contains(kind))
+        return {A::Refresh, A::CopyName};
+    if (kind == "constraint") return {A::Definition, A::CopyName};
+    if (kind == "placementPolicy" || kind == "resourceGroup") return {A::Definition, A::Refresh, A::CopyName};
     if(kind=="note" || kind.isEmpty()) return {};
     return {A::CopyName};
 }
@@ -1000,6 +469,7 @@ inline bool supportsFolderBatchCompile(DatabaseKind driver, const QString& kind)
 inline QVector<NodeAction> rawNodeActions(const QString& kind,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown) {
     using A=NodeAction;
     auto actions=baseNodeActions(kind,opened,driver);
+    enrichSqlNamespaceActions(actions,driver,kind);
     const bool sourceScope=kind=="schema" || (kind=="database" &&
         (isMySqlFamily(driver) || routineSqlKind(driver)==DatabaseKind::MySQL || driver==DatabaseKind::SQLite || driver==DatabaseKind::Firebird)) ||
         (kind=="connection" && (driver==DatabaseKind::ClickHouse || driver==DatabaseKind::Firebird));
@@ -1048,7 +518,7 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
 inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,DatabaseKind driver){
     using A=NodeAction;
     if (n.kind == "tableGroup" && n.object.isEmpty())
-        return {A::NewTable,A::Separator,A::ImportTable,A::ExportTable,A::GenerateTableData,A::Dictionary,A::TableModel,A::Separator,A::ManageTableGroup,A::RenameTableGroup,A::DeleteTableGroup,A::PasteTable,A::Refresh};
+        return buildSqlTablesFolderActions(driver, QStringLiteral("tableGroup"));
     if (isGenericJdbc(driver) && genericJdbcPostgresObject(n)) {
         const bool writable=n.tableProperties.value("jdbcPostgresWritable").toBool();
         if (n.kind=="functions" || n.kind=="procedures" || n.kind=="triggers")
@@ -1085,11 +555,15 @@ inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,Da
     }
     if (isGenericJdbc(driver) && n.kind=="table") {
         auto actions=rawNodeActions(n.kind,opened,driver);
-        if (genericJdbcTableDesignDialect(n)!=DatabaseKind::Unknown)
-            actions.insert(actions.indexOf(NodeAction::NewQuery),NodeAction::AlterTable);
+        if (genericJdbcTableDesignDialect(n)!=DatabaseKind::Unknown) {
+            const int pos=actions.indexOf(NodeAction::NewQuery);
+            actions.insert(pos<0?int(actions.size()):pos,NodeAction::AlterTable);
+        }
         if (n.tableProperties.value("genericJdbcCanWrite").toBool() && !isSystemCatalogNode(driver,n)) {
-            actions.insert(actions.indexOf(NodeAction::ExportTable),NodeAction::ImportTable);
-            actions.insert(actions.indexOf(NodeAction::MaintainTable),NodeAction::DeleteRows);
+            const int expPos=actions.indexOf(NodeAction::ExportTable);
+            actions.insert(expPos<0?int(actions.size()):expPos,NodeAction::ImportTable);
+            const int mntPos=actions.indexOf(NodeAction::MaintainTable);
+            actions.insert(mntPos<0?int(actions.size()):mntPos,NodeAction::DeleteRows);
         }
         return actions;
     }
@@ -1098,9 +572,9 @@ inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,Da
         return {NodeAction::Preview,NodeAction::SalesforceQuery,NodeAction::Refresh,NodeAction::CopyName};
     if ((driver==DatabaseKind::SunDb || driver==DatabaseKind::Oscar || driver==DatabaseKind::XuguDb || driver==DatabaseKind::Redshift) && isSystemCatalogNode(driver,n)) {
         auto actions=rawNodeActions(n.kind,opened,driver);
-    if (driver==DatabaseKind::PrestoSql && n.kind=="builtin" && !n.tableProperties.value("invocationSql").toString().isEmpty())
-        actions.prepend(NodeAction::CallSource);
-        for (const auto action:{NodeAction::AlterTable,NodeAction::NewTable,NodeAction::DeleteRows,NodeAction::ImportTable,
+        for (const auto action:{NodeAction::AlterTable,NodeAction::NewTable,NodeAction::DropTable,NodeAction::DropCascade,
+                NodeAction::RenameTable,NodeAction::CopyTable,NodeAction::PasteTable,NodeAction::DeleteRows,
+                NodeAction::ImportTable,NodeAction::GenerateTableData,NodeAction::TablePermissions,
                 NodeAction::NewSource,NodeAction::EditSource,NodeAction::DropSource,NodeAction::CompileObject,
                 NodeAction::EditMaterializedViewSettings,NodeAction::RefreshMaterializedView,NodeAction::DebugSource})
             actions.removeAll(action);
@@ -1112,16 +586,40 @@ inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,Da
         const bool system=isSystemCatalogNode(driver,n);
         const bool series=n.tableProperties.value("kwdbEngine")=="TIME SERIES";
         if (kind=="database" || kind=="schema") {
-            QVector<A> actions{opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,A::DatabaseConsole,
-                A::RunDatabaseSqlFile,A::SearchDatabase,A::NamespaceProperties,A::Refresh,A::CopyName};
-            if (!system) actions<<A::NewTable<<A::ClearAllTables<<A::DropAllTables;
+            auto actions=buildSqlNamespaceActions(driver,kind,opened);
+            if (system) {
+                for (const auto a:{A::NewTable,A::NewSourceList})
+                    actions.removeAll(a);
+            } else {
+                const int ref=actions.indexOf(A::Refresh);
+                actions.insert(ref<0?int(actions.size()):ref,A::ClearAllTables);
+                const int ref2=actions.indexOf(A::Refresh);
+                actions.insert(ref2<0?int(actions.size()):ref2,A::DropAllTables);
+            }
             return actions;
         }
-        if (kind=="tables") return system?QVector<A>{A::Refresh}:QVector<A>{A::NewTable,A::ClearAllTables,A::DropAllTables,A::Refresh};
+        if (kind=="tables") {
+            auto actions=buildSqlTablesFolderActions(driver,kind);
+            if (system) {
+                for (const auto a:{A::NewTable,A::ImportTable,A::GenerateTableData,A::PasteTable})
+                    actions.removeAll(a);
+            } else {
+                const int ref=actions.indexOf(A::Refresh);
+                actions.insert(ref<0?int(actions.size()):ref,A::ClearAllTables);
+                const int ref2=actions.indexOf(A::Refresh);
+                actions.insert(ref2<0?int(actions.size()):ref2,A::DropAllTables);
+            }
+            return actions;
+        }
         if (kind=="table") {
-            QVector<A> actions{A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::ExportTable,A::Refresh,A::CopyName};
-            if (!system) actions<<A::AlterTable<<A::RenameTable<<A::DropTable<<A::DeleteRows<<A::ImportTable<<A::DumpTable<<
-                A::GenerateSql<<A::MaintainTable<<A::Dictionary<<A::CopyTable<<A::TablePermissions<<A::GenerateTableData<<A::TableModel;
+            auto actions=buildSqlTableActions(driver);
+            if (system) {
+                for (const auto a:{A::AlterTable,A::NewTable,A::RenameTable,A::DropTable,A::DropCascade,
+                        A::DeleteRows,A::TruncateTable,A::CopyTable,A::ImportTable,A::DumpTable,
+                        A::GenerateSql,A::MaintainTable,A::Dictionary,A::TablePermissions,
+                        A::GenerateTableData,A::TableModel,A::PasteTable,A::ShareTable})
+                    actions.removeAll(a);
+            }
             return actions;
         }
         if (kind=="views" || kind=="materializedViews" || kind=="functions" || kind=="procedures" || kind=="triggers") {
@@ -1129,11 +627,12 @@ inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,Da
             return {A::NewSource,A::Refresh};
         }
         if (kind=="view" || kind=="materializedView") {
-            QVector<A> actions{A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::Refresh,A::CopyName};
-            if (!system) {
-                actions<<A::DropSource<<A::RenameObject;
-                if (kind=="materializedView") actions<<A::RefreshMaterializedView;
-                else if (!series) actions<<A::EditSource;
+            auto actions=buildSqlViewActions(driver,kind);
+            if (system) {
+                for (const auto a:{A::EditSource,A::NewSource,A::DropSource,A::DropCascade,A::RenameObject,A::RefreshMaterializedView,A::CompileObject})
+                    actions.removeAll(a);
+            } else if (kind=="view" && series) {
+                actions.removeAll(A::EditSource);
             }
             return actions;
         }
@@ -1152,16 +651,41 @@ inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,Da
         const auto& kind=n.kind;
         const bool system=isSystemCatalogNode(driver,n);
         if (kind=="database") {
-            QVector<A> actions{opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,A::DatabaseConsole,A::RunDatabaseSqlFile,
-                A::SearchDatabase,A::Refresh,A::CopyName,A::NamespaceProperties};
-            if (!system) actions<<A::NewDatabase<<A::DropCascade<<A::NewTable<<A::DumpDatabaseSql<<A::ClearAllTables<<A::DropAllTables;
+            auto actions=buildSqlNamespaceActions(driver,kind,opened);
+            if (system) {
+                for (const auto a:{A::NewDatabase,A::DropNamespace,A::DropCascade,A::NewTable,A::NewSourceList,A::DumpDatabaseSql})
+                    actions.removeAll(a);
+            } else {
+                const int ref=actions.indexOf(A::Refresh);
+                actions.insert(ref<0?int(actions.size()):ref,A::ClearAllTables);
+                const int ref2=actions.indexOf(A::Refresh);
+                actions.insert(ref2<0?int(actions.size()):ref2,A::DropAllTables);
+            }
             return actions;
         }
-        if (kind=="tables") return system?QVector<A>{A::Refresh}:QVector<A>{A::NewTable,A::DumpDatabaseSql,A::ClearAllTables,A::DropAllTables,A::Refresh};
+        if (kind=="tables") {
+            auto actions=buildSqlTablesFolderActions(driver,kind);
+            if (system) {
+                for (const auto a:{A::NewTable,A::ImportTable,A::GenerateTableData,A::PasteTable})
+                    actions.removeAll(a);
+            } else {
+                const int exp=actions.indexOf(A::ExportTable);
+                actions.insert(exp>=0?exp+1:int(actions.size()),A::DumpDatabaseSql);
+                const int ref=actions.indexOf(A::Refresh);
+                actions.insert(ref<0?int(actions.size()):ref,A::ClearAllTables);
+                const int ref2=actions.indexOf(A::Refresh);
+                actions.insert(ref2<0?int(actions.size()):ref2,A::DropAllTables);
+            }
+            return actions;
+        }
         if (kind=="table") {
-            QVector<A> actions{A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::ExportTable,A::Refresh,A::CopyName};
-            if (!system && n.detail=="TSKV") actions<<A::AlterTable<<A::ImportTable<<A::DumpTable<<A::DropTable
-                <<A::DeleteRows<<A::GenerateSql<<A::MaintainTable<<A::Dictionary<<A::CopyTable<<A::GenerateTableData;
+            auto actions=buildSqlTableActions(driver);
+            if (system || n.detail!="TSKV") {
+                for (const auto a:{A::AlterTable,A::NewTable,A::DropTable,A::DeleteRows,A::CopyTable,
+                        A::ImportTable,A::DumpTable,A::GenerateSql,A::MaintainTable,A::Dictionary,
+                        A::GenerateTableData,A::PasteTable,A::ShareTable})
+                    actions.removeAll(a);
+            }
             return actions;
         }
         if (kind=="cnosStreams") return {A::Refresh,A::CopyName};
@@ -1175,20 +699,49 @@ inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,Da
         const bool table=n.tableProperties.value("iotdbTable").toBool();
         const bool system=isSystemCatalogNode(driver,n);
         if (kind=="database") {
-            QVector<A> actions{opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,A::NamespaceProperties,A::SearchDatabase,A::Refresh,A::CopyName};
-            if (!system) actions<<A::NewDatabase<<A::DropCascade<<A::DumpDatabaseSql;
-            if (!system && table) actions<<A::NewTable<<A::ClearAllTables<<A::DropAllTables;
+            auto actions=buildSqlNamespaceActions(driver,kind,opened);
+            if (system) {
+                for (const auto a:{A::NewDatabase,A::DropNamespace,A::DropCascade,A::DumpDatabaseSql,A::NewTable,A::NewSourceList})
+                    actions.removeAll(a);
+            } else if (!table) {
+                actions.removeAll(A::NewTable);
+            } else {
+                const int ref=actions.indexOf(A::Refresh);
+                actions.insert(ref<0?int(actions.size()):ref,A::ClearAllTables);
+                const int ref2=actions.indexOf(A::Refresh);
+                actions.insert(ref2<0?int(actions.size()):ref2,A::DropAllTables);
+            }
             return actions;
         }
-        if (kind=="tables") return system?QVector<A>{A::Refresh}:QVector<A>{A::NewTable,A::DumpDatabaseSql,A::ClearAllTables,A::DropAllTables,A::Refresh};
+        if (kind=="tables") {
+            auto actions=buildSqlTablesFolderActions(driver,kind);
+            if (system) {
+                for (const auto a:{A::NewTable,A::ImportTable,A::GenerateTableData,A::PasteTable})
+                    actions.removeAll(a);
+            } else {
+                const int exp=actions.indexOf(A::ExportTable);
+                actions.insert(exp>=0?exp+1:int(actions.size()),A::DumpDatabaseSql);
+                const int ref=actions.indexOf(A::Refresh);
+                actions.insert(ref<0?int(actions.size()):ref,A::ClearAllTables);
+                const int ref2=actions.indexOf(A::Refresh);
+                actions.insert(ref2<0?int(actions.size()):ref2,A::DropAllTables);
+            }
+            return actions;
+        }
         if (kind=="table" || kind=="iotdbDevice") {
-            QVector<A> actions{A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::ExportTable,A::Refresh,A::CopyName};
-            if (!system) actions<<A::ImportTable<<A::DumpTable<<A::DeleteRows<<A::Dictionary<<A::MaintainTable<<A::GenerateTableData<<A::GenerateSql;
-            if (!system && table) actions<<A::AlterTable<<A::RenameTable<<A::DropTable<<A::CopyTable;
+            auto actions=buildSqlTableActions(driver);
+            if (system) {
+                for (const auto a:{A::AlterTable,A::NewTable,A::RenameTable,A::DropTable,A::DeleteRows,
+                        A::CopyTable,A::ImportTable,A::DumpTable,A::Dictionary,A::MaintainTable,
+                        A::GenerateTableData,A::GenerateSql,A::PasteTable,A::ShareTable})
+                    actions.removeAll(a);
+            } else if (!table) {
+                for (const auto a:{A::AlterTable,A::NewTable,A::RenameTable,A::DropTable,A::CopyTable,A::PasteTable})
+                    actions.removeAll(a);
+            }
             return actions;
         }
-        if (kind=="view") return {A::Preview,A::GenerateSql,A::Definition,A::EditSource,A::DropSource,
-            A::RenameObject,A::ObjectProperties,A::Refresh,A::CopyName};
+        if (kind=="view") return buildSqlViewActions(driver,kind);
         if (kind=="function") return {A::Definition,A::CallSource,A::DropSource,A::Refresh,A::CopyName};
         if (kind=="trigger") {
             const bool active=n.tableProperties.value("iotdbTriggerState").toString().compare("ACTIVE",Qt::CaseInsensitive)==0;
@@ -1203,13 +756,28 @@ inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,Da
         using A=NodeAction;
         const auto& kind=n.kind;
         if (kind=="database") {
-            QVector<A> actions{opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewQuery,
-                A::DatabaseConsole,A::RunDatabaseSqlFile,A::SearchDatabase,A::Refresh,A::CopyName};
-            if (!isSystemCatalogNode(driver,n)) actions<<A::NewDatabase<<A::DropCascade<<A::DumpDatabaseSql
-                <<A::NewTable<<A::NewSourceList<<A::ClearAllTables<<A::DropAllTables;
+            auto actions=buildSqlNamespaceActions(driver,kind,opened);
+            if (isSystemCatalogNode(driver,n)) {
+                for (const auto a:{A::NewDatabase,A::DropNamespace,A::DropCascade,A::DumpDatabaseSql,A::NewTable,A::NewSourceList})
+                    actions.removeAll(a);
+            } else {
+                const int ref=actions.indexOf(A::Refresh);
+                actions.insert(ref<0?int(actions.size()):ref,A::ClearAllTables);
+                const int ref2=actions.indexOf(A::Refresh);
+                actions.insert(ref2<0?int(actions.size()):ref2,A::DropAllTables);
+            }
             return actions;
         }
-        if (kind=="tables") return {A::NewTable,A::DumpDatabaseSql,A::ClearAllTables,A::DropAllTables,A::Refresh};
+        if (kind=="tables") {
+            auto actions=buildSqlTablesFolderActions(driver,kind);
+            const int exp=actions.indexOf(A::ExportTable);
+            actions.insert(exp>=0?exp+1:int(actions.size()),A::DumpDatabaseSql);
+            const int ref=actions.indexOf(A::Refresh);
+            actions.insert(ref<0?int(actions.size()):ref,A::ClearAllTables);
+            const int ref2=actions.indexOf(A::Refresh);
+            actions.insert(ref2<0?int(actions.size()):ref2,A::DropAllTables);
+            return actions;
+        }
         if (kind=="tdStables") return {A::NewTable,A::Refresh};
         if (kind=="tdChildren") return {A::ClearAllTables,A::DropAllTables,A::Refresh};
         if (kind=="tdStreams") return {A::Refresh,A::CopyName};
@@ -1218,15 +786,21 @@ inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,Da
         if (kind=="tdStream") return {A::Preview,A::Definition,A::CopyName};
         if (kind=="table") {
             const auto type=n.tableProperties.value("tdengineTableKind").toString();
-            QVector<A> actions{A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::ExportTable,A::Refresh,A::CopyName};
-            if (isSystemCatalogNode(driver,n)) return actions;
-            if (type=="NORMAL_TABLE" || type=="SUPER_TABLE" || type=="CHILD_TABLE") actions<<A::AlterTable;
-            if (type=="NORMAL_TABLE" || type=="CHILD_TABLE")
-                actions<<A::ImportTable<<A::GenerateTableData<<A::CopyTable;
-            if (type=="SUPER_TABLE") actions<<A::CopyTable;
-            if (type=="NORMAL_TABLE" || type=="CHILD_TABLE" || type=="SUPER_TABLE")
-                actions<<A::GenerateSql<<A::DropTable<<A::DeleteRows<<A::DumpTable<<A::Dictionary
-                       <<A::MaintainTable<<A::TablePermissions<<A::TableModel;
+            auto actions=buildSqlTableActions(driver);
+            if (isSystemCatalogNode(driver,n)) {
+                for (const auto a:{A::AlterTable,A::NewTable,A::DropTable,A::DeleteRows,A::CopyTable,
+                        A::ImportTable,A::DumpTable,A::GenerateSql,A::Dictionary,A::MaintainTable,
+                        A::TablePermissions,A::GenerateTableData,A::TableModel,A::PasteTable,A::ShareTable})
+                    actions.removeAll(a);
+            } else if (type=="SUPER_TABLE") {
+                actions.removeAll(A::ImportTable);
+                actions.removeAll(A::GenerateTableData);
+            } else if (type!="NORMAL_TABLE" && type!="CHILD_TABLE") {
+                for (const auto a:{A::AlterTable,A::NewTable,A::DropTable,A::DeleteRows,A::CopyTable,
+                        A::ImportTable,A::DumpTable,A::GenerateSql,A::Dictionary,A::MaintainTable,
+                        A::TablePermissions,A::GenerateTableData,A::TableModel,A::PasteTable,A::ShareTable})
+                    actions.removeAll(a);
+            }
             return actions;
         }
         if (kind=="columns") return {A::Refresh,A::CopyName};
@@ -1238,9 +812,11 @@ inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,Da
     if (driver==DatabaseKind::Kyuubi && n.kind!="connection") {
         if (n.tableProperties.value("kyuubiSparkCatalog").toBool())
             return scopedNodeActions(n,opened,DatabaseKind::SparkSql);
-        return baseNodeActions(n.kind,opened,driver);
+        return rawNodeActions(n.kind,opened,driver);
     }
     auto actions=rawNodeActions(n.kind,opened,driver);
+    if (driver==DatabaseKind::PrestoSql && n.kind=="builtin" && !n.tableProperties.value("invocationSql").toString().isEmpty())
+        actions.prepend(NodeAction::CallSource);
     if (driver==DatabaseKind::Teradata && isRoutineObject(n.kind) &&
         n.tableProperties.value("teradataRoutineMetadataOnly").toBool())
         return {NodeAction::ObjectProperties,NodeAction::Separator,NodeAction::Refresh,NodeAction::CopyName};
@@ -1415,9 +991,14 @@ inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,Da
     if (isSpanner(driver) && n.kind=="schema" && (n.schema.isEmpty() ||
         (driver==DatabaseKind::SpannerPostgres && n.schema=="public")))
         actions.removeAll(NodeAction::DropNamespace);
-    if (driver==DatabaseKind::BigQuery && n.kind=="table" && !n.detail.isEmpty() && n.detail!="TABLE")
-        return {NodeAction::Preview,NodeAction::Definition,NodeAction::ObjectProperties,NodeAction::NewQuery,
-                NodeAction::ExportTable,NodeAction::Refresh,NodeAction::CopyName};
+    if (driver==DatabaseKind::BigQuery && n.kind=="table" && !n.detail.isEmpty() && n.detail!="TABLE") {
+        auto externalActions=buildSqlTableActions(driver);
+        for (const auto a:{NodeAction::AlterTable,NodeAction::NewTable,NodeAction::RenameTable,NodeAction::DropTable,
+                NodeAction::DropCascade,NodeAction::DeleteRows,NodeAction::TruncateTable,NodeAction::CopyTable,
+                NodeAction::ImportTable,NodeAction::GenerateTableData,NodeAction::TablePermissions,NodeAction::PasteTable})
+            externalActions.removeAll(a);
+        return externalActions;
+    }
     if (driver==DatabaseKind::Impala) {
         if (n.kind=="database" && n.database.compare("default",Qt::CaseInsensitive)==0) {
             actions.removeAll(NodeAction::DropNamespace);

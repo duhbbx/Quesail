@@ -12,6 +12,74 @@
 
 namespace quesail {
 
+ScopeNamespaceSpec scopeNamespaceSpec(const ConnectionProfile &profile) {
+    using K = DatabaseKind;
+    const K d = profile.driver;
+    ScopeNamespaceSpec spec;
+    spec.databaseLabel = (d == K::DatabricksSql)
+        ? QStringLiteral("Catalog")
+        : ((d == K::Nacos) ? QStringLiteral("命名空间") : QStringLiteral("数据库"));
+    spec.schemaLabel = (d == K::Inceptor)
+        ? QStringLiteral("数据库")
+        : QStringLiteral("Schema");
+
+    if (isFileDatabase(d) && d != K::DuckDb) {
+        spec.defaultSchema = (d == K::SQLite) ? QStringLiteral("main") : QString{};
+        return spec;
+    }
+    if (d == K::Firebird || d == K::Access)
+        return spec;
+
+    const bool sparkCatalog = usesSparkObjectDialect(d);
+    const bool postgresDbCatalogJdbc = usesPostgresDatabaseCatalogJdbc(d);
+    const bool explicitRootSchema =
+        d == K::DuckDb || d == K::Oracle || d == K::OceanBaseOracle ||
+        d == K::Dameng || d == K::YashanDb || d == K::MogDb || d == K::IvorySql;
+    const bool rootSchemaJdbc =
+        d != K::Kylin && !sparkCatalog &&
+        (usesSchemaAtConnection(d) || isManualJdbc(d)) &&
+        !hasGaussDatabaseNode(d) && d != K::Snowflake &&
+        d != K::DatabricksSql && !postgresDbCatalogJdbc && !isInterSystems(d);
+    if (explicitRootSchema || rootSchemaJdbc) {
+        spec.hasSchema = true;
+        spec.schemaAtRoot = true;
+        spec.defaultSchema = (d == K::DuckDb) ? QStringLiteral("main") : profile.user.trimmed();
+        return spec;
+    }
+
+    if (isMySqlFamily(d) || isAnalyticalMySql(d) || d == K::GreatSql ||
+        d == K::GoldenDb || d == K::TdSql || d == K::PolarDbMySql ||
+        d == K::PolarDbX || d == K::Impala) {
+        spec.hasDatabase = true;
+        return spec;
+    }
+
+    if (usesNativePostgres(d) || postgresDbCatalogJdbc || usesGaussCatalog(d) ||
+        hasGaussDatabaseNode(d) || d == K::SQLServer || d == K::Db2 ||
+        d == K::Snowflake || d == K::DatabricksSql || isTrinoFamily(d) ||
+        isInterSystems(d) || sparkCatalog || d == K::CockroachDb ||
+        d == K::YugabyteDb || d == K::TimescaleDb || isSpanner(d) ||
+        d == K::KwDb || d == K::Kylin || isGenericJdbc(d)) {
+        spec.hasDatabase = true;
+        spec.hasSchema = !profile.http.enabled;
+        if (d == K::SQLServer)
+            spec.defaultSchema = QStringLiteral("dbo");
+        else if (d == K::Db2)
+            spec.defaultSchema = profile.user.trimmed();
+        else if (usesNativePostgres(d) || postgresDbCatalogJdbc || usesGaussCatalog(d) ||
+                 hasGaussDatabaseNode(d) || d == K::CockroachDb ||
+                 d == K::YugabyteDb || d == K::TimescaleDb)
+            spec.defaultSchema = QStringLiteral("public");
+        return spec;
+    }
+
+    const bool atConn = usesSchemaAtConnection(d);
+    spec.hasDatabase = !atConn;
+    spec.hasSchema = atConn;
+    spec.schemaAtRoot = atConn;
+    return spec;
+}
+
 bool queryTransactionsSupported(const ConnectionProfile &p) {
     return !p.http.enabled &&
            (!nativeWireProfile(p.driver) ||
@@ -302,6 +370,14 @@ CatalogActivationAction resolveCatalogActivation(const CatalogNode &node,
         QStringLiteral("vectorPropertyIndex"),
         QStringLiteral("partition"), QStringLiteral("subpartition"),
         QStringLiteral("partitionFunction"), QStringLiteral("partitionScheme"),
+        QStringLiteral("externalCatalogTable"), QStringLiteral("hivePartition"),
+        QStringLiteral("impalaPartition"), QStringLiteral("iotdbDevice"),
+        QStringLiteral("cnosStream"), QStringLiteral("tdStream"),
+        QStringLiteral("neoLabel"), QStringLiteral("neoType"),
+        QStringLiteral("nebulaTag"), QStringLiteral("nebulaEdge"),
+        QStringLiteral("apolloItem"), QStringLiteral("zooNode"),
+        QStringLiteral("cassandraTable"), QStringLiteral("kylinLogicalView"),
+        QStringLiteral("kylinInternalTable"),
     };
     if (k == QLatin1String("table") || isSourceRelation(k) ||
         k == QLatin1String("redisKey") || k == QLatin1String("mongoCollection") ||

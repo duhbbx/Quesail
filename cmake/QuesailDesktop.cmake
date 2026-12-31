@@ -531,6 +531,8 @@ set(quesail_desktop_library_sources
     apps/desktop/account_security_tools.cpp
     apps/desktop/account_surface_spec.cpp
     apps/desktop/catalog_surface_spec.cpp
+    apps/desktop/scope_catalog_service.cpp
+    apps/desktop/scope_cascade_controller.cpp
     apps/desktop/data_pane_json_view.cpp
     apps/desktop/data_surface_spec.cpp
     apps/desktop/kv_browser_export.cpp

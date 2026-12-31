@@ -34,6 +34,7 @@
 #include "quesail/table_ddl_comments.hpp"
 #include "quesail/table_copy_diagnostics.hpp"
 #include "quesail/sqlserver_dependency_drop.hpp"
+#include "quesail/navigation_menu_spec.hpp"
 #include "quesail/object_management.hpp"
 #include "data_generation_internal.hpp"
 #include "dolt_catalog.hpp"
@@ -883,6 +884,8 @@ bool tableActionRunsInBackground(A action) {
 bool supportsTableAction(K k,A a) {
     if (isGenericJdbc(k))
         return a==A::CountRows || a==A::DeleteRows || a==A::ExportCsv || a==A::ImportCsv || a==A::Dictionary;
+    if (isBareManualJdbcDriver(k))
+        return a==A::ExportCsv || a==A::CountRows || a==A::Dictionary || a==A::ReverseModel;
     if (isInterSystems(k))
         return a!=A::Repair && a!=A::Optimize && a!=A::BuildBI;
     if (isStreamingSql(k))

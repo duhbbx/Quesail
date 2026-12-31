@@ -1,5 +1,6 @@
 #include "connection_controller.hpp"
 #include "metadata_controller.hpp"
+#include "scope_catalog_service.hpp"
 #include "components.hpp"
 #include "connection_form.hpp"
 #include "quesail/i18n.hpp"
@@ -498,11 +499,13 @@ std::optional<quesail::ConnectionProfile> ConnectionController::authenticatedPro
         if (quesail::isRedisFamily(authenticated.driver) &&
             sshEnvironment(authenticated) == quesail::SshEnvironment::Production)
             authenticated.readOnly = true;
+        quesail::ui::ScopeCatalogService::instance().notifyProfileAuthenticated(profile->id);
         return authenticated;
     }
     auto ssh = *profile;
     if (!resolveSshRoute(ssh, true) || !promptPassword(ssh)) return {};
     ssh.ssh.environment = sshEnvironment(ssh);
+    quesail::ui::ScopeCatalogService::instance().notifyProfileAuthenticated(ssh.id);
     return ssh;
 }
 
@@ -764,6 +767,7 @@ bool ConnectionController::persistRememberedSecret(quesail::ConnectionProfile &p
     if (&p != &(*live))
         applyFlags(p);
     emit credentialsPersisted(profileId);
+    quesail::ui::ScopeCatalogService::instance().notifyProfileAuthenticated(profileId);
     emit statusChanged(quesail::trText(QStringLiteral("已加密保存「%1」的密码，下次连接无需再次输入")).arg(profileName));
     return true;
 }
@@ -798,6 +802,7 @@ bool ConnectionController::updateSavedDatabasePassword(const QString &profileId,
             return false;
         }
         emit credentialsPersisted(profileId);
+        quesail::ui::ScopeCatalogService::instance().notifyProfileAuthenticated(profileId);
     }
     return true;
 }
@@ -942,23 +947,13 @@ bool ConnectionController::promptPassword(quesail::ConnectionProfile &p) {
     p.password = dialog.password();
     if (canRemember && dialog.rememberPassword() && !p.password.isEmpty())
         persistRememberedPassword(p);
+    if (!p.id.isEmpty())
+        quesail::ui::ScopeCatalogService::instance().notifyProfileAuthenticated(p.id);
     return true;
 }
 
 bool ConnectionController::prepareSilentCredentials(quesail::ConnectionProfile &p) {
-    quesail::useSessionCredentialsOnly(p);
-    if (p.credentialStorePath.isEmpty())
-        p.credentialStorePath = storePath_;
-    if (quesail::hasRememberedSecrets(p) && !p.secretsLoaded) {
-        try {
-            quesail::loadConnectionSecrets(p);
-        } catch (...) {
-            return false;
-        }
-    }
-    if (p.ssh.enabled && p.ssh.password.isEmpty() &&
-        (p.ssh.authentication == quesail::SshAuthentication::Password ||
-         p.ssh.authentication == quesail::SshAuthentication::PasswordAndKey))
+    if (!quesail::tryPrepareSilentCredentials(p, storePath_))
         return false;
     if (p.ssh.enabled && p.ssh.passphrase.isEmpty() &&
         (p.ssh.authentication == quesail::SshAuthentication::PublicKey ||
@@ -966,23 +961,7 @@ bool ConnectionController::prepareSilentCredentials(quesail::ConnectionProfile &
         !unencryptedOpenSshKey(p.ssh.keyFile) &&
         !quesail::hasSshKeychainPassphrase(quesail::expandLocalPath(p.ssh.keyFile)))
         return false;
-    if (p.http.enabled && p.http.authentication && p.http.password.isEmpty())
-        return false;
-    if (p.proxy.type != quesail::ConnectionProxyType::None &&
-        !p.proxy.user.trimmed().isEmpty() && p.proxy.password.isEmpty())
-        return false;
-    if (p.driver == quesail::DatabaseKind::Dameng && p.tls && p.ssl.damengKeystorePassword.isEmpty())
-        return false;
-    if (quesail::isRedisFamily(p.driver) && p.redis.mode == quesail::RedisMode::Sentinel &&
-        p.redis.sentinelAuthentication && p.redis.sentinelPassword.isEmpty())
-        return false;
-    return p.driver == quesail::DatabaseKind::SQLite ||
-        p.driver == quesail::DatabaseKind::DuckDb ||
-        p.driver == quesail::DatabaseKind::Kubernetes ||
-        (p.driver == quesail::DatabaseKind::Ldap && p.user.trimmed().isEmpty()) ||
-        p.credentialSource == quesail::CredentialSource::Passwordless ||
-        quesail::usesExternalDatabaseAuth(p) ||
-        !p.password.isEmpty();
+    return true;
 }
 
 void ConnectionController::attachMetadataController(MetadataController &metadata) {
