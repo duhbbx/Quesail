@@ -114,6 +114,10 @@ protected:
     virtual QIcon artworkForPainting(const QStyleOptionViewItem &item, const QModelIndex &) const { return item.icon; }
 };
 
+QIcon decorateIconWithStatusBadge(const QIcon &baseIcon,
+                                  quesail::CatalogObjectHealth health,
+                                  bool disabled,
+                                  const quesail::ThemeSpec &themeSpec);
 QIcon decorateIconWithHealthBadge(const QIcon &baseIcon,
                                   quesail::CatalogObjectHealth health,
                                   const quesail::ThemeSpec &themeSpec);

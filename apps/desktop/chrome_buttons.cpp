@@ -322,10 +322,11 @@ void EnlargedItemIconDelegate::paint(QPainter *painter, const QStyleOptionViewIt
     painter->restore();
 }
 
-QIcon decorateIconWithHealthBadge(const QIcon &baseIcon,
+QIcon decorateIconWithStatusBadge(const QIcon &baseIcon,
                                   quesail::CatalogObjectHealth health,
+                                  bool disabled,
                                   const quesail::ThemeSpec &themeSpec) {
-    if (baseIcon.isNull() || health == quesail::CatalogObjectHealth::Normal)
+    if (baseIcon.isNull() || (health == quesail::CatalogObjectHealth::Normal && !disabled))
         return baseIcon;
     constexpr int kLogical = 32;
     constexpr qreal kDpr = 2.0;
@@ -336,11 +337,18 @@ QIcon decorateIconWithHealthBadge(const QIcon &baseIcon,
     QPainter painter(&canvas);
     painter.setRenderHint(QPainter::Antialiasing, true);
     painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    const bool showDisabled = (health == quesail::CatalogObjectHealth::Normal && disabled);
+    if (showDisabled)
+        painter.setOpacity(0.62);
     baseIcon.paint(&painter, QRect(0, 0, kLogical, kLogical), Qt::AlignCenter, QIcon::Normal, QIcon::Off);
+    if (showDisabled)
+        painter.setOpacity(1.0);
 
     const QColor badgeFill = health == quesail::CatalogObjectHealth::Invalid
         ? QColor(themeSpec.colors.danger)
-        : QColor(themeSpec.colors.warning);
+        : health == quesail::CatalogObjectHealth::Warning
+              ? QColor(themeSpec.colors.warning)
+              : QColor(themeSpec.colors.textMuted);
     const QColor haloColor(themeSpec.colors.bgSurface);
     const QColor optLight(themeSpec.colors.menuPopupSelectedFg);
     const QColor optDark(themeSpec.colors.textPrimary);
@@ -357,11 +365,21 @@ QIcon decorateIconWithHealthBadge(const QIcon &baseIcon,
     painter.drawEllipse(center, radius, radius);
 
     painter.setPen(QPen(glyphColor, 2.6, Qt::SolidLine, Qt::RoundCap));
-    painter.drawLine(QPointF(center.x(), center.y() - 4.7), QPointF(center.x(), center.y() + 0.9));
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(glyphColor);
-    painter.drawEllipse(QPointF(center.x(), center.y() + 4.0), 1.55, 1.55);
+    if (showDisabled) {
+        painter.drawLine(QPointF(center.x() - 4.0, center.y()), QPointF(center.x() + 4.0, center.y()));
+    } else {
+        painter.drawLine(QPointF(center.x(), center.y() - 4.7), QPointF(center.x(), center.y() + 0.9));
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(glyphColor);
+        painter.drawEllipse(QPointF(center.x(), center.y() + 4.0), 1.55, 1.55);
+    }
     return QIcon(canvas);
+}
+
+QIcon decorateIconWithHealthBadge(const QIcon &baseIcon,
+                                  quesail::CatalogObjectHealth health,
+                                  const quesail::ThemeSpec &themeSpec) {
+    return decorateIconWithStatusBadge(baseIcon, health, false, themeSpec);
 }
 
 QIcon objectIcon(const QString &kind, bool expandable) {

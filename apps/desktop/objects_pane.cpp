@@ -456,9 +456,10 @@ void ObjectsPane::setNodes(const QVector<quesail::CatalogNode> &nodes,
   for (const auto &node : nodes) {
     auto *name = textItem(quesail::catalogNodeLabel(node));
     const auto health = quesail::catalogObjectHealth(node);
-    name->setIcon(quesail::ui::decorateIconWithHealthBadge(
-        quesail::ui::objectIcon(node.kind), health, quesail::activeThemeSpec()));
-    if (health != quesail::CatalogObjectHealth::Normal && !node.detail.trimmed().isEmpty())
+    const bool disabled = quesail::catalogObjectDisabled(node);
+    name->setIcon(quesail::ui::decorateIconWithStatusBadge(
+        quesail::ui::objectIcon(node.kind), health, disabled, quesail::activeThemeSpec()));
+    if ((health != quesail::CatalogObjectHealth::Normal || disabled) && !node.detail.trimmed().isEmpty())
       name->setToolTip(node.detail);
     name->setData(QVariant::fromValue(node), Qt::UserRole);
     QList<QStandardItem *> row{name};
@@ -609,8 +610,9 @@ void ObjectsPane::updateProperties() {
     inspectorScope_->clear();
     return;
   }
-  inspectorIcon_->setPixmap(quesail::ui::decorateIconWithHealthBadge(
-      quesail::ui::objectIcon(node.kind), quesail::catalogObjectHealth(node), quesail::activeThemeSpec()).pixmap(24, 24));
+  inspectorIcon_->setPixmap(quesail::ui::decorateIconWithStatusBadge(
+      quesail::ui::objectIcon(node.kind), quesail::catalogObjectHealth(node),
+      quesail::catalogObjectDisabled(node), quesail::activeThemeSpec()).pixmap(24, 24));
   inspectorIcon_->show();
   inspectorName_->setText(node.name);
   inspectorName_->setToolTip(node.name);

@@ -63,6 +63,7 @@ public:
     void recoverPackageDraft(const quesail::SourceDefinition&,bool keepEditor);
     void markPackageCreationUncertain();
     void setBusy(bool) override;
+    void updateWorkspaceActivity(Activity activity) override { setBusy(activity.exclusiveOperation); }
     void setSqlTools(const EditorSqlTools &tools) { sqlTools_ = &tools; }
     void openSqlTool(EditorSqlTool) override;
     QJsonObject sessionState()const override;
@@ -128,6 +129,7 @@ public:
     bool dirty() const;
     void clearDeletedBody();
     void setBusy(bool) override;
+    void updateWorkspaceActivity(Activity activity) override { setBusy(activity.exclusiveOperation); }
     void openSqlTool(EditorSqlTool) override;
     QJsonObject sessionState() const override;
     void restoreLayout(const QJsonObject &);

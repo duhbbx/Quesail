@@ -382,7 +382,9 @@ QString catalogItemTooltip(const quesail::CatalogNode &node) {
     const QString quoted = quesail::hasEdgeWhitespace(node.name)
         ? quesail::trText(QStringLiteral("原始名称：%1（含首尾空格）")).arg(quesail::formatEdgeWhitespaceIdentifierLabel(node.name)) : QString{};
     const auto health = quesail::catalogObjectHealth(node);
-    const QString summary = health == quesail::CatalogObjectHealth::Normal ? QString{}
+    const bool disabled = quesail::catalogObjectDisabled(node);
+    const QString summary = health == quesail::CatalogObjectHealth::Normal
+        ? (disabled ? quesail::trText(QStringLiteral("对象已禁用")) : QString{})
         : health == quesail::CatalogObjectHealth::Invalid ? (node.tableProperties.contains(QStringLiteral("invalidReason")) ? quesail::trText(QStringLiteral("对象状态无效")) : quesail::trText(QStringLiteral("对象状态无效，建议重新编译")))
         : quesail::trText(QStringLiteral("对象状态存在告警，建议检查或重新编译"));
     const QString comment = [&]() {
@@ -697,23 +699,25 @@ class NavigationIconDelegate final : public quesail::ui::EnlargedItemIconDelegat
         const bool isDb = index.data(DatabaseArtworkRole).toBool();
         const auto node = index.data(CatalogRole).value<quesail::CatalogNode>();
         const auto health = quesail::catalogObjectHealth(node);
-        if (!isDb && !themeSpec.isDark && health == quesail::CatalogObjectHealth::Normal)
+        const bool disabled = quesail::catalogObjectDisabled(node);
+        if (!isDb && !themeSpec.isDark && health == quesail::CatalogObjectHealth::Normal && !disabled)
             return option.icon;
 
-        const QString cacheKey = QStringLiteral("%1:%2:%3:%4:%5")
+        const QString cacheKey = QStringLiteral("%1:%2:%3:%4:%5:%6")
                                      .arg(option.icon.cacheKey())
                                      .arg(isDb ? 1 : 0)
                                      .arg(themeSpec.isDark ? 1 : 0)
                                      .arg(themeSpec.id)
-                                     .arg(static_cast<int>(health));
+                                     .arg(static_cast<int>(health))
+                                     .arg(disabled ? 1 : 0);
         if (const auto *adapted = databaseArtwork_.object(cacheKey))
             return *adapted;
 
         QIcon result = (isDb || themeSpec.isDark)
             ? adaptNavigationIconForTheme(option.icon, themeSpec, isDb)
             : option.icon;
-        if (health != quesail::CatalogObjectHealth::Normal)
-            result = quesail::ui::decorateIconWithHealthBadge(result, health, themeSpec);
+        if (health != quesail::CatalogObjectHealth::Normal || disabled)
+            result = quesail::ui::decorateIconWithStatusBadge(result, health, disabled, themeSpec);
         databaseArtwork_.insert(cacheKey, new QIcon(result));
         return result;
     }

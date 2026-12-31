@@ -1935,6 +1935,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
         item.comment = o.comment;
         if (o.constraint) item.tableProperties["tableObjectConstraint"] = true;
         if (!o.method.isEmpty()) item.tableProperties["tableObjectMethod"] = o.method;
+        if (!o.enabled) item.tableProperties[QStringLiteral("objectEnabled")] = false;
         out.nodes << std::move(item);
       }
   } else if (n.kind == "function" || n.kind == "procedure") {

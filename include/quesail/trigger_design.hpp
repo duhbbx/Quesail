@@ -20,6 +20,8 @@ void populateTriggerNodeMetadata(CatalogNode &node, const QString &tableName,
                                  const QString &commentText);
 CatalogResult loadTriggerCatalog(Database &, const ConnectionProfile &, const CatalogNode &,
                                  const Cancellation &);
+CatalogNode triggerFunctionNode(const SourceDefinition &triggerDefinition,
+                                const CatalogNode &fallbackNode);
 SourceDefinition readTriggerDefinition(Database &, const ConnectionProfile &, const CatalogNode &,
                                        const Cancellation &);
 SourceDesignResult applyTriggerChanges(const ConnectionProfile &, const SourceDefinition &,

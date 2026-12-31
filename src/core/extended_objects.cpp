@@ -588,7 +588,7 @@ std::optional<CatalogResult> loadExtendedObjectCatalog(Database &db, const Conne
 
     if (k == "eventTriggers") {
         return runListQuery(db, parent,
-            "SELECT evtname, COALESCE(evtevent, ''), oid::text, "
+            "SELECT evtname, COALESCE(evtevent, '') || CASE WHEN evtenabled='D' THEN ' · 已禁用' ELSE '' END, oid::text, "
             + cat + ".obj_description(oid, 'pg_event_trigger') "
             "FROM " + cat + ".pg_event_trigger ORDER BY evtname",
             "eventTrigger", cancel);
@@ -1248,6 +1248,43 @@ std::optional<CatalogObjectDetails> readExtendedObjectDetails(Database &db, cons
 
 QString upgradeLegacyDamengTypeDefinitionSql(const QString &sql) {
     return upgradeDamengLegacyTypeDefinitionSqlImpl(sql);
+}
+
+bool catalogObjectDisabled(const CatalogNode &node) {
+    static const QSet<QString> kToggleableKinds{
+        QStringLiteral("trigger"), QStringLiteral("ddlTrigger"), QStringLiteral("eventTrigger"),
+        QStringLiteral("event"), QStringLiteral("subscription"), QStringLiteral("index"),
+        QStringLiteral("foreignKey"), QStringLiteral("check"), QStringLiteral("constraint"),
+        QStringLiteral("scheduledJob"), QStringLiteral("ttlJob"), QStringLiteral("crdbSchedule"),
+        QStringLiteral("timescaleJob"),
+    };
+    if (node.kind.isEmpty() || !kToggleableKinds.contains(node.kind))
+        return false;
+    if (node.tableProperties.contains(QStringLiteral("objectEnabled")))
+        return !node.tableProperties.value(QStringLiteral("objectEnabled")).toBool();
+    const QString triggerStatus = node.tableProperties.value(QStringLiteral("triggerStatus")).toString().trimmed();
+    if (triggerStatus == QStringLiteral("已禁用") ||
+        triggerStatus.compare(QLatin1String("DISABLED"), Qt::CaseInsensitive) == 0) {
+        return true;
+    }
+    const bool allowSingleLetter = (node.kind == QLatin1String("event") ||
+                                    node.kind == QLatin1String("trigger") ||
+                                    node.kind == QLatin1String("eventTrigger"));
+    const QStringList parts = node.detail.split(QChar(0x00B7));
+    for (const QString &rawPart : parts) {
+        const QString seg = rawPart.trimmed();
+        const QString upper = seg.toUpper();
+        if (seg == QStringLiteral("已禁用") || seg == QStringLiteral("停用") ||
+            seg == QStringLiteral("已停用") || seg == QStringLiteral("已暂停") ||
+            upper == QLatin1String("DISABLED") || upper == QLatin1String("SLAVESIDE_DISABLED") ||
+            upper == QLatin1String("REPLICA_SIDE_DISABLED") || upper == QLatin1String("INACTIVE") ||
+            upper == QLatin1String("PAUSED")) {
+            return true;
+        }
+        if (allowSingleLetter && (upper == QLatin1String("D") || upper == QLatin1String("S")))
+            return true;
+    }
+    return false;
 }
 
 } // namespace quesail

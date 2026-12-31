@@ -26,6 +26,7 @@
 #include "quesail/connection_options.hpp"
 #include "quesail/connection_uri_format.hpp"
 #include "quesail/database.hpp"
+#include "quesail/trigger_design.hpp"
 #include "quesail/types.hpp"
 
 #include <QCheckBox>
@@ -43,6 +44,7 @@
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <stdexcept>
 #include <QWidget>
 
 using namespace quesail;
@@ -992,6 +994,214 @@ private slots:
                  qPrintable(QStringLiteral("col2=%1 exceeded max 360").arg(table.columnWidth(2))));
     }
 
+    void sourcePaneIgnoresCatalogRefreshAndDisabledBadgeWorks() {
+        // 1. SourcePane::updateWorkspaceActivity ignores non-exclusive catalog refreshes.
+        ConnectionProfile pg;
+        pg.id = QStringLiteral("pg-trg-1");
+        pg.name = QStringLiteral("PG");
+        pg.driver = DatabaseKind::OpenGauss;
+        pg.database = QStringLiteral("test");
+
+        CatalogNode trgNode;
+        trgNode.kind = QStringLiteral("trigger");
+        trgNode.database = QStringLiteral("test");
+        trgNode.schema = QStringLiteral("public");
+        trgNode.object = trgNode.name = QStringLiteral("trg_audit");
+        trgNode.key = QStringLiteral("customers");
+
+        SourceDefinition def;
+        def.node = trgNode;
+        def.exists = true;
+        def.sql = QStringLiteral("CREATE TRIGGER trg_audit AFTER INSERT ON public.customers FOR EACH ROW EXECUTE PROCEDURE fn();");
+        def.creationContext = QJsonObject{{QStringLiteral("table"), QStringLiteral("customers")},
+                                          {QStringLiteral("tableSchema"), QStringLiteral("public")},
+                                          {QStringLiteral("enabled"), true}};
+
+        SourcePane pane(pg, trgNode, true);
+        pane.acceptDefinition(def);
+        auto *enableBtn = pane.findChild<QToolButton *>(QStringLiteral("enableTrigger"));
+        auto *disableBtn = pane.findChild<QToolButton *>(QStringLiteral("disableTrigger"));
+        QVERIFY(enableBtn && disableBtn);
+        QVERIFY(enableBtn->isEnabled());
+        QVERIFY(disableBtn->isEnabled());
+
+        // Background catalog refresh must NOT disable right-pane controls (no flicker).
+        pane.updateWorkspaceActivity({true, false});
+        QVERIFY(enableBtn->isEnabled());
+        QVERIFY(disableBtn->isEnabled());
+
+        // Exclusive operation MUST disable them.
+        pane.updateWorkspaceActivity({true, true});
+        QVERIFY(!enableBtn->isEnabled());
+        QVERIFY(!disableBtn->isEnabled());
+        pane.updateWorkspaceActivity({false, false});
+        QVERIFY(enableBtn->isEnabled());
+
+        // 2. catalogObjectDisabled detects all toggleable disabled objects without false positives.
+        CatalogNode nTrg;
+        nTrg.kind = QStringLiteral("trigger");
+        nTrg.name = QStringLiteral("t1");
+        nTrg.detail = QStringLiteral("customers · 已禁用");
+        QVERIFY(catalogObjectDisabled(nTrg));
+
+        CatalogNode nTrgProp;
+        nTrgProp.kind = QStringLiteral("trigger");
+        nTrgProp.name = QStringLiteral("t2");
+        nTrgProp.tableProperties.insert(QStringLiteral("triggerStatus"), QStringLiteral("DISABLED"));
+        QVERIFY(catalogObjectDisabled(nTrgProp));
+
+        CatalogNode nDdlTrg;
+        nDdlTrg.kind = QStringLiteral("ddlTrigger");
+        nDdlTrg.detail = QStringLiteral("已禁用");
+        QVERIFY(catalogObjectDisabled(nDdlTrg));
+
+        CatalogNode nEvtTrg;
+        nEvtTrg.kind = QStringLiteral("eventTrigger");
+        nEvtTrg.detail = QStringLiteral("ddl_command_end · 已禁用");
+        QVERIFY(catalogObjectDisabled(nEvtTrg));
+
+        for (const QString &st : {QStringLiteral("DISABLED"), QStringLiteral("SLAVESIDE_DISABLED"), QStringLiteral("D")}) {
+            CatalogNode nEvt;
+            nEvt.kind = QStringLiteral("event");
+            nEvt.detail = st + QStringLiteral(" · RECURRING");
+            QVERIFY2(catalogObjectDisabled(nEvt), qPrintable(st));
+        }
+
+        CatalogNode nSub;
+        nSub.kind = QStringLiteral("subscription");
+        nSub.detail = QStringLiteral("停用");
+        QVERIFY(catalogObjectDisabled(nSub));
+
+        for (const QString &k : {QStringLiteral("index"), QStringLiteral("foreignKey"),
+                                 QStringLiteral("check"), QStringLiteral("trigger")}) {
+            CatalogNode child;
+            child.kind = k;
+            child.tableProperties.insert(QStringLiteral("objectEnabled"), false);
+            QVERIFY2(catalogObjectDisabled(child), qPrintable(k));
+        }
+
+        CatalogNode nJob;
+        nJob.kind = QStringLiteral("scheduledJob");
+        nJob.detail = QStringLiteral("PAUSED");
+        QVERIFY(catalogObjectDisabled(nJob));
+
+        CatalogNode nEnabled;
+        nEnabled.kind = QStringLiteral("trigger");
+        nEnabled.detail = QStringLiteral("customers · 已启用");
+        QVERIFY(!catalogObjectDisabled(nEnabled));
+
+        CatalogNode nFolder;
+        nFolder.kind = QStringLiteral("triggers");
+        nFolder.expandable = true;
+        nFolder.detail = QStringLiteral("已禁用");
+        QVERIFY(!catalogObjectDisabled(nFolder));
+
+        CatalogNode nTable;
+        nTable.kind = QStringLiteral("table");
+        nTable.detail = QStringLiteral("disabled");
+        QVERIFY(!catalogObjectDisabled(nTable));
+
+        // 3. Disabled badge renders distinctly across all 4 themes; Invalid takes precedence.
+        const QIcon base = quesail::ui::objectIcon(QStringLiteral("trigger"));
+        const QImage baseImg = base.pixmap(32, 32).toImage();
+        for (const QString &tid : {QStringLiteral("light"), QStringLiteral("dark"),
+                                   QStringLiteral("light-yellow"), QStringLiteral("light-green")}) {
+            const auto spec = quesail::themeSpecById(tid);
+            const QIcon disIcon = quesail::ui::decorateIconWithStatusBadge(
+                base, CatalogObjectHealth::Normal, true, spec);
+            const QImage disImg = disIcon.pixmap(32, 32).toImage();
+            QVERIFY(!disImg.isNull());
+            QVERIFY2(disImg != baseImg, qPrintable(tid));
+
+            const QIcon invIcon = quesail::ui::decorateIconWithStatusBadge(
+                base, CatalogObjectHealth::Invalid, true, spec);
+            const QIcon invOnly = quesail::ui::decorateIconWithHealthBadge(
+                base, CatalogObjectHealth::Invalid, spec);
+            QCOMPARE(invIcon.pixmap(32, 32).toImage(), invOnly.pixmap(32, 32).toImage());
+        }
+    }
+
+    void triggerFunctionNodeAndDefinitionSqlAcrossPostgresFamily() {
+        SourceDefinition def;
+        def.node.kind = QStringLiteral("trigger");
+        def.node.database = QStringLiteral("test");
+        def.node.schema = QStringLiteral("app");
+        def.node.object = def.node.name = QStringLiteral("trg_audit");
+        def.node.detail = QStringLiteral("AFTER INSERT");
+        def.node.comment = QStringLiteral("audit trigger");
+        def.creationContext.insert(QStringLiteral("functionOid"), QStringLiteral("16395"));
+        def.creationContext.insert(QStringLiteral("functionSchema"), QStringLiteral("audit"));
+        def.creationContext.insert(QStringLiteral("functionName"), QStringLiteral("fn_audit"));
+
+        CatalogNode fallback;
+        fallback.database = QStringLiteral("fallback_db");
+        fallback.schema = QStringLiteral("public");
+
+        const CatalogNode fnNode = triggerFunctionNode(def, fallback);
+        QCOMPARE(fnNode.kind, QStringLiteral("function"));
+        QCOMPARE(fnNode.database, QStringLiteral("test"));
+        QCOMPARE(fnNode.schema, QStringLiteral("audit"));
+        QCOMPARE(fnNode.object, QStringLiteral("fn_audit"));
+        QCOMPARE(fnNode.name, QStringLiteral("fn_audit"));
+        QCOMPARE(fnNode.key, QStringLiteral("16395"));
+        QVERIFY(fnNode.detail.isEmpty());
+        QVERIFY(fnNode.comment.isEmpty());
+
+        for (const auto kind : {DatabaseKind::OpenGauss, DatabaseKind::GaussDb,
+                                DatabaseKind::Vastbase, DatabaseKind::GBase8c, DatabaseKind::MogDb}) {
+            ConnectionProfile p;
+            p.driver = kind;
+            const QString sql = definitionSql(p, fnNode);
+            QVERIFY2(sql.contains(QStringLiteral("SELECT definition FROM pg_get_functiondef(16395)")),
+                     qPrintable(sql));
+            QVERIFY2(!sql.contains(QStringLiteral("SELECT pg_get_functiondef(16395::oid)")),
+                     qPrintable(sql));
+        }
+        {
+            ConnectionProfile p;
+            p.driver = DatabaseKind::PostgreSQL;
+            const QString sql = definitionSql(p, fnNode);
+            QVERIFY2(sql.contains(QStringLiteral("pg_get_functiondef(p.oid) AS definition")),
+                     qPrintable(sql));
+        }
+        {
+            ConnectionProfile p;
+            p.driver = DatabaseKind::Kingbase;
+            const QString sql = definitionSql(p, fnNode);
+            QVERIFY2(sql.contains(QStringLiteral("sys_get_functiondef")), qPrintable(sql));
+        }
+        {
+            ConnectionProfile p;
+            p.driver = DatabaseKind::CockroachDb;
+            const QString sql = definitionSql(p, fnNode);
+            QVERIFY2(sql.contains(QStringLiteral("crdb_internal.create_function_statements")),
+                     qPrintable(sql));
+        }
+
+        // Invalid OID or missing functionName throws.
+        for (const QString &badOid : {QString{}, QStringLiteral("0"), QStringLiteral("abc"), QStringLiteral("12; DROP")}) {
+            SourceDefinition bad = def;
+            bad.creationContext.insert(QStringLiteral("functionOid"), badOid);
+            bool threw = false;
+            try {
+                (void)triggerFunctionNode(bad, fallback);
+            } catch (const std::runtime_error &) {
+                threw = true;
+            }
+            QVERIFY2(threw, qPrintable(badOid));
+        }
+        {
+            SourceDefinition bad = def;
+            bad.creationContext.insert(QStringLiteral("functionName"), QString{});
+            bool threw = false;
+            try {
+                (void)triggerFunctionNode(bad, fallback);
+            } catch (const std::runtime_error &) {
+                threw = true;
+            }
+            QVERIFY(threw);
+        }
+    }
 };
 
 QTEST_MAIN(ClusterSupportTest)

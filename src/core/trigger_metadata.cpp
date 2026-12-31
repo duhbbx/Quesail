@@ -7,6 +7,7 @@
 #include "quesail/trigger_design.hpp"
 #include <QRegularExpression>
 #include <QVector>
+#include <stdexcept>
 
 namespace quesail {
 namespace {
@@ -925,6 +926,29 @@ QString triggerCommentSql(DatabaseKind kind, const CatalogNode &node, const QStr
                QStringLiteral(",") + commonArgs;
     }
     return {};
+}
+
+CatalogNode triggerFunctionNode(const SourceDefinition &triggerDefinition,
+                                const CatalogNode &fallbackNode) {
+    const QString oid = triggerDefinition.creationContext.value(QStringLiteral("functionOid")).toString();
+    static const QRegularExpression oidRe(QStringLiteral("^[1-9][0-9]{0,9}$"));
+    if (!oidRe.match(oid).hasMatch())
+        throw std::runtime_error("无法定位触发函数");
+    const QString fnName = triggerDefinition.creationContext.value(QStringLiteral("functionName")).toString();
+    if (fnName.isEmpty())
+        throw std::runtime_error("无法定位触发函数");
+    CatalogNode function = triggerDefinition.node;
+    function.kind = QStringLiteral("function");
+    if (function.database.isEmpty())
+        function.database = fallbackNode.database;
+    const QString fnSchema = triggerDefinition.creationContext.value(QStringLiteral("functionSchema")).toString();
+    function.schema = fnSchema.isEmpty() ? fallbackNode.schema : fnSchema;
+    function.object = function.name = fnName;
+    function.key = oid;
+    function.detail.clear();
+    function.comment.clear();
+    function.expandable = true;
+    return function;
 }
 
 } // namespace quesail

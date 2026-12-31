@@ -735,7 +735,7 @@ void MainWindow::changeObject(const QString& id, const quesail::CatalogNode& nod
                     disconnect(*completion);
                     if (progressTimer) { progressTimer->stop(); progressTimer->deleteLater(); }
                     if (result.applied || result.cancelled || change == Change::Compile) {
-                        if (change == Change::Compile || change == Change::RefreshMaterializedView || change == Change::RefreshIndexStatistics)
+                        if (change == Change::Compile || change == Change::RefreshMaterializedView || change == Change::RefreshIndexStatistics || change == Change::EnableTrigger || change == Change::DisableTrigger)
                             navigation_->refreshFolder(id, node,
                                 change == Change::RefreshIndexStatistics ? QString("indexes") : quesail::isPackageObject(node.kind) ? QString("packages") : node.kind == "materializedView" ? QString("materializedViews") : node.kind + "s");
                         else navigation_->queueRefresh(id);
@@ -1140,32 +1140,25 @@ void MainWindow::openTriggerFunction(const QString& id,const quesail::CatalogNod
         auto db=quesail::connectDatabase(target);const auto cancel=quesail::cancellation();
         const auto d=generic ? quesail::readSourceDefinition(*db,target,node,cancel)
                              : quesail::readTriggerDefinition(*db,target,node,cancel);
-        const auto oid=d.creationContext["functionOid"].toString();
-        if(!QRegularExpression("^[0-9]+$").match(oid).hasMatch())throw std::runtime_error("无法定位触发函数");
-        if (generic) {
-            auto function=d.node;
-            function.kind="function";
-            function.schema=d.creationContext["functionSchema"].toString();
-            function.object=function.name=d.creationContext["functionName"].toString();
-            function.key=oid;
-            return quesail::readSourceDefinition(*db,target,function,cancel).sql;
+        return quesail::triggerFunctionNode(d,node);
+    },[this,id](std::optional<quesail::CatalogNode> function,const QString& error){
+        if(!function){showError("读取触发函数失败",error);return;}
+        const auto profile=std::find_if(profiles_.cbegin(),profiles_.cend(),[&](const auto& p){return p.id==id;});
+        if(profile==profiles_.cend())return;
+        if(quesail::supportsSourceDesign(profile->driver,*function) ||
+           ((profile->driver==quesail::DatabaseKind::OpenGauss || profile->driver==quesail::DatabaseKind::GaussDb) &&
+            quesail::isRoutineObject(function->kind))){
+            openSource(id,*function,true);
+            return;
         }
-        auto sql="SELECT pg_get_functiondef("+oid+"::oid)";
-        if (target.driver==quesail::DatabaseKind::CockroachDb) {
-            auto function=d.node;
-            function.kind="function";
-            function.schema=d.creationContext["functionSchema"].toString();
-            function.object=function.name=d.creationContext["functionName"].toString();
-            function.key=oid;
-            sql=quesail::definitionSql(target,function);
+        QString defSql;
+        try{defSql=quesail::definitionSql(*profile,*function);}
+        catch(const std::exception& e){showError("读取触发函数失败",QString::fromUtf8(e.what()));return;}
+        if(!defSql.trimmed().isEmpty()){
+            newQuery(defSql,id,function->database,quesail::WorkspaceTabKind::Definition,function->schema);
+            tabs_->setTabText(tabs_->currentIndex(),function->name+QStringLiteral(" · ")+quesail::trText(QStringLiteral("定义")));
+            runCurrent();
         }
-        const auto r=db->execute(sql,{1,2*1024*1024,1024*1024},cancel);
-        if(!r.error.isEmpty())throw std::runtime_error(r.error.toStdString());
-        if(r.truncated || r.cellTruncated || r.rows.size()!=1 || r.rows[0][0].toString().isEmpty())throw std::runtime_error("未能读取完整触发函数");
-        return r.rows[0][0].toString();
-    },[this,id,node](std::optional<QString> sql,const QString& error){
-        if(!sql){showError("读取触发函数失败",error);return;}
-        newQuery(*sql,id,node.database,quesail::WorkspaceTabKind::Definition,node.schema);
     });
 }
 

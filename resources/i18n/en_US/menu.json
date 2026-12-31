@@ -428,6 +428,7 @@
     "对象定义": "Object Definition",
     "对象定义已保存": "Object definition saved",
     "对象定位已取消": "Object locating canceled",
+    "对象已禁用": "Object is disabled",
     "对象操作失败": "Object operation failed",
     "对象浏览": "Object Browser",
     "对象状态存在告警，建议检查或重新编译": "Object has warnings; inspect or recompile it",

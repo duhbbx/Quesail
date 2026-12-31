@@ -56,6 +56,7 @@ void ensureConfiguredPostgresDatabaseListed(const ConnectionProfile &,
 QString formatOracleObjectStatusDetail(const QString &objectType, const QString &status);
 enum class CatalogObjectHealth { Normal, Warning, Invalid };
 CatalogObjectHealth catalogObjectHealth(const CatalogNode &node);
+bool catalogObjectDisabled(const CatalogNode &node);
 QString oracleCatalogParametersSql(const QString &ownerLiteral, const QString &objectLiteral,
                                    bool includeDefaulted = true);
 QString oracleRoutineMetadataSql(const QString &ownerLiteral, bool oceanBase, bool includeDefaulted = true);
