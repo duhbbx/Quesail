@@ -19,6 +19,7 @@
 #include <QLibrary>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QScopeGuard>
 #include <QSet>
 
 #include <cstring>
@@ -243,6 +244,19 @@ struct DriverPluginRegistry::Impl {
         rec->manifest.error.clear();
         return rec;
     }
+
+    void releaseInstance(const QString &pluginId) {
+        QMutexLocker relLock(&mutex);
+        const auto relIt = pluginIndexById.constFind(pluginId);
+        if (relIt == pluginIndexById.constEnd())
+            return;
+        const int relIdx = relIt.value();
+        if (relIdx >= 0 && relIdx < int(records.size())) {
+            LoadedPluginRecord *relRec = records[std::size_t(relIdx)].get();
+            if (relRec->manifest.activeInstances > 0)
+                --relRec->manifest.activeInstances;
+        }
+    }
 };
 
 namespace {
@@ -457,46 +471,45 @@ bool DriverPluginRegistry::isPluginLoaded(const QString &pluginId) const {
 
 std::unique_ptr<Database> DriverPluginRegistry::createDatabase(const ConnectionProfile &profile,
                                                                QString *errorOut) {
-    QMutexLocker locker(&impl_->mutex);
-    impl_->ensureDiscoveredLocked();
-    const auto it = impl_->pluginIndexByKind.constFind(profile.driver);
-    if (it == impl_->pluginIndexByKind.constEnd()) {
-        if (errorOut)
-            *errorOut = trText(QStringLiteral("未找到支持该数据库的驱动插件"));
-        return nullptr;
+    void *(*createFn)(const void *, char *, size_t) = nullptr;
+    void (*destroyFn)(void *) = nullptr;
+    QString loadedId;
+    {
+        QMutexLocker locker(&impl_->mutex);
+        impl_->ensureDiscoveredLocked();
+        const auto it = impl_->pluginIndexByKind.constFind(profile.driver);
+        if (it == impl_->pluginIndexByKind.constEnd()) {
+            if (errorOut)
+                *errorOut = trText(QStringLiteral("未找到支持该数据库的驱动插件"));
+            return nullptr;
+        }
+
+        LoadedPluginRecord *rec = impl_->ensureLoadedLocked(it.value(), errorOut);
+        if (!rec || !rec->descriptor || !rec->descriptor->createDatabase || !rec->descriptor->destroyDatabase)
+            return nullptr;
+
+        createFn = rec->descriptor->createDatabase;
+        destroyFn = rec->descriptor->destroyDatabase;
+        loadedId = rec->manifest.pluginId;
+        // Pin plugin before releasing mutex so unloadUnusedPlugins() cannot unload it mid-call.
+        ++rec->manifest.activeInstances;
     }
 
-    LoadedPluginRecord *rec = impl_->ensureLoadedLocked(it.value(), errorOut);
-    if (!rec)
-        return nullptr;
-
+    Impl *implPtr = impl_.get();
     char errBuf[1024]{};
-    void *raw = rec->descriptor->createDatabase(&profile, errBuf, sizeof(errBuf));
+    void *raw = createFn(&profile, errBuf, sizeof(errBuf));
     if (!raw) {
+        implPtr->releaseInstance(loadedId);
         const QString err = utf8BufferToString(errBuf, sizeof(errBuf));
         if (errorOut)
             *errorOut = err.isEmpty() ? trText(QStringLiteral("驱动插件创建连接失败")) : err;
         return nullptr;
     }
 
-    ++rec->manifest.activeInstances;
-    const QString loadedId = rec->manifest.pluginId;
-    Impl *implPtr = impl_.get();
     return std::make_unique<PluginOwnedDatabase>(
         static_cast<Database *>(raw),
-        rec->descriptor->destroyDatabase,
-        [implPtr, loadedId] {
-            QMutexLocker relLock(&implPtr->mutex);
-            const auto relIt = implPtr->pluginIndexById.constFind(loadedId);
-            if (relIt == implPtr->pluginIndexById.constEnd())
-                return;
-            const int relIdx = relIt.value();
-            if (relIdx >= 0 && relIdx < int(implPtr->records.size())) {
-                LoadedPluginRecord *relRec = implPtr->records[std::size_t(relIdx)].get();
-                if (relRec->manifest.activeInstances > 0)
-                    --relRec->manifest.activeInstances;
-            }
-        });
+        destroyFn,
+        [implPtr, loadedId] { implPtr->releaseInstance(loadedId); });
 }
 
 bool DriverPluginRegistry::invokeHook(DatabaseKind kind,
@@ -504,22 +517,34 @@ bool DriverPluginRegistry::invokeHook(DatabaseKind kind,
                                       const void *argPtr,
                                       QString *outValue,
                                       QString *errorOut) {
-    QMutexLocker locker(&impl_->mutex);
-    impl_->ensureDiscoveredLocked();
-    const auto it = impl_->pluginIndexByKind.constFind(kind);
-    if (it == impl_->pluginIndexByKind.constEnd()) {
-        if (errorOut)
-            *errorOut = trText(QStringLiteral("未找到支持该数据库的驱动插件"));
-        return false;
+    int (*invokeFn)(const char *, const void *, char *, size_t, char *, size_t) = nullptr;
+    QString loadedId;
+    {
+        QMutexLocker locker(&impl_->mutex);
+        impl_->ensureDiscoveredLocked();
+        const auto it = impl_->pluginIndexByKind.constFind(kind);
+        if (it == impl_->pluginIndexByKind.constEnd()) {
+            if (errorOut)
+                *errorOut = trText(QStringLiteral("未找到支持该数据库的驱动插件"));
+            return false;
+        }
+
+        LoadedPluginRecord *rec = impl_->ensureLoadedLocked(it.value(), errorOut);
+        if (!rec || !rec->descriptor || !rec->descriptor->invokeHook || !hookName)
+            return false;
+
+        invokeFn = rec->descriptor->invokeHook;
+        loadedId = rec->manifest.pluginId;
+        // Pin plugin before releasing mutex so unloadUnusedPlugins() cannot unload it mid-call.
+        ++rec->manifest.activeInstances;
     }
 
-    LoadedPluginRecord *rec = impl_->ensureLoadedLocked(it.value(), errorOut);
-    if (!rec || !rec->descriptor->invokeHook || !hookName)
-        return false;
+    Impl *implPtr = impl_.get();
+    const auto unpin = qScopeGuard([implPtr, &loadedId] { implPtr->releaseInstance(loadedId); });
 
     char outBuf[1024]{};
     char errBuf[1024]{};
-    const int rc = rec->descriptor->invokeHook(hookName, argPtr, outBuf, sizeof(outBuf), errBuf, sizeof(errBuf));
+    const int rc = invokeFn(hookName, argPtr, outBuf, sizeof(outBuf), errBuf, sizeof(errBuf));
     if (outValue)
         *outValue = utf8BufferToString(outBuf, sizeof(outBuf));
     if (errorOut && rc == 0)

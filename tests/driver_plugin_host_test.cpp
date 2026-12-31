@@ -216,6 +216,26 @@ private slots:
         QVERIFY(threw);
         QVERIFY(!db->healthy());
     }
+
+    void odbcHookAndDriverRegistryDoNotDeadlock() {
+#ifndef QUESAIL_DYNAMIC_NATIVE_DRIVERS
+        QSKIP("QUESAIL_DYNAMIC_NATIVE_DRIVERS is OFF");
+#else
+        auto &reg = DriverPluginRegistry::instance();
+        const auto guard = qScopeGuard([&reg] {
+            reg.unloadUnusedPlugins();
+            reg.clearSearchDirectories();
+        });
+        reg.clearSearchDirectories();
+#ifdef QUESAIL_DRIVER_PLUGINS_BUILD_DIR
+        reg.registerSearchDirectory(QString::fromUtf8(QUESAIL_DRIVER_PLUGINS_BUILD_DIR));
+#endif
+        reg.discoverManifests();
+        (void)reg.sqlServerOdbcDriver(SqlServerOdbcDriver::Automatic);
+        const auto drivers = driverRegistry();
+        QVERIFY(!drivers.isEmpty());
+#endif
+    }
 };
 
 QTEST_MAIN(DriverPluginHostTest)

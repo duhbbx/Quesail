@@ -17,12 +17,12 @@ ERROR_WORD_RE = re.compile(r"(失败|错误|Error|Failed)", re.IGNORECASE)
 SAFE_HELPER_RE = re.compile(r"\b(setError|setStatus|setStatusLabelText|setStatusLabelTone)\b")
 
 
-def get_added_lines(staged: bool) -> list[tuple[str, int, str]]:
+def get_added_lines(staged: bool, diff_base: str | None) -> list[tuple[str, int, str]]:
     cmd = ["git", "diff", "-U0"]
     if staged:
         cmd.append("--cached")
     else:
-        cmd.append("HEAD")
+        cmd.append(diff_base or "HEAD")
     cmd.extend(["--", "apps/desktop"])
     proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, check=False)
     if proc.returncode != 0:
@@ -56,10 +56,10 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--staged", action="store_true")
     parser.add_argument("--all", action="store_true")
-    parser.add_argument("--diff", action="store_true")
+    parser.add_argument("--diff", nargs="?", const="HEAD", default=None)
     args = parser.parse_args()
 
-    rows = scan_all_files() if args.all else get_added_lines(args.staged)
+    rows = scan_all_files() if args.all else get_added_lines(args.staged, args.diff)
     violations: list[str] = []
     for path, lineno, line in rows:
         if SET_TEXT_RE.search(line) and ERROR_WORD_RE.search(line) and not SAFE_HELPER_RE.search(line):

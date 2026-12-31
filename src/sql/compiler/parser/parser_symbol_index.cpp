@@ -5,6 +5,8 @@
 
 #include <array>
 #include <cctype>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 
 namespace quesail::sql::compiler {
@@ -56,39 +58,45 @@ struct SymbolTableEntry {
   ParserSymId id = 0;
 };
 
+constexpr bool svEqual(std::string_view a, std::string_view b) noexcept {
+  if (a.size() != b.size()) return false;
+  const char *pa = a.data();
+  const char *pb = b.data();
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    if (pa[i] != pb[i]) return false;
+  }
+  return true;
+}
+
 struct StaticSymbolLookupTable {
   std::array<SymbolTableEntry, kSymbolCount> entries{};
   std::array<BucketSpan, 256> buckets{};
 
   constexpr StaticSymbolLookupTable() noexcept {
-    // Stable insertion sort by (unsigned char)text[0], then text.size().
-    std::array<SymbolTableEntry, kSymbolCount> tmp{};
-    std::size_t n = 0;
+    // O(N) two-pass bucket fill using raw data() pointers to stay well within
+    // Clang + libstdc++ constexpr step limits (avoids operator[] asserts & O(N^2) sort).
+    std::array<std::size_t, 256> counts{};
     for (std::size_t i = 0; i < kSymbolCount; ++i) {
       const std::string_view sv = kStaticParserSymbols[i];
+      if (sv.empty()) continue;
+      ++counts[static_cast<unsigned char>(sv.data()[0])];
+    }
+    std::size_t offset = 0;
+    for (std::size_t ch = 0; ch < 256; ++ch) {
+      buckets[ch].begin = offset;
+      buckets[ch].end = offset;
+      offset += counts[ch];
+    }
+    for (std::size_t i = 0; i < kSymbolCount; ++i) {
+      const std::string_view sv = kStaticParserSymbols[i];
+      if (sv.empty()) continue;
+      const auto ch = static_cast<unsigned char>(sv.data()[0]);
       bool dup = false;
-      for (std::size_t j = 0; j < n; ++j) {
-        if (tmp[j].text == sv) { dup = true; break; }
+      for (std::size_t j = buckets[ch].begin; j < buckets[ch].end; ++j) {
+        if (svEqual(entries[j].text, sv)) { dup = true; break; }
       }
       if (dup) continue;
-      tmp[n++] = SymbolTableEntry{sv, static_cast<ParserSymId>(i + 1)};
-    }
-    // Insertion sort on first byte.
-    for (std::size_t i = 1; i < n; ++i) {
-      const SymbolTableEntry cur = tmp[i];
-      std::size_t j = i;
-      while (j > 0 && static_cast<unsigned char>(tmp[j - 1].text[0]) >
-                          static_cast<unsigned char>(cur.text[0])) {
-        tmp[j] = tmp[j - 1];
-        --j;
-      }
-      tmp[j] = cur;
-    }
-    for (std::size_t i = 0; i < n; ++i) entries[i] = tmp[i];
-    for (std::size_t i = 0; i < n; ++i) {
-      const auto ch = static_cast<unsigned char>(entries[i].text[0]);
-      if (buckets[ch].end == 0) buckets[ch].begin = i;
-      buckets[ch].end = i + 1;
+      entries[buckets[ch].end++] = SymbolTableEntry{sv, static_cast<ParserSymId>(i + 1)};
     }
   }
 };

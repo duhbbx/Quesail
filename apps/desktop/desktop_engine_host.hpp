@@ -5,6 +5,7 @@
 #include "quesail/quesail_engine.hpp"
 
 #include <QObject>
+#include <QPointer>
 #include <QString>
 
 #include <memory>
@@ -44,7 +45,7 @@ public:
 
 private:
     std::unique_ptr<quesail::QuesailEngine> engine_;
-    CommandRegistry *attachedRegistry_ = nullptr;
+    QPointer<QObject> attachedRegistry_;
 };
 
 } // namespace quesail::ui

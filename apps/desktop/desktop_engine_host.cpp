@@ -10,19 +10,21 @@ namespace quesail::ui {
 
 DesktopEngineHost::DesktopEngineHost(QObject *parent)
     : QObject(parent),
-      engine_(std::make_unique<quesail::QuesailEngine>(quesail::EngineConfig{}, this)) {
+      engine_(std::make_unique<quesail::QuesailEngine>(quesail::EngineConfig{}, nullptr)) {
     setObjectName(QString::fromLatin1(kObjectName));
 }
 
 DesktopEngineHost::~DesktopEngineHost() {
-    if (attachedRegistry_ && attachedRegistry_->attachedCapabilityCatalog() == &engine_->capabilityCatalog())
-        attachedRegistry_->attachCapabilityCatalog(nullptr);
+    if (auto *reg = qobject_cast<CommandRegistry *>(attachedRegistry_.data());
+        reg && engine_ && reg->attachedCapabilityCatalog() == &engine_->capabilityCatalog()) {
+        reg->attachCapabilityCatalog(nullptr);
+    }
     if (engine_)
         engine_->stopDaemon();
 }
 
 void DesktopEngineHost::attachCommandRegistry(CommandRegistry *registry) {
-    if (!registry || attachedRegistry_ == registry)
+    if (!registry || attachedRegistry_.data() == registry)
         return;
     attachedRegistry_ = registry;
     registry->attachCapabilityCatalog(&engine_->capabilityCatalog());

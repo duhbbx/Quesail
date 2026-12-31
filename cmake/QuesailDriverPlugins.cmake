@@ -12,6 +12,8 @@ function(quesail_add_driver_plugin target_name output_dir manifest_in)
     add_library(${target_name} SHARED ${ARG_SOURCES})
     set_target_properties(${target_name} PROPERTIES
         AUTOMOC OFF AUTOUIC OFF AUTORCC OFF
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON
         OUTPUT_NAME "${ARG_OUTPUT_NAME}"
         LIBRARY_OUTPUT_DIRECTORY "${output_dir}"
         RUNTIME_OUTPUT_DIRECTORY "${output_dir}")

@@ -35,10 +35,10 @@ void changeSqlServerExpiredPasswordOdbc(const ConnectionProfile &p,
                                         const QString &oldPassword,
                                         const QString &newPassword);
 #elif defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
-inline QString microsoftOdbcDriver(SqlServerOdbcDriver preferred) {
+static QString microsoftOdbcDriver(SqlServerOdbcDriver preferred) {
     return DriverPluginRegistry::instance().sqlServerOdbcDriver(preferred);
 }
-inline void changeSqlServerExpiredPasswordOdbc(const ConnectionProfile &p,
+static void changeSqlServerExpiredPasswordOdbc(const ConnectionProfile &p,
                                                const QString &oldPassword,
                                                const QString &newPassword) {
     DriverPluginRegistry::instance().changeSqlServerExpiredPassword(p, oldPassword, newPassword);

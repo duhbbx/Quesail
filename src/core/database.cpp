@@ -106,8 +106,8 @@ void configureSqliteCompiler(sql::compiler::LanguageOptions &options) {
 std::unique_ptr<Database> connectSqlServer(const ConnectionProfile&);
 QString microsoftOdbcDriver(SqlServerOdbcDriver);
 #elif defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
-inline QString microsoftOdbcDriver(SqlServerOdbcDriver p){return DriverPluginRegistry::instance().sqlServerOdbcDriver(p);}
-inline std::unique_ptr<Database> connectSqlServer(const ConnectionProfile& p){QString e;if(auto d=DriverPluginRegistry::instance().createDatabase(p,&e))return d;throw std::runtime_error((e.isEmpty()?QStringLiteral("未找到 SQL Server ODBC 驱动插件"):e).toStdString());}
+static QString microsoftOdbcDriver(SqlServerOdbcDriver p){return DriverPluginRegistry::instance().sqlServerOdbcDriver(p);}
+static std::unique_ptr<Database> connectSqlServer(const ConnectionProfile& p){QString e;if(auto d=DriverPluginRegistry::instance().createDatabase(p,&e))return d;throw std::runtime_error((e.isEmpty()?QStringLiteral("未找到 SQL Server ODBC 驱动插件"):e).toStdString());}
 #endif
 #ifdef QUESAIL_HAS_ORACLE
 std::unique_ptr<Database> connectOracle(const ConnectionProfile&);
@@ -1133,8 +1133,8 @@ std::unique_ptr<Database> connectNats(const ConnectionProfile&);
 std::unique_ptr<Database> connectRedis(const ConnectionProfile&);
 bool redisDriverAvailable();
 #elif defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
-inline bool redisDriverAvailable(){return DriverPluginRegistry::instance().isDriverAvailable(DatabaseKind::Redis);}
-inline std::unique_ptr<Database> connectRedis(const ConnectionProfile& p){QString e;if(auto d=DriverPluginRegistry::instance().createDatabase(p,&e))return d;throw std::runtime_error((e.isEmpty()?QStringLiteral("未找到 Redis 原生驱动插件"):e).toStdString());}
+static bool redisDriverAvailable(){return DriverPluginRegistry::instance().isDriverAvailable(DatabaseKind::Redis);}
+static std::unique_ptr<Database> connectRedis(const ConnectionProfile& p){QString e;if(auto d=DriverPluginRegistry::instance().createDatabase(p,&e))return d;throw std::runtime_error((e.isEmpty()?QStringLiteral("未找到 Redis 原生驱动插件"):e).toStdString());}
 #endif
 #ifdef QUESAIL_HAS_DUCKDB
 QString duckDbClientVersion();
