@@ -46,6 +46,7 @@ public:
     ~SemanticGraphWorkspaceIndexer() override;
 
     quesail::SemanticGraph *semanticGraph() const { return graph_; }
+    const QString &dataDirectory() const { return dataDirectory_; }
     void detachGraph();
 
     void scanOpenTabs();

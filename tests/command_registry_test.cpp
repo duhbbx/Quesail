@@ -229,6 +229,31 @@ private slots:
         QVERIFY(proxy->hasSurface(quesail::CapabilitySurface::GuiMenu));
         QVERIFY(!proxy->hasSurface(quesail::CapabilitySurface::McpAgent));
     }
+
+    void liveAttachedCapabilityCatalogStaysInSyncAndEvaluatesPolicy() {
+        CommandRegistry registry;
+        quesail::CapabilityCatalog catalog = quesail::CapabilityCatalog::builtinAgentCatalog();
+        registry.attachCapabilityCatalog(&catalog);
+
+        CommandDescriptor desc;
+        desc.id = QStringLiteral("tools.dangerousReset");
+        desc.titleKey = QStringLiteral("Reset");
+        desc.category = CommandCategory::Tools;
+        desc.riskTier = CommandRiskTier::Destructive;
+        desc.aiCallable = true;
+        QVERIFY(registry.registerCommand(desc));
+        QVERIFY(catalog.contains(desc.id));
+
+        QString reason;
+        QVERIFY(!registry.evaluateExecutionPolicy(desc.id, quesail::AgentPermission::ReadOnly,
+                                                  true, false, &reason));
+        QVERIFY(!reason.isEmpty());
+        QVERIFY(registry.evaluateExecutionPolicy(desc.id, quesail::AgentPermission::FullAccess,
+                                                 true, false, &reason));
+
+        QVERIFY(registry.unregisterCommand(desc.id));
+        QVERIFY(!catalog.contains(desc.id));
+    }
 };
 
 QTEST_MAIN(CommandRegistryTest)

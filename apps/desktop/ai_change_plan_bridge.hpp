@@ -4,6 +4,7 @@
 
 #include "quesail/agent_access.hpp"
 #include "quesail/change_plan.hpp"
+#include "quesail/change_plan_audit.hpp"
 #include "quesail/database_types.hpp"
 
 #include <QString>
@@ -34,6 +35,10 @@ struct AiChangePlanInput {
     bool isProduction = false;
     bool requireWriteConfirmation = true;
     const SemanticGraph *semanticGraph = nullptr;
+    QString dataDirectory;
+    ChangePlanLiveExplainCallback liveExplainProbe;
+    int repairAttempts = 0;
+    bool repaired = false;
 };
 
 struct AiChangePlanCardCallbacks {
@@ -41,8 +46,32 @@ struct AiChangePlanCardCallbacks {
     std::function<void(const QString &sql)> previewSql;
     std::function<void(const QString &sql)> copySql;
     std::function<void(const QString &rollbackSql)> copyRollbackSql;
+    std::function<void(const QString &feedbackPrompt)> repairRequested;
     std::function<void()> cancelled;
 };
+
+struct AiChangePlanAutoRepairState {
+    int attempts = 0;
+    int maxRounds = 2;
+
+    bool shouldAutoRepair(const ChangePlan &plan) const {
+        return (!plan.compilerPassed || !plan.semanticPassed) && attempts < maxRounds;
+    }
+
+    QString nextRepairPrompt(const ChangePlan &plan) {
+        if (!shouldAutoRepair(plan))
+            return {};
+        ++attempts;
+        return formatChangePlanRepairFeedback(plan);
+    }
+
+    void reset() { attempts = 0; }
+};
+
+void recordDesktopChangePlanAudit(const AiChangePlanInput &input,
+                                  const ChangePlan &plan,
+                                  ChangePlanAuditOutcome outcome,
+                                  const QString &summary = {});
 
 ChangePlan evaluateAiSqlChangePlan(const AiChangePlanInput &input);
 

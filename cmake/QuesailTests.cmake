@@ -92,13 +92,11 @@ quesail_add_core_test(quesail-semantic-graph-tests quesail-semantic-graph SOURCE
 quesail_add_desktop_test(quesail-semantic-graph-workspace-tests quesail-semantic-graph-workspace SOURCES tests/semantic_graph_workspace_test.cpp PCH TIMEOUT 30)
 quesail_add_core_test(quesail-capability-catalog-tests quesail-capability-catalog SOURCES tests/capability_catalog_test.cpp)
 quesail_add_core_test(quesail-change-plan-tests quesail-change-plan SOURCES tests/change_plan_pipeline_test.cpp LIBS ${QUESAIL_QT}::Network)
-quesail_add_core_test(quesail-change-plan-card-tests quesail-change-plan-card
-    SOURCES tests/change_plan_card_test.cpp ${quesail_icon_resources}
-    LIBS quesail_desktop_ui
-    LABELS desktop-offscreen
+quesail_add_core_test(quesail-change-plan-live-probe-tests quesail-change-plan-live-probe SOURCES tests/change_plan_live_probe_test.cpp)
+quesail_add_desktop_test(quesail-change-plan-card-tests quesail-change-plan-card
+    SOURCES tests/change_plan_card_test.cpp
+    PCH
     TIMEOUT 30)
-set_property(TARGET quesail-change-plan-card-tests PROPERTY AUTORCC ON)
-set_tests_properties(quesail-change-plan-card PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 quesail_add_core_test(quesail-rpc-contracts-tests quesail-rpc-contracts SOURCES tests/rpc_contracts_test.cpp)
 quesail_add_core_test(quesail-engine-tests quesail-engine SOURCES tests/quesail_engine_test.cpp TIMEOUT 30)
 quesail_add_core_test(quesail-dba-module-tests quesail-dba-module SOURCES tests/dba_module_boundary_test.cpp LIBS quesail_dba TIMEOUT 30)

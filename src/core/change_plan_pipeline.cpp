@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/change_plan.hpp"
 
+#include "quesail/database.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/object_dependencies.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
@@ -79,6 +80,71 @@ bool isDdlKeyword(const QString &kw) {
 bool isDmlKeyword(const QString &kw) {
     return kw == QLatin1String("INSERT") || kw == QLatin1String("UPDATE") ||
            kw == QLatin1String("DELETE") || kw == QLatin1String("MERGE");
+}
+
+bool isExplainableKeyword(const QString &kw) {
+    return kw == QLatin1String("SELECT") || kw == QLatin1String("WITH") ||
+           kw == QLatin1String("UPDATE") || kw == QLatin1String("DELETE") ||
+           kw == QLatin1String("INSERT");
+}
+
+QString buildExplainSqlForDriver(DatabaseKind driver, const QString &stmtSql) {
+    QString clean = stmtSql.trimmed();
+    while (clean.endsWith(QLatin1Char(';')))
+        clean.chop(1);
+    clean = clean.trimmed();
+    if (clean.isEmpty())
+        return {};
+    if (driver == DatabaseKind::SQLite || driver == DatabaseKind::Turso ||
+        driver == DatabaseKind::CloudflareD1 || driver == DatabaseKind::Rqlite) {
+        return QStringLiteral("EXPLAIN QUERY PLAN ") + clean;
+    }
+    if (driver == DatabaseKind::Oracle || driver == DatabaseKind::OceanBaseOracle ||
+        driver == DatabaseKind::Dameng) {
+        return QStringLiteral("EXPLAIN PLAN FOR ") + clean;
+    }
+    if (driver == DatabaseKind::SQLServer) {
+        return {};
+    }
+    return QStringLiteral("EXPLAIN ") + clean;
+}
+
+void parseExplainResultText(const QString &planText, ChangePlanExplainProbe &probe) {
+    const QString upper = planText.toUpper();
+    if (upper.contains(QLatin1String("SEQ SCAN")) ||
+        upper.contains(QLatin1String("FULL TABLE SCAN")) ||
+        upper.contains(QLatin1String("TABLE ACCESS FULL")) ||
+        upper.contains(QLatin1String("TABLE SCAN")) ||
+        upper.contains(QLatin1String("CLUSTERED INDEX SCAN")) ||
+        upper.contains(QLatin1String("TYPE=ALL")) ||
+        upper.contains(QLatin1String("TYPE: ALL")) ||
+        (upper.contains(QLatin1String("SCAN ")) && !upper.contains(QLatin1String("USING INDEX")) &&
+         !upper.contains(QLatin1String("USING COVERING INDEX")))) {
+        probe.fullTableScan = true;
+    }
+    if (upper.contains(QLatin1String("LOCK")) &&
+        (upper.contains(QLatin1String("EXCLUSIVE")) || upper.contains(QLatin1String("TABLE")) ||
+         upper.contains(QLatin1String("WAIT")))) {
+        probe.lockWaitRisk = true;
+    }
+    static const QRegularExpression rowsRe(QStringLiteral("\\brows\\s*[=:]\\s*(\\d+)"),
+                                           QRegularExpression::CaseInsensitiveOption);
+    const auto rm = rowsRe.match(planText);
+    if (rm.hasMatch()) {
+        bool ok = false;
+        const qint64 parsed = rm.captured(1).toLongLong(&ok);
+        if (ok)
+            probe.estimatedRows = std::max(probe.estimatedRows, parsed);
+    }
+    static const QRegularExpression costRe(QStringLiteral("\\bcost\\s*[=:]\\s*(?:\\d+(?:\\.\\d+)?\\.\\.)?(\\d+(?:\\.\\d+)?)"),
+                                           QRegularExpression::CaseInsensitiveOption);
+    const auto cm = costRe.match(planText);
+    if (cm.hasMatch()) {
+        bool ok = false;
+        const double parsed = cm.captured(1).toDouble(&ok);
+        if (ok)
+            probe.estimatedCost = std::max(probe.estimatedCost, parsed);
+    }
 }
 
 std::optional<SemanticNode> resolveGraphNode(const SemanticGraph &graph,
@@ -242,6 +308,25 @@ int ChangePlan::warningCount() const {
     return count;
 }
 
+QJsonObject ChangePlanExplainProbe::toJson() const {
+    QJsonObject obj;
+    obj.insert(QStringLiteral("attempted"), attempted);
+    obj.insert(QStringLiteral("succeeded"), succeeded);
+    obj.insert(QStringLiteral("fullTableScan"), fullTableScan);
+    obj.insert(QStringLiteral("lockWaitRisk"), lockWaitRisk);
+    if (estimatedRows >= 0)
+        obj.insert(QStringLiteral("estimatedRows"), double(estimatedRows));
+    if (estimatedCost >= 0.0)
+        obj.insert(QStringLiteral("estimatedCost"), estimatedCost);
+    if (!explainSql.isEmpty())
+        obj.insert(QStringLiteral("explainSql"), explainSql);
+    if (!summary.isEmpty())
+        obj.insert(QStringLiteral("summary"), summary);
+    if (!error.isEmpty())
+        obj.insert(QStringLiteral("error"), error);
+    return obj;
+}
+
 QJsonObject ChangePlan::toJson() const {
     QJsonObject obj;
     obj.insert(QStringLiteral("sql"), sql);
@@ -289,6 +374,8 @@ QJsonObject ChangePlan::toJson() const {
     if (maxTouchedTableRows >= 0)
         safetyObj.insert(QStringLiteral("maxTouchedTableRows"), double(maxTouchedTableRows));
     obj.insert(QStringLiteral("safety"), safetyObj);
+    if (explainProbe.attempted)
+        obj.insert(QStringLiteral("explainProbe"), explainProbe.toJson());
 
     QJsonObject rollbackObj;
     rollbackObj.insert(QStringLiteral("reversible"), rollbackReversible);
@@ -464,6 +551,48 @@ ChangePlan verifyChangePlan(const ChangePlanRequest &request) {
         }
     }
 
+    // Stage 2.5: Optional live read-only EXPLAIN / lock-risk probe.
+    if (request.liveExplainProbe && plan.compilerPassed && !statementTexts.isEmpty()) {
+        QString probeTarget;
+        for (int s = 0; s < int(statementTexts.size()); ++s) {
+            const QString kw = leadingKeyword(statementTexts.at(s));
+            if (isExplainableKeyword(kw)) {
+                probeTarget = statementTexts.at(s);
+                break;
+            }
+        }
+        if (!probeTarget.isEmpty()) {
+            plan.explainProbe = request.liveExplainProbe(request.driver, probeTarget);
+            plan.explainProbe.attempted = true;
+            if (plan.explainProbe.succeeded) {
+                const QString targetKw = leadingKeyword(probeTarget);
+                if (plan.explainProbe.estimatedRows >= 0) {
+                    plan.maxTouchedTableRows = std::max(plan.maxTouchedTableRows,
+                                                        plan.explainProbe.estimatedRows);
+                }
+                if (plan.explainProbe.fullTableScan) {
+                    pushDiag(plan, QStringLiteral("explain"), ChangePlanDiagSeverity::Warning, 0, 0,
+                             QStringLiteral("EXPLAIN detected a full table scan."));
+                }
+                if (plan.explainProbe.estimatedRows >= kLargeTableRowsThreshold) {
+                    pushDiag(plan, QStringLiteral("explain"), ChangePlanDiagSeverity::Warning, 0, 0,
+                             QStringLiteral("EXPLAIN estimated high row count: %1")
+                                 .arg(plan.explainProbe.estimatedRows));
+                }
+                if (plan.explainProbe.lockWaitRisk ||
+                    (isDmlKeyword(targetKw) && plan.explainProbe.fullTableScan &&
+                     plan.maxTouchedTableRows >= kLargeTableRowsThreshold)) {
+                    plan.largeTableLockRisk = true;
+                    pushDiag(plan, QStringLiteral("explain"), ChangePlanDiagSeverity::Warning, 0, 0,
+                             QStringLiteral("EXPLAIN flagged potential lock-wait risk on large write target."));
+                }
+            } else if (!plan.explainProbe.error.trimmed().isEmpty()) {
+                pushDiag(plan, QStringLiteral("explain"), ChangePlanDiagSeverity::Info, 0, 0,
+                         QStringLiteral("EXPLAIN probe skipped: %1").arg(plan.explainProbe.error.trimmed()));
+            }
+        }
+    }
+
     // Stage 3: Risk classification & unified CapabilityCatalog policy gate.
     const AgentSqlRiskAssessment risk = assessAgentSqlWriteRisk(request.driver, plan.sql);
     if (risk.level == AgentSqlWriteRisk::HighRiskWrite ||
@@ -508,6 +637,76 @@ ChangePlan verifyChangePlan(const ChangePlanRequest &request) {
     // Stage 4: Deterministic rollback skeleton.
     buildRollbackSkeleton(statementTexts, plan);
     return plan;
+}
+
+ChangePlanExplainProbe runLiveExplainProbe(Database &db,
+                                           DatabaseKind driver,
+                                           const QString &statementSql) {
+    ChangePlanExplainProbe probe;
+    probe.attempted = true;
+    const QString stmt = statementSql.trimmed();
+    const QString kw = leadingKeyword(stmt);
+    if (stmt.isEmpty() || !isExplainableKeyword(kw)) {
+        probe.error = QStringLiteral("Statement kind does not support read-only EXPLAIN.");
+        return probe;
+    }
+    const QString explainSql = buildExplainSqlForDriver(driver, stmt);
+    if (explainSql.isEmpty()) {
+        probe.error = QStringLiteral("Dialect does not expose a side-effect-free EXPLAIN statement.");
+        return probe;
+    }
+    probe.explainSql = explainSql;
+    QueryLimits limits;
+    limits.maxRows = 128;
+    limits.maxCellBytes = 8192;
+    limits.maxBytes = 512 * 1024;
+    try {
+        const QueryResult res = db.execute(explainSql, limits, cancellation());
+        if (!res.error.trimmed().isEmpty()) {
+            probe.error = res.error.trimmed();
+            return probe;
+        }
+        QStringList lines;
+        for (int r = 0; r < int(res.rows.size()); ++r) {
+            const auto &row = res.rows.at(r);
+            QStringList cells;
+            for (int c = 0; c < int(row.size()); ++c) {
+                const QString cellText = row.at(c).toString().trimmed();
+                if (!cellText.isEmpty())
+                    cells.append(cellText);
+            }
+            if (!cells.isEmpty())
+                lines.append(cells.join(QStringLiteral(" | ")));
+        }
+        const QString fullText = lines.join(QLatin1Char('\n'));
+        parseExplainResultText(fullText, probe);
+        probe.succeeded = true;
+        probe.summary = lines.isEmpty()
+                            ? QStringLiteral("EXPLAIN returned no rows.")
+                            : lines.mid(0, std::min(6, int(lines.size()))).join(QStringLiteral("\n"));
+    } catch (const std::exception &ex) {
+        probe.error = QString::fromUtf8(ex.what());
+    } catch (...) {
+        probe.error = QStringLiteral("Unexpected error during read-only EXPLAIN probe.");
+    }
+    return probe;
+}
+
+QString formatChangePlanRepairFeedback(const ChangePlan &failedPlan) {
+    QStringList lines;
+    lines.append(QStringLiteral("The proposed %1 SQL failed deterministic verification. Fix every issue below and return only valid SQL:")
+                     .arg(databaseKindKey(failedPlan.driver)));
+    for (int i = 0; i < int(failedPlan.diagnostics.size()); ++i) {
+        const auto &d = failedPlan.diagnostics.at(i);
+        if (d.severity == ChangePlanDiagSeverity::Info)
+            continue;
+        lines.append(QStringLiteral("- [%1/%2] %3")
+                         .arg(d.stage, severityKey(d.severity), d.message));
+    }
+    if (!failedPlan.sql.trimmed().isEmpty()) {
+        lines.append(QStringLiteral("Original SQL:\n%1").arg(failedPlan.sql.trimmed()));
+    }
+    return lines.join(QLatin1Char('\n'));
 }
 
 ChangePlanRepairResult verifyAndRepairChangePlan(const ChangePlanRequest &request,

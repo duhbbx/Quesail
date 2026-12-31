@@ -39,6 +39,25 @@ struct ChangePlanDiagnostic {
     QString message;
 };
 
+struct ChangePlanExplainProbe {
+    bool attempted = false;
+    bool succeeded = false;
+    bool fullTableScan = false;
+    bool lockWaitRisk = false;
+    qint64 estimatedRows = -1;
+    double estimatedCost = -1.0;
+    QString explainSql;
+    QString summary;
+    QString error;
+
+    QJsonObject toJson() const;
+};
+
+using ChangePlanLiveExplainCallback =
+    std::function<ChangePlanExplainProbe(DatabaseKind driver, const QString &statementSql)>;
+
+class Database;
+
 struct ChangePlanRequest {
     QString profileId;
     DatabaseKind driver = DatabaseKind::PostgreSQL;
@@ -50,6 +69,7 @@ struct ChangePlanRequest {
     bool requireWriteConfirmation = true;
     const SemanticGraph *semanticGraph = nullptr;
     bool verifyObjectsExistInGraph = false;
+    ChangePlanLiveExplainCallback liveExplainProbe;
 };
 
 struct ChangePlan {
@@ -71,6 +91,7 @@ struct ChangePlan {
     qint64 maxTouchedTableBytes = -1;
     qint64 maxTouchedTableRows = -1;
     bool largeTableLockRisk = false;
+    ChangePlanExplainProbe explainProbe;
     bool rollbackReversible = true;
     QString rollbackSql;
     QString rollbackNote;
@@ -91,6 +112,12 @@ struct ChangePlanRepairResult {
 };
 
 ChangePlan verifyChangePlan(const ChangePlanRequest &request);
+
+ChangePlanExplainProbe runLiveExplainProbe(Database &db,
+                                           DatabaseKind driver,
+                                           const QString &statementSql);
+
+QString formatChangePlanRepairFeedback(const ChangePlan &failedPlan);
 
 ChangePlanRepairResult verifyAndRepairChangePlan(const ChangePlanRequest &request,
                                                  const ChangePlanRepairCallback &repairFn,

@@ -9,6 +9,10 @@
 
 namespace quesail::ui {
 
+namespace {
+void exportOneCommand(const CommandDescriptor &desc, quesail::CapabilityCatalog &catalog);
+} // namespace
+
 CommandRegistry::CommandRegistry(QObject *parent)
     : QObject(parent) {}
 
@@ -21,6 +25,11 @@ bool CommandRegistry::registerCommand(CommandDescriptor descriptor) {
     descriptor.id = id;
     order_.append(id);
     commands_.insert(id, std::move(descriptor));
+    if (attachedCatalog_) {
+        const auto it = commands_.constFind(id);
+        if (it != commands_.constEnd())
+            exportOneCommand(it.value(), *attachedCatalog_);
+    }
     emit commandRegistered(id);
     return true;
 }
@@ -32,6 +41,8 @@ bool CommandRegistry::unregisterCommand(const QString &id) {
     commands_.erase(it);
     boundActions_.remove(id);
     order_.removeAll(id);
+    if (attachedCatalog_)
+        attachedCatalog_->unregisterCapability(id);
     emit commandUnregistered(id);
     return true;
 }
@@ -204,7 +215,35 @@ QString commandToolName(const QString &id) {
     return out;
 }
 
+void exportOneCommand(const CommandDescriptor &desc, quesail::CapabilityCatalog &catalog) {
+    const quint8 baseSurfaces =
+        quesail::capabilitySurfaceMask(quesail::CapabilitySurface::GuiMenu) |
+        quesail::capabilitySurfaceMask(quesail::CapabilitySurface::CommandPalette);
+    quesail::CapabilitySpec spec;
+    spec.id = desc.id;
+    spec.toolName = desc.aiCallable ? commandToolName(desc.id) : QString{};
+    spec.titleKey = desc.titleKey;
+    spec.description = desc.categoryPath.isEmpty()
+                           ? desc.titleKey
+                           : (desc.categoryPath + QStringLiteral(" / ") + desc.titleKey);
+    spec.category = commandCategoryKey(desc.category);
+    spec.riskTier = mapCommandRisk(desc.riskTier);
+    spec.supportsDryRun = (spec.riskTier == quesail::CapabilityRiskTier::ReadOnly);
+    spec.requiresApproval = (spec.riskTier != quesail::CapabilityRiskTier::ReadOnly);
+    spec.surfaces = baseSurfaces |
+                    (desc.aiCallable
+                         ? quesail::capabilitySurfaceMask(quesail::CapabilitySurface::McpAgent)
+                         : quint8(0));
+    catalog.upsertCapability(std::move(spec));
+}
+
 } // namespace
+
+void CommandRegistry::attachCapabilityCatalog(quesail::CapabilityCatalog *catalog) {
+    attachedCatalog_ = catalog;
+    if (attachedCatalog_)
+        exportIntoCapabilityCatalog(*attachedCatalog_);
+}
 
 quesail::CapabilityCatalog CommandRegistry::exportCapabilityCatalog() const {
     quesail::CapabilityCatalog catalog;
@@ -213,31 +252,43 @@ quesail::CapabilityCatalog CommandRegistry::exportCapabilityCatalog() const {
 }
 
 void CommandRegistry::exportIntoCapabilityCatalog(quesail::CapabilityCatalog &catalog) const {
-    const quint8 baseSurfaces =
-        quesail::capabilitySurfaceMask(quesail::CapabilitySurface::GuiMenu) |
-        quesail::capabilitySurfaceMask(quesail::CapabilitySurface::CommandPalette);
     for (int i = 0; i < int(order_.size()); ++i) {
         const auto it = commands_.constFind(order_.at(i));
         if (it == commands_.constEnd())
             continue;
-        const CommandDescriptor &desc = it.value();
-        quesail::CapabilitySpec spec;
-        spec.id = desc.id;
-        spec.toolName = desc.aiCallable ? commandToolName(desc.id) : QString{};
-        spec.titleKey = desc.titleKey;
-        spec.description = desc.categoryPath.isEmpty()
-                               ? desc.titleKey
-                               : (desc.categoryPath + QStringLiteral(" / ") + desc.titleKey);
-        spec.category = commandCategoryKey(desc.category);
-        spec.riskTier = mapCommandRisk(desc.riskTier);
-        spec.supportsDryRun = (spec.riskTier == quesail::CapabilityRiskTier::ReadOnly);
-        spec.requiresApproval = (spec.riskTier != quesail::CapabilityRiskTier::ReadOnly);
-        spec.surfaces = baseSurfaces |
-                        (desc.aiCallable
-                             ? quesail::capabilitySurfaceMask(quesail::CapabilitySurface::McpAgent)
-                             : quint8(0));
-        catalog.upsertCapability(std::move(spec));
+        exportOneCommand(it.value(), catalog);
     }
+}
+
+bool CommandRegistry::evaluateExecutionPolicy(const QString &id,
+                                              quesail::AgentPermission permission,
+                                              bool requireWriteConfirmation,
+                                              bool isProductionConnection,
+                                              QString *reasonOut) const {
+    const auto it = commands_.constFind(id);
+    if (it == commands_.constEnd()) {
+        if (reasonOut)
+            *reasonOut = QStringLiteral("Unknown command.");
+        return false;
+    }
+    std::optional<quesail::CapabilitySpec> specOpt;
+    if (attachedCatalog_)
+        specOpt = attachedCatalog_->find(id);
+    quesail::CapabilitySpec spec;
+    if (specOpt.has_value()) {
+        spec = *specOpt;
+    } else {
+        spec.id = it.value().id;
+        spec.category = commandCategoryKey(it.value().category);
+        spec.riskTier = mapCommandRisk(it.value().riskTier);
+        spec.requiresApproval = (spec.riskTier != quesail::CapabilityRiskTier::ReadOnly);
+    }
+    const quesail::CapabilityPolicyDecision decision =
+        quesail::CapabilityCatalog::evaluatePolicy(spec, permission, requireWriteConfirmation,
+                                                   isProductionConnection);
+    if (reasonOut)
+        *reasonOut = decision.reason;
+    return decision.allowed;
 }
 
 } // namespace quesail::ui

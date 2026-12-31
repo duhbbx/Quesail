@@ -5,6 +5,7 @@
 #include "change_plan_card.hpp"
 #include "chrome_buttons.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/local_store.hpp"
 #include "quesail/semantic_graph_queries.hpp"
 #include "quick_action_icons.hpp"
 
@@ -15,6 +16,33 @@
 #include <QVBoxLayout>
 
 namespace quesail::ui {
+
+void recordDesktopChangePlanAudit(const AiChangePlanInput &input,
+                                  const ChangePlan &plan,
+                                  ChangePlanAuditOutcome outcome,
+                                  const QString &summary) {
+    if (input.dataDirectory.trimmed().isEmpty())
+        return;
+    try {
+        LocalStore store(localStorePath(input.dataDirectory));
+        ChangePlanAuditEntry entry;
+        entry.profileId = input.profileId;
+        entry.database = input.database;
+        entry.schema = input.schema;
+        entry.driver = input.driver;
+        entry.actor = QStringLiteral("desktop-ai");
+        entry.verdict = plan.verdict;
+        entry.riskTier = plan.riskTier;
+        entry.outcome = outcome;
+        entry.repairAttempts = input.repairAttempts;
+        entry.sql = plan.sql;
+        entry.rollbackSql = plan.rollbackSql;
+        entry.summary = summary.isEmpty() ? plan.policyReason : summary;
+        appendChangePlanAuditEntry(store, std::move(entry));
+    } catch (...) {
+        // Audit persistence failure must not crash the interactive UI callback.
+    }
+}
 
 ChangePlan evaluateAiSqlChangePlan(const AiChangePlanInput &input) {
     ChangePlanRequest request;
@@ -27,6 +55,7 @@ ChangePlan evaluateAiSqlChangePlan(const AiChangePlanInput &input) {
     request.isProduction = input.isProduction;
     request.requireWriteConfirmation = input.requireWriteConfirmation;
     request.semanticGraph = input.semanticGraph;
+    request.liveExplainProbe = input.liveExplainProbe;
     return verifyChangePlan(request);
 }
 
@@ -36,7 +65,9 @@ bool shouldAutoShowChangePlanCard(const ChangePlan &plan) {
            !plan.compilerPassed ||
            !plan.semanticPassed ||
            plan.touchesSensitiveData ||
-           plan.largeTableLockRisk;
+           plan.largeTableLockRisk ||
+           plan.explainProbe.fullTableScan ||
+           plan.explainProbe.lockWaitRisk;
 }
 
 ChangePlanCard *createAiChangePlanCard(const ChangePlan &plan,
@@ -60,6 +91,10 @@ ChangePlanCard *createAiChangePlanCard(const ChangePlan &plan,
         QObject::connect(card, &ChangePlanCard::copyRollbackSqlRequested,
                          card, callbacks.copyRollbackSql);
     }
+    if (callbacks.repairRequested) {
+        QObject::connect(card, &ChangePlanCard::repairRequested,
+                         card, callbacks.repairRequested);
+    }
     if (callbacks.cancelled) {
         QObject::connect(card, &ChangePlanCard::cancelled,
                          card, callbacks.cancelled);
@@ -76,8 +111,26 @@ void attachAiChangePlanUi(QVBoxLayout *turnLayout,
         return;
 
     const ChangePlan plan = evaluateAiSqlChangePlan(input);
+    AiChangePlanCardCallbacks audited = callbacks;
+    if (!input.dataDirectory.trimmed().isEmpty()) {
+        auto origExec = callbacks.approveAndExecute;
+        audited.approveAndExecute = [input, plan, origExec](const QString &sql) {
+            recordDesktopChangePlanAudit(input, plan, ChangePlanAuditOutcome::ApprovedAndExecuted);
+            if (origExec)
+                origExec(sql);
+        };
+        auto origCancel = callbacks.cancelled;
+        audited.cancelled = [input, plan, origCancel]() {
+            recordDesktopChangePlanAudit(input, plan, ChangePlanAuditOutcome::Rejected);
+            if (origCancel)
+                origCancel();
+        };
+    }
+
     if (shouldAutoShowChangePlanCard(plan)) {
-        auto *card = createAiChangePlanCard(plan, callbacks, parent);
+        auto *card = createAiChangePlanCard(plan, audited, parent);
+        if (input.repairAttempts > 0)
+            card->setRepairInfo(input.repairAttempts, input.repaired);
         QPointer<ChangePlanCard> cardRef(card);
         QObject::connect(card, &ChangePlanCard::cancelled, card, [cardRef]() {
             if (cardRef)
@@ -101,11 +154,13 @@ void attachAiChangePlanUi(QVBoxLayout *turnLayout,
     QPointer<QVBoxLayout> layoutRef(turnLayout);
     QPointer<QWidget> parentRef(parent);
     QObject::connect(toggle, &QPushButton::toggled, toggle,
-                     [plan, callbacks, layoutRef, parentRef, toggle, cardPtr](bool checked) mutable {
+                     [plan, audited, input, layoutRef, parentRef, toggle, cardPtr](bool checked) mutable {
                          if (!cardPtr && checked) {
                              if (!layoutRef)
                                  return;
-                             auto *created = createAiChangePlanCard(plan, callbacks, parentRef.data());
+                             auto *created = createAiChangePlanCard(plan, audited, parentRef.data());
+                             if (input.repairAttempts > 0)
+                                 created->setRepairInfo(input.repairAttempts, input.repaired);
                              cardPtr = created;
                              QPointer<QPushButton> toggleRef(toggle);
                              QObject::connect(created, &ChangePlanCard::cancelled, created, [toggleRef]() {
@@ -130,7 +185,25 @@ void embedReviewChangePlanCard(QFrame *reviewCard,
         return;
 
     const ChangePlan plan = evaluateAiSqlChangePlan(input);
-    auto *card = createAiChangePlanCard(plan, callbacks, reviewCard);
+    AiChangePlanCardCallbacks audited = callbacks;
+    if (!input.dataDirectory.trimmed().isEmpty()) {
+        auto origExec = callbacks.approveAndExecute;
+        audited.approveAndExecute = [input, plan, origExec](const QString &sql) {
+            recordDesktopChangePlanAudit(input, plan, ChangePlanAuditOutcome::ApprovedAndExecuted);
+            if (origExec)
+                origExec(sql);
+        };
+        auto origCancel = callbacks.cancelled;
+        audited.cancelled = [input, plan, origCancel]() {
+            recordDesktopChangePlanAudit(input, plan, ChangePlanAuditOutcome::Rejected);
+            if (origCancel)
+                origCancel();
+        };
+    }
+
+    auto *card = createAiChangePlanCard(plan, audited, reviewCard);
+    if (input.repairAttempts > 0)
+        card->setRepairInfo(input.repairAttempts, input.repaired);
     const int insertPos = layout->count() > 0 ? layout->count() - 1 : 0;
     layout->insertWidget(insertPos, card);
 }

@@ -10,6 +10,7 @@
 #include "database_storage_monitor.hpp"
 #include "database_storage_pane.hpp"
 #include "semantic_graph_inspector_dialog.hpp"
+#include "change_plan_audit_dialog.hpp"
 #include "semantic_graph_workspace_indexer.hpp"
 #include "quesail/pii_compliance_scanner.hpp"
 #include "quesail/query_service.hpp"
@@ -221,6 +222,24 @@ void appendWave2ToolsMenuActions(QMenu *tableMenu, QMenu *queryMenu, QMenu *tool
                             if (!graph)
                                 return;
                             auto *dlg = new SemanticGraphInspectorDialog(graph, indexer, window);
+                            dlg->setAttribute(Qt::WA_DeleteOnClose);
+                            dlg->show();
+                        });
+        registerAndBind(govMenu,
+                        QStringLiteral("tools.changePlanAudit"),
+                        QStringLiteral("toolChangePlanAudit"),
+                        QuickActionIcon::Check,
+                        QStringLiteral("执行计划"),
+                        QStringLiteral("治理与安全"),
+                        CommandCategory::Governance,
+                        true,
+                        [window] {
+                            if (!window)
+                                return;
+                            auto *indexer = window->findChild<SemanticGraphWorkspaceIndexer *>(
+                                QStringLiteral("semanticGraphWorkspaceIndexer"));
+                            const QString dataDir = indexer ? indexer->dataDirectory() : QString{};
+                            auto *dlg = new ChangePlanAuditDialog(dataDir, {}, window);
                             dlg->setAttribute(Qt::WA_DeleteOnClose);
                             dlg->show();
                         });

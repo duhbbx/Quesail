@@ -3,6 +3,7 @@
 #pragma once
 
 #include "chrome_buttons.hpp"
+#include "quesail/agent_access.hpp"
 
 #include <QHash>
 #include <QObject>
@@ -81,8 +82,15 @@ public:
     void syncActionState(const QString &id);
     void syncActionStates();
 
+    void attachCapabilityCatalog(quesail::CapabilityCatalog *catalog);
+    quesail::CapabilityCatalog *attachedCapabilityCatalog() const { return attachedCatalog_; }
     quesail::CapabilityCatalog exportCapabilityCatalog() const;
     void exportIntoCapabilityCatalog(quesail::CapabilityCatalog &catalog) const;
+    bool evaluateExecutionPolicy(const QString &id,
+                                 quesail::AgentPermission permission,
+                                 bool requireWriteConfirmation,
+                                 bool isProductionConnection,
+                                 QString *reasonOut = nullptr) const;
 
 signals:
     void commandRegistered(const QString &id);
@@ -94,6 +102,7 @@ private:
     QHash<QString, CommandDescriptor> commands_;
     QHash<QString, QVector<QPointer<QAction>>> boundActions_;
     QVector<QPointer<QMenu>> connectedMenus_;
+    quesail::CapabilityCatalog *attachedCatalog_ = nullptr;
 };
 
 } // namespace quesail::ui

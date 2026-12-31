@@ -39,6 +39,7 @@ signals:
     void previewSqlRequested(const QString &sql);
     void copySqlRequested(const QString &sql);
     void copyRollbackSqlRequested(const QString &rollbackSql);
+    void repairRequested(const QString &feedbackPrompt);
     void cancelled();
 
 private:
@@ -59,17 +60,20 @@ private:
     QLabel *repairBadge_ = nullptr;
     QLabel *piiBadge_ = nullptr;
     QLabel *largeTableBadge_ = nullptr;
+    QLabel *explainBadge_ = nullptr;
     QLabel *rollbackBadge_ = nullptr;
 
     QLabel *policyReasonLabel_ = nullptr;
     QLabel *targetsLabel_ = nullptr;
     QLabel *impactLabel_ = nullptr;
+    QLabel *explainLabel_ = nullptr;
     QLabel *diagnosticsHeaderLabel_ = nullptr;
     MultiLineInput *diagnosticsView_ = nullptr;
     QLabel *rollbackHeaderLabel_ = nullptr;
     MultiLineInput *rollbackView_ = nullptr;
 
     PushButton *approveButton_ = nullptr;
+    Button *repairButton_ = nullptr;
     Button *previewButton_ = nullptr;
     Button *copySqlButton_ = nullptr;
     Button *copyRollbackButton_ = nullptr;
