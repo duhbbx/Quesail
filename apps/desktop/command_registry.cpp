@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "command_registry.hpp"
+#include "quesail/capability_catalog.hpp"
 
 #include <QAction>
 #include <QKeySequence>
@@ -165,6 +166,78 @@ void CommandRegistry::syncActionStates() {
     const QStringList keys = boundActions_.keys();
     for (int i = 0; i < int(keys.size()); ++i)
         syncActionState(keys.at(i));
+}
+
+namespace {
+
+QString commandCategoryKey(CommandCategory category) {
+    switch (category) {
+    case CommandCategory::File: return QStringLiteral("file");
+    case CommandCategory::Edit: return QStringLiteral("edit");
+    case CommandCategory::View: return QStringLiteral("view");
+    case CommandCategory::Connection: return QStringLiteral("connection");
+    case CommandCategory::Table: return QStringLiteral("table");
+    case CommandCategory::Query: return QStringLiteral("query");
+    case CommandCategory::Tools: return QStringLiteral("tools");
+    case CommandCategory::Governance: return QStringLiteral("governance");
+    case CommandCategory::Advanced: return QStringLiteral("advanced");
+    case CommandCategory::Modeling: return QStringLiteral("modeling");
+    case CommandCategory::Help: return QStringLiteral("help");
+    }
+    return QStringLiteral("tools");
+}
+
+quesail::CapabilityRiskTier mapCommandRisk(CommandRiskTier risk) {
+    if (risk == CommandRiskTier::Destructive)
+        return quesail::CapabilityRiskTier::Destructive;
+    if (risk == CommandRiskTier::Mutating)
+        return quesail::CapabilityRiskTier::Mutating;
+    return quesail::CapabilityRiskTier::ReadOnly;
+}
+
+QString commandToolName(const QString &id) {
+    QString out = QStringLiteral("quesail_cmd_");
+    for (int i = 0; i < id.size(); ++i) {
+        const QChar ch = id.at(i);
+        out.append(ch.isLetterOrNumber() ? ch.toLower() : QLatin1Char('_'));
+    }
+    return out;
+}
+
+} // namespace
+
+quesail::CapabilityCatalog CommandRegistry::exportCapabilityCatalog() const {
+    quesail::CapabilityCatalog catalog;
+    exportIntoCapabilityCatalog(catalog);
+    return catalog;
+}
+
+void CommandRegistry::exportIntoCapabilityCatalog(quesail::CapabilityCatalog &catalog) const {
+    const quint8 baseSurfaces =
+        quesail::capabilitySurfaceMask(quesail::CapabilitySurface::GuiMenu) |
+        quesail::capabilitySurfaceMask(quesail::CapabilitySurface::CommandPalette);
+    for (int i = 0; i < int(order_.size()); ++i) {
+        const auto it = commands_.constFind(order_.at(i));
+        if (it == commands_.constEnd())
+            continue;
+        const CommandDescriptor &desc = it.value();
+        quesail::CapabilitySpec spec;
+        spec.id = desc.id;
+        spec.toolName = desc.aiCallable ? commandToolName(desc.id) : QString{};
+        spec.titleKey = desc.titleKey;
+        spec.description = desc.categoryPath.isEmpty()
+                               ? desc.titleKey
+                               : (desc.categoryPath + QStringLiteral(" / ") + desc.titleKey);
+        spec.category = commandCategoryKey(desc.category);
+        spec.riskTier = mapCommandRisk(desc.riskTier);
+        spec.supportsDryRun = (spec.riskTier == quesail::CapabilityRiskTier::ReadOnly);
+        spec.requiresApproval = (spec.riskTier != quesail::CapabilityRiskTier::ReadOnly);
+        spec.surfaces = baseSurfaces |
+                        (desc.aiCallable
+                             ? quesail::capabilitySurfaceMask(quesail::CapabilitySurface::McpAgent)
+                             : quint8(0));
+        catalog.upsertCapability(std::move(spec));
+    }
 }
 
 } // namespace quesail::ui

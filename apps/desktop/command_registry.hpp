@@ -17,6 +17,10 @@
 class QAction;
 class QMenu;
 
+namespace quesail {
+class CapabilityCatalog;
+}
+
 namespace quesail::ui {
 
 enum class CommandCategory {
@@ -76,6 +80,9 @@ public:
     QAction *bindToMenu(const QString &id, QMenu &menu, QObject *owner = nullptr);
     void syncActionState(const QString &id);
     void syncActionStates();
+
+    quesail::CapabilityCatalog exportCapabilityCatalog() const;
+    void exportIntoCapabilityCatalog(quesail::CapabilityCatalog &catalog) const;
 
 signals:
     void commandRegistered(const QString &id);

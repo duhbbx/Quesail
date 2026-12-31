@@ -5,6 +5,7 @@
 #include "command_registry.hpp"
 #include "main_window.hpp"
 #include "quick_jump_dialog.hpp"
+#include "quesail/capability_catalog.hpp"
 
 #include <QAction>
 #include <QMainWindow>
@@ -199,6 +200,34 @@ private slots:
         auto *ftdsAct = win.findChild<QAction *>(QStringLiteral("toolFullTextDataSearch"));
         QVERIFY(ftdsAct != nullptr);
         QCOMPARE(ftdsAct->property("commandId").toString(), QStringLiteral("tools.fullTextDataSearch"));
+    }
+
+    void commandRegistryExportsIntoUnifiedCapabilityCatalog() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        MainWindow win(dir.path(), nullptr, nullptr, false, false);
+        CommandRegistry *registry = win.commandRegistry();
+        QVERIFY(registry != nullptr);
+
+        quesail::CapabilityCatalog unified = quesail::CapabilityCatalog::builtinAgentCatalog();
+        const int builtinCount = unified.count();
+        registry->exportIntoCapabilityCatalog(unified);
+        QCOMPARE(unified.count(), builtinCount + registry->count());
+
+        QVERIFY(unified.contains(QStringLiteral("quesail_query")));
+        QVERIFY(unified.contains(QStringLiteral("quesail_execute")));
+
+        const auto storage = unified.find(QStringLiteral("tools.databaseStorageUsage"));
+        QVERIFY(storage.has_value());
+        QVERIFY(storage->hasSurface(quesail::CapabilitySurface::GuiMenu));
+        QVERIFY(storage->hasSurface(quesail::CapabilitySurface::CommandPalette));
+        QVERIFY(storage->hasSurface(quesail::CapabilitySurface::McpAgent));
+        QCOMPARE(storage->toolName, QStringLiteral("quesail_cmd_tools_databasestorageusage"));
+
+        const auto proxy = unified.find(QStringLiteral("tools.localWireProxy"));
+        QVERIFY(proxy.has_value());
+        QVERIFY(proxy->hasSurface(quesail::CapabilitySurface::GuiMenu));
+        QVERIFY(!proxy->hasSurface(quesail::CapabilitySurface::McpAgent));
     }
 };
 
