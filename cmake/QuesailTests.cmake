@@ -1187,3 +1187,29 @@ quesail_add_desktop_test(quesail-jenkins-workbench-tests quesail-jenkins-workben
     SOURCES tests/jenkins_workbench_test.cpp
     LIBS ${QUESAIL_QT}::Network
     TIMEOUT 90)
+
+if(TARGET quesail-driver-host)
+    quesail_add_desktop_test(quesail-driver-plugin-host-tests quesail-driver-plugin-host
+        SOURCES tests/driver_plugin_host_test.cpp
+        TIMEOUT 60)
+    add_dependencies(quesail-driver-plugin-host-tests quesail-driver-host)
+    target_compile_definitions(quesail-driver-plugin-host-tests PRIVATE
+        QUESAIL_DRIVER_HOST_EXECUTABLE="$<TARGET_FILE:quesail-driver-host>")
+    if(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
+        target_compile_definitions(quesail-driver-plugin-host-tests PRIVATE
+            QUESAIL_DYNAMIC_NATIVE_DRIVERS=1
+            QUESAIL_DRIVER_PLUGINS_BUILD_DIR="${QUESAIL_DRIVER_PLUGINS_DIR}"
+            QUESAIL_DRIVER_PLUGINS_TEST_DIR="${QUESAIL_TEST_DRIVER_PLUGINS_DIR}")
+        if(TARGET quesail_driver_sqlite_sample)
+            add_dependencies(quesail-driver-plugin-host-tests quesail_driver_sqlite_sample)
+        endif()
+        if(TARGET quesail_driver_odbc)
+            add_dependencies(quesail-driver-plugin-host-tests quesail_driver_odbc)
+            target_compile_definitions(quesail-driver-plugin-host-tests PRIVATE QUESAIL_ODBC_PLUGIN_ENABLED=1)
+        endif()
+        if(TARGET quesail_driver_redis)
+            add_dependencies(quesail-driver-plugin-host-tests quesail_driver_redis)
+            target_compile_definitions(quesail-driver-plugin-host-tests PRIVATE QUESAIL_REDIS_PLUGIN_ENABLED=1)
+        endif()
+    endif()
+endif()

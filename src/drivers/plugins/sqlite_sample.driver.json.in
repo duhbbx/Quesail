@@ -1,0 +1,8 @@
+{
+  "abiVersion": 1,
+  "pluginId": "quesail.driver.sqlite.sample",
+  "displayName": "SQLite Sample C ABI Plugin",
+  "pluginVersion": "1.0.0",
+  "library": "@PLUGIN_LIBRARY_FILE@",
+  "drivers": ["sqlite"]
+}

@@ -10,6 +10,7 @@
 #include "quesail/database.hpp"
 #include "quesail/driver_traits.hpp"
 #include "quesail/driver_isolation.hpp"
+#include "quesail/driver_plugin_registry.hpp"
 #include "quesail/namespace_design.hpp"
 #include "quesail/http_services.hpp"
 #include "quesail/questdb.hpp"
@@ -103,6 +104,9 @@ void configureSqliteCompiler(sql::compiler::LanguageOptions &options) {
 #ifdef QUESAIL_HAS_SQLSERVER
 std::unique_ptr<Database> connectSqlServer(const ConnectionProfile&);
 QString microsoftOdbcDriver(SqlServerOdbcDriver);
+#elif defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
+inline QString microsoftOdbcDriver(SqlServerOdbcDriver p){return DriverPluginRegistry::instance().sqlServerOdbcDriver(p);}
+inline std::unique_ptr<Database> connectSqlServer(const ConnectionProfile& p){QString e;if(auto d=DriverPluginRegistry::instance().createDatabase(p,&e))return d;throw std::runtime_error((e.isEmpty()?QStringLiteral("未找到 SQL Server ODBC 驱动插件"):e).toStdString());}
 #endif
 #ifdef QUESAIL_HAS_ORACLE
 std::unique_ptr<Database> connectOracle(const ConnectionProfile&);
@@ -1128,6 +1132,9 @@ std::unique_ptr<Database> connectNats(const ConnectionProfile&);
 #ifdef QUESAIL_HAS_REDIS
 std::unique_ptr<Database> connectRedis(const ConnectionProfile&);
 bool redisDriverAvailable();
+#elif defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
+inline bool redisDriverAvailable(){return DriverPluginRegistry::instance().isDriverAvailable(DatabaseKind::Redis);}
+inline std::unique_ptr<Database> connectRedis(const ConnectionProfile& p){QString e;if(auto d=DriverPluginRegistry::instance().createDatabase(p,&e))return d;throw std::runtime_error((e.isEmpty()?QStringLiteral("未找到 Redis 原生驱动插件"):e).toStdString());}
 #endif
 #ifdef QUESAIL_HAS_DUCKDB
 QString duckDbClientVersion();
@@ -1222,7 +1229,7 @@ QVector<DatabaseKind> availableDrivers() {
 #endif
     if (!out.contains(DatabaseKind::Firebird) && probeFirebirdEmbeddedRuntime().available)
         out << DatabaseKind::Firebird;
-#ifdef QUESAIL_HAS_REDIS
+#if defined(QUESAIL_HAS_REDIS) || defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
     if (redisDriverAvailable()) out << DatabaseKind::Redis << DatabaseKind::Valkey << DatabaseKind::AliyunTair << DatabaseKind::Dragonfly << DatabaseKind::Garnet << DatabaseKind::FalkorDb << DatabaseKind::Kvrocks;
 #endif
 #ifdef QUESAIL_HAS_POSTGRES
@@ -1231,7 +1238,7 @@ QVector<DatabaseKind> availableDrivers() {
 #ifdef QUESAIL_HAS_MYSQL
     out << DatabaseKind::MySQL << DatabaseKind::OceanBase << DatabaseKind::MariaDB << DatabaseKind::TiDB << DatabaseKind::PolarDbMySql << DatabaseKind::Doris << DatabaseKind::StarRocks;
 #endif
-#ifdef QUESAIL_HAS_SQLSERVER
+#if defined(QUESAIL_HAS_SQLSERVER) || defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
     out << DatabaseKind::SQLServer;
 #endif
 #ifdef QUESAIL_HAS_ORACLE
@@ -1344,13 +1351,13 @@ bool hasNativeDriverCompiled(DatabaseKind kind) {
 #endif
     case DatabaseKind::Redis:
     case DatabaseKind::Valkey: case DatabaseKind::AliyunTair: case DatabaseKind::Dragonfly: case DatabaseKind::Garnet: case DatabaseKind::FalkorDb: case DatabaseKind::Kvrocks:
-#ifdef QUESAIL_HAS_REDIS
+#if defined(QUESAIL_HAS_REDIS) || defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
         return redisDriverAvailable();
 #else
         return false;
 #endif
     case DatabaseKind::SQLServer:
-#ifdef QUESAIL_HAS_SQLSERVER
+#if defined(QUESAIL_HAS_SQLSERVER) || defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
         return true;
 #else
         return false;
@@ -1613,33 +1620,22 @@ QVector<DriverInfo> driverRegistry() {
         }
         if (driver.id == DatabaseKind::SQLServer) {
             QString odbc;
-#ifdef QUESAIL_HAS_SQLSERVER
-            if (driver.ready)
-                odbc = microsoftOdbcDriver(SqlServerOdbcDriver::Automatic);
+#if defined(QUESAIL_HAS_SQLSERVER) || defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
+            if (driver.ready) odbc = microsoftOdbcDriver(SqlServerOdbcDriver::Automatic);
 #endif
 #ifdef QUESAIL_HAS_JDBC
-            driver.tier = DriverTier::ManagedJdbc;
-            driver.componentKind = DriverComponentKind::JdbcJar;
+            driver.tier = DriverTier::ManagedJdbc; driver.componentKind = DriverComponentKind::JdbcJar;
             const bool hasThin = !managedJdbcJar(DatabaseKind::SQLServer).isEmpty();
             const bool jdbcReady = jdbcBridgeSupported() && bundledJdbcAvailable();
             driver.ready = !odbc.isEmpty() || jdbcReady;
-            if (hasThin && jdbcReady && !odbc.isEmpty())
-                driver.status = quesail::trText(QStringLiteral("免客户端 JDBC 与 %1 均已就绪")).arg(odbc);
-            else if (hasThin && jdbcReady)
-                driver.status = "免客户端 JDBC Thin（mssql-jdbc）已安装，可切换本地 ODBC 模式";
-            else if (!odbc.isEmpty())
-                driver.status = odbc;
-            else if (jdbcReady)
-                driver.status = "可在驱动与运行时一键下载 mssql-jdbc（免装 ODBC），或安装 Microsoft ODBC 18";
-            else if (jdbcBridgeSupported())
-                driver.status = "可在驱动与运行时安装 Java 与 mssql-jdbc（免装 ODBC），或安装 Microsoft ODBC 18";
-            else
-                driver.status = "未安装 Microsoft ODBC Driver 18 / 17";
-#elif defined(QUESAIL_HAS_SQLSERVER)
-            if (driver.ready) {
-                driver.ready = !odbc.isEmpty();
-                driver.status = driver.ready ? odbc : "未安装 Microsoft ODBC Driver 18 / 17";
-            }
+            if (hasThin && jdbcReady && !odbc.isEmpty()) driver.status = quesail::trText(QStringLiteral("免客户端 JDBC 与 %1 均已就绪")).arg(odbc);
+            else if (hasThin && jdbcReady) driver.status = "免客户端 JDBC Thin（mssql-jdbc）已安装，可切换本地 ODBC 模式";
+            else if (!odbc.isEmpty()) driver.status = odbc;
+            else if (jdbcReady) driver.status = "可在驱动与运行时一键下载 mssql-jdbc（免装 ODBC），或安装 Microsoft ODBC 18";
+            else if (jdbcBridgeSupported()) driver.status = "可在驱动与运行时安装 Java 与 mssql-jdbc（免装 ODBC），或安装 Microsoft ODBC 18";
+            else driver.status = "未安装 Microsoft ODBC Driver 18 / 17";
+#elif defined(QUESAIL_HAS_SQLSERVER) || defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
+            if (driver.ready) { driver.ready = !odbc.isEmpty(); driver.status = driver.ready ? odbc : "未安装 Microsoft ODBC Driver 18 / 17"; }
 #endif
         }
         if (driver.id == DatabaseKind::OceanBaseOracle || driver.id == DatabaseKind::Firebird ||
@@ -1805,7 +1801,7 @@ std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolated
         bool useThin = sqlServerUsesJdbcThin(p);
         if (!useThin && p.advanced.sqlServerDriverMode == SqlServerDriverMode::Automatic &&
             p.advanced.sqlServerOdbcDriver == SqlServerOdbcDriver::Automatic) {
-#ifdef QUESAIL_HAS_SQLSERVER
+#if defined(QUESAIL_HAS_SQLSERVER) || defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
             useThin = microsoftOdbcDriver(SqlServerOdbcDriver::Automatic).isEmpty();
 #else
             useThin = true;
@@ -1813,7 +1809,7 @@ std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolated
         }
         if (useThin) return connectSqlServerJdbc(p, isolatedProcess);
 #endif
-#ifdef QUESAIL_HAS_SQLSERVER
+#if defined(QUESAIL_HAS_SQLSERVER) || defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
         return openNativeDriverWithIsolationSeam(p, [&] { return connectSqlServer(p); });
 #else
         fail("此构建未包含 SQL Server ODBC 适配器，请使用免客户端 JDBC Thin 模式");
@@ -1829,7 +1825,7 @@ std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolated
         fail("此构建未包含 Oracle 本地客户端适配器，请使用免客户端 JDBC Thin 模式");
 #endif
     }
-#ifdef QUESAIL_HAS_REDIS
+#if defined(QUESAIL_HAS_REDIS) || defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
     if (isRedisFamily(p.driver))
         return openNativeDriverWithIsolationSeam(p, [&] { return connectRedis(p); });
 #endif
@@ -2749,7 +2745,7 @@ MissingDriverCheck checkMissingDriverForConnection(const ConnectionProfile &prof
         if (!usesJdbc &&
             profile.advanced.sqlServerDriverMode == SqlServerDriverMode::Automatic &&
             profile.advanced.sqlServerOdbcDriver == SqlServerOdbcDriver::Automatic) {
-#ifdef QUESAIL_HAS_SQLSERVER
+#if defined(QUESAIL_HAS_SQLSERVER) || defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
             usesJdbc = microsoftOdbcDriver(SqlServerOdbcDriver::Automatic).isEmpty();
 #else
             usesJdbc = true;

@@ -103,6 +103,8 @@ QProcessEnvironment javaLaunchEnvironment(const JavaLaunchSettings&,
 
 QString driverPackagesDirectory();
 QString bundledDriverPackagesDirectory();
+QString driverPluginsDirectory();
+QString bundledDriverPluginsDirectory();
 QString driverPackageDirectory(DriverPackage);
 QString packagePlatform();
 QString javaPackageExecutable();

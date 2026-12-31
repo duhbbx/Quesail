@@ -33,6 +33,8 @@ set(quesail_core_sources
     src/core/database_types.cpp
     src/core/component_manifest.cpp
     src/core/driver_isolation.cpp
+    src/core/driver_plugin_registry.cpp
+    src/core/driver_host_client.cpp
     src/core/api_client_tools.cpp
     src/core/docker_tools.cpp
     src/core/docker_tools_ext.cpp

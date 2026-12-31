@@ -5,6 +5,7 @@
 #include "quesail/app_logger.hpp"
 #include "quesail/connection_options.hpp"
 #include "quesail/credentials.hpp"
+#include "quesail/driver_plugin_registry.hpp"
 #include "quesail/database.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/namespace_design.hpp"
@@ -33,6 +34,15 @@ QString microsoftOdbcDriver(SqlServerOdbcDriver);
 void changeSqlServerExpiredPasswordOdbc(const ConnectionProfile &p,
                                         const QString &oldPassword,
                                         const QString &newPassword);
+#elif defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
+inline QString microsoftOdbcDriver(SqlServerOdbcDriver preferred) {
+    return DriverPluginRegistry::instance().sqlServerOdbcDriver(preferred);
+}
+inline void changeSqlServerExpiredPasswordOdbc(const ConnectionProfile &p,
+                                               const QString &oldPassword,
+                                               const QString &newPassword) {
+    DriverPluginRegistry::instance().changeSqlServerExpiredPassword(p, oldPassword, newPassword);
+}
 #endif
 #ifdef QUESAIL_HAS_OCEANBASE_ORACLE
 bool oceanBaseOracleClientAvailable();
@@ -118,7 +128,7 @@ bool resolveSqlServerWillUseJdbcThin(const ConnectionProfile &p) {
 #ifdef QUESAIL_HAS_JDBC
     if (!useThin && p.advanced.sqlServerDriverMode == SqlServerDriverMode::Automatic &&
         p.advanced.sqlServerOdbcDriver == SqlServerOdbcDriver::Automatic) {
-#ifdef QUESAIL_HAS_SQLSERVER
+#if defined(QUESAIL_HAS_SQLSERVER) || defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
         useThin = microsoftOdbcDriver(SqlServerOdbcDriver::Automatic).isEmpty();
 #else
         useThin = true;
@@ -435,7 +445,7 @@ PasswordChangeResult changeExpiredDatabasePassword(const ConnectionProfile &prof
                 throw std::runtime_error(
                     trText(QStringLiteral("SQL Server 过期密码在线修改目前仅支持 ODBC 模式，请在连接高级设置中切换为 ODBC 驱动，或联系管理员重置密码。")).toUtf8().constData());
             }
-#ifdef QUESAIL_HAS_SQLSERVER
+#if defined(QUESAIL_HAS_SQLSERVER) || defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
             changeSqlServerExpiredPasswordOdbc(p, p.password, newPassword);
             out.succeeded = true;
             return out;

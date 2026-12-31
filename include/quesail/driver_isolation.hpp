@@ -3,12 +3,12 @@
 #pragma once
 
 /*
- * Native High-Risk Driver Isolation Seam (INTERFACE ONLY).
+ * Native High-Risk Driver Isolation Seam.
  *
- * Out-of-process execution for native C/C++/ODBC/OCI database drivers is NOT
- * enabled yet. The default host always runs drivers strictly in-process and must
- * not spawn child worker processes. Future builds may register an external IPC
- * host implementing NativeDriverIsolationHost without altering callers.
+ * The default host runs drivers in-process. Callers may register an
+ * OutOfProcessDriverHost (backed by quesail-driver-host) implementing
+ * NativeDriverIsolationHost to execute native drivers in an isolated child
+ * process without altering call sites.
  */
 
 #include "quesail/database_types.hpp"
@@ -25,6 +25,7 @@ class Database;
 enum class DriverIsolationMode {
     InProcess = 0,
     OutOfProcessReserved = 1,
+    OutOfProcess = 2,
 };
 
 enum class DriverCrashRisk {

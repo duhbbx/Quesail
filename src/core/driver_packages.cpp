@@ -212,6 +212,46 @@ QString bundledDriverPackagesDirectory() {
     return {};
 }
 
+QString driverPluginsDirectory() {
+    const auto envDir = qEnvironmentVariable("QUESAIL_DRIVER_PLUGINS_DIR").trimmed();
+    if (!envDir.isEmpty())
+        return envDir;
+    const auto data = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    return data.isEmpty() ? QString{} : QDir(data).filePath(QStringLiteral("plugins/drivers"));
+}
+
+QString bundledDriverPluginsDirectory() {
+    const auto base = QCoreApplication::applicationDirPath();
+    if (base.isEmpty())
+        return {};
+#if defined(Q_OS_MACOS)
+    const QStringList candidates{
+        base + QStringLiteral("/../PlugIns/drivers"),
+        base + QStringLiteral("/../Frameworks/drivers"),
+        base + QStringLiteral("/plugins/drivers"),
+        base + QStringLiteral("/../plugins/drivers"),
+        base + QStringLiteral("/../../../plugins/drivers")
+    };
+#elif defined(Q_OS_WIN)
+    const QStringList candidates{
+        base + QStringLiteral("/plugins/drivers"),
+        base + QStringLiteral("/../plugins/drivers")
+    };
+#else
+    const QStringList candidates{
+        base + QStringLiteral("/../lib/quesail/plugins/drivers"),
+        base + QStringLiteral("/plugins/drivers"),
+        base + QStringLiteral("/../plugins/drivers")
+    };
+#endif
+    for (const auto& candidate : candidates) {
+        const QFileInfo info(candidate);
+        if (info.exists() && info.isDir())
+            return info.absoluteFilePath();
+    }
+    return {};
+}
+
 QString driverPackageDirectory(DriverPackage package) {
     const auto root = driverPackagesDirectory();
     if (root.isEmpty()) return {};

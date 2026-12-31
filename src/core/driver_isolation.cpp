@@ -100,10 +100,10 @@ DriverIsolationDescriptor describeDriverIsolation(const ConnectionProfile &profi
         const auto host = activeNativeDriverIsolationHost();
         const bool supported = host && host->supports(profile.driver);
         const bool outOfProc = supported && host->isOutOfProcess();
-        out.effectiveMode = outOfProc ? DriverIsolationMode::OutOfProcessReserved : DriverIsolationMode::InProcess;
+        out.effectiveMode = outOfProc ? DriverIsolationMode::OutOfProcess : DriverIsolationMode::InProcess;
         out.outOfProcessImplemented = outOfProc;
         out.hostId = supported ? host->hostId() : QStringLiteral("in-process");
-        out.policyNote = outOfProc ? QStringLiteral("custom-host") : QStringLiteral("in-process-default");
+        out.policyNote = outOfProc ? QStringLiteral("out-of-process-host") : QStringLiteral("in-process-default");
     } catch (...) {
         out.effectiveMode = DriverIsolationMode::InProcess;
         out.outOfProcessImplemented = false;

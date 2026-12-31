@@ -1,0 +1,84 @@
+# Lazy-loaded C ABI v1 native driver plugins (ODBC, Redis, and deterministic SQLite sample).
+
+if(NOT QUESAIL_DYNAMIC_NATIVE_DRIVERS)
+    return()
+endif()
+
+set(QUESAIL_DRIVER_PLUGINS_DIR "${CMAKE_BINARY_DIR}/plugins/drivers")
+set(QUESAIL_TEST_DRIVER_PLUGINS_DIR "${CMAKE_BINARY_DIR}/plugins/drivers-test")
+
+function(quesail_add_driver_plugin target_name output_dir manifest_in)
+    cmake_parse_arguments(ARG "" "OUTPUT_NAME" "SOURCES;LIBS;INCLUDES;DEFS" ${ARGN})
+    add_library(${target_name} SHARED ${ARG_SOURCES})
+    set_target_properties(${target_name} PROPERTIES
+        AUTOMOC OFF AUTOUIC OFF AUTORCC OFF
+        OUTPUT_NAME "${ARG_OUTPUT_NAME}"
+        LIBRARY_OUTPUT_DIRECTORY "${output_dir}"
+        RUNTIME_OUTPUT_DIRECTORY "${output_dir}")
+    foreach(config Debug Release RelWithDebInfo MinSizeRel)
+        string(TOUPPER "${config}" upper)
+        set_target_properties(${target_name} PROPERTIES
+            LIBRARY_OUTPUT_DIRECTORY_${upper} "${output_dir}"
+            RUNTIME_OUTPUT_DIRECTORY_${upper} "${output_dir}")
+    endforeach()
+    if(APPLE)
+        set_target_properties(${target_name} PROPERTIES
+            BUILD_RPATH "@loader_path/../..;@loader_path/.."
+            INSTALL_RPATH "@loader_path/../../Frameworks;@loader_path/../..")
+    elseif(UNIX)
+        set_target_properties(${target_name} PROPERTIES
+            BUILD_RPATH "$ORIGIN/../..;$ORIGIN/.."
+            INSTALL_RPATH "$ORIGIN/../..;$ORIGIN/..")
+    endif()
+    target_include_directories(${target_name} PRIVATE
+        "${CMAKE_SOURCE_DIR}/include"
+        "${CMAKE_SOURCE_DIR}/src/drivers"
+        "${CMAKE_SOURCE_DIR}/src/core"
+        ${ARG_INCLUDES})
+    if(ARG_DEFS)
+        target_compile_definitions(${target_name} PRIVATE ${ARG_DEFS})
+    endif()
+    target_link_libraries(${target_name} PRIVATE quesail_core ${ARG_LIBS})
+
+    get_filename_component(_manifest_name "${manifest_in}" NAME)
+    string(REGEX REPLACE "\\.in$" "" _manifest_out_name "${_manifest_name}")
+    file(READ "${manifest_in}" _manifest_template)
+    string(REPLACE "@PLUGIN_LIBRARY_FILE@" "$<TARGET_FILE_NAME:${target_name}>" _manifest_content "${_manifest_template}")
+    file(GENERATE OUTPUT "${output_dir}/${_manifest_out_name}" CONTENT "${_manifest_content}")
+endfunction()
+
+if(QUESAIL_ODBC_PLUGIN_ENABLED)
+    quesail_add_driver_plugin(quesail_driver_odbc
+        "${QUESAIL_DRIVER_PLUGINS_DIR}"
+        "${CMAKE_SOURCE_DIR}/src/drivers/plugins/odbc.driver.json.in"
+        OUTPUT_NAME "quesail_driver_odbc"
+        SOURCES
+            src/drivers/plugins/odbc_driver_plugin.cpp
+            src/drivers/sqlserver.cpp
+        LIBS ODBC::ODBC)
+endif()
+
+if(QUESAIL_REDIS_PLUGIN_ENABLED)
+    set(_quesail_redis_plugin_libs ${QUESAIL_REDIS_PLUGIN_LIBRARY} ${QUESAIL_QT}::Network)
+    if(QUESAIL_QT STREQUAL "Qt6")
+        list(APPEND _quesail_redis_plugin_libs Qt6::Core5Compat)
+    endif()
+    quesail_add_driver_plugin(quesail_driver_redis
+        "${QUESAIL_DRIVER_PLUGINS_DIR}"
+        "${CMAKE_SOURCE_DIR}/src/drivers/plugins/redis.driver.json.in"
+        OUTPUT_NAME "quesail_driver_redis"
+        SOURCES
+            src/drivers/plugins/redis_driver_plugin.cpp
+            src/drivers/redis.cpp
+        LIBS ${_quesail_redis_plugin_libs})
+endif()
+
+if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
+    quesail_add_driver_plugin(quesail_driver_sqlite_sample
+        "${QUESAIL_TEST_DRIVER_PLUGINS_DIR}"
+        "${CMAKE_SOURCE_DIR}/src/drivers/plugins/sqlite_sample.driver.json.in"
+        OUTPUT_NAME "quesail_driver_sqlite_sample"
+        SOURCES
+            src/drivers/plugins/sqlite_sample_plugin.cpp
+        LIBS SQLite::SQLite3)
+endif()

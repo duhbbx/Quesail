@@ -36,4 +36,8 @@ if(NOT QUESAIL_HARMONYOS)
 
     add_executable(quesail-worker apps/tools/quesail_worker.cpp)
     target_link_libraries(quesail-worker PRIVATE quesail_core quesail_migration)
+
+    add_executable(quesail-driver-host apps/tools/quesail_driver_host.cpp)
+    target_include_directories(quesail-driver-host PRIVATE src/core)
+    target_link_libraries(quesail-driver-host PRIVATE quesail_core)
 endif()

@@ -245,7 +245,20 @@ flowchart TB
 
 ---
 
-## 九、一句话总结
+## 九、四大波次收官状态与实测指标（2026-12-31）
+
+四个演进波次（Wave A–D）已在主分支逐波完成验证并合入，以下为实测前后对比：
+
+| 波次 | 对应支柱 | 核心交付 | 提交 | 关键实测指标 |
+| --- | --- | --- | --- | --- |
+| **Wave A** | 支柱三（AI-Native / Verify-in-the-Loop） | Live EXPLAIN/锁风险探测（Stage 2.5）、SHA-256 哈希链不可变审计账本（`LocalStore` 500 条滚动）、`ChangePlanCard` 修复回环 UI、`ChangePlanAuditDialog`、`CommandRegistry -> CapabilityCatalog` 实时同步 | `4df94c5b8` | 6/6 CTest + 26/26 门禁通过 |
+| **Wave B** | 支柱一（复杂度经济学） | 扩展 `EngineManifest` 与 `EngineDialectProfile`（新增 `nosql_extended_family.json`），`data_transfer` / `catalog_filter` / `cluster_probe` / `cluster_broadcast` 等全面表驱动化 | `1bdf13d05` | `EngineManifest` **75 引擎 / 17 家族**；`switch(driver/kind)` **246 → 144**（−41.5%，突破 `< 150` 目标）；36 份遗留文件棘轮收紧 |
+| **Wave C** | 支柱四（Headless Control Plane + Schema-First） | `schemas/rpc/sql_language.json` 新增 8 个 SQL/血缘契约（总计 **15 个生成 RPC**）；拆出 `worker_sql_rpc_handlers.{hpp,cpp}` 与 `worker_sql_analysis_handlers.cpp`；Go `web-api` 委托 `engine.column_lineage`；新增 `DesktopEngineHost`（零改动 `main_window.hpp`） | `76bd7cb0c` | `worker_protocol.cpp` **6,966 → 5,291**（−1,675 行 / −24.0%）；`api.ts` **4,676 → 4,634**；`MainWindow` 冻结 `601/610` |
+| **Wave D** | 支柱一 M4-A（C ABI 插件 + 进程外隔离宿主） | C ABI v1 驱动插件协议（`driver_plugin_abi.hpp`）与惰性清单发现注册表（`DriverPluginRegistry`，启动零 `dlopen`）；真实进程外隔离宿主 `quesail-driver-host` + `OutOfProcessDriverHost`（`DriverIsolationMode::OutOfProcess`）；剥离 `libodbc` 与 `libhiredis` 为按需加载插件（`QUESAIL_DYNAMIC_NATIVE_DRIVERS`） | 待本提交合入 | `libquesail_core.dylib` 急切动态依赖 **28 → 26**（彻底移除 `libodbc.2.dylib` 与 `libhiredis.1.5.0.dylib`）；`Database` 虚函数锁定 `33/33`；12/12 CTest 通过（含 `quesail-driver-plugin-host` 进程外执行与崩溃恢复验证） |
+
+---
+
+## 十、一句话总结
 
 Quesail 的下一阶段升维，不在于“继续堆砌更多菜单和 Pane”，而在于完成三个根本转变：
 

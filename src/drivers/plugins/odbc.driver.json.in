@@ -1,0 +1,8 @@
+{
+  "abiVersion": 1,
+  "pluginId": "quesail.driver.odbc",
+  "displayName": "Microsoft ODBC Driver (SQL Server)",
+  "pluginVersion": "1.0.0",
+  "library": "@PLUGIN_LIBRARY_FILE@",
+  "drivers": ["sqlserver"]
+}
