@@ -2,12 +2,15 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "data_generator_multi_table.hpp"
 
+#include "catalog_node_context.hpp"
+#include "catalog_surface_spec.hpp"
 #include "data_generator_rule_helpers.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/data_generation.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/result_export.hpp"
 
+#include <QComboBox>
 #include <QJsonDocument>
 #include <QSet>
 #include <QSignalBlocker>
@@ -47,32 +50,17 @@ int columnIdxInTable(const quesail::TableDefinition &def,
 } // namespace
 
 bool driverHasDatabaseAndSchema(quesail::DatabaseKind driver) {
-    using K = quesail::DatabaseKind;
-    if (quesail::usesNativePostgres(driver) ||
-        quesail::usesPostgresCompatibleSql(driver) ||
-        driver == K::SQLServer ||
-        driver == K::DuckDb ||
-        driver == K::Snowflake ||
-        driver == K::Redshift ||
-        driver == K::CockroachDb ||
-        driver == K::YugabyteDb ||
-        driver == K::Vertica ||
-        driver == K::Synapse ||
-        driver == K::FabricWarehouse) {
-        return true;
-    }
-    return false;
+    quesail::ConnectionProfile probe;
+    probe.driver = driver;
+    const auto spec = quesail::scopeNamespaceSpec(probe);
+    return spec.hasDatabase && spec.hasSchema;
 }
 
 bool driverIsSchemaOnlyScope(quesail::DatabaseKind driver) {
-    using K = quesail::DatabaseKind;
-    return quesail::usesOracleSql(driver) ||
-           quesail::usesSchemaOnlyJdbc(driver) ||
-           driver == K::Dameng ||
-           driver == K::Db2 ||
-           driver == K::SapHana ||
-           driver == K::Informix ||
-           driver == K::GBase8s;
+    quesail::ConnectionProfile probe;
+    probe.driver = driver;
+    const auto spec = quesail::scopeNamespaceSpec(probe);
+    return spec.hasSchema && !spec.hasDatabase;
 }
 
 QString formatDataGeneratorTabTitle(bool multiMode,
@@ -124,14 +112,7 @@ GeneratorNavigationContext resolveNavigationGeneratorContext(
     if (!item)
         return ctx;
 
-    // Collect profileId from item or nearest ancestor.
-    for (QTreeWidgetItem *cur = item; cur; cur = cur->parent()) {
-        const QString pid = cur->data(0, Qt::UserRole).toString().trimmed();
-        if (!pid.isEmpty()) {
-            ctx.profileId = pid;
-            break;
-        }
-    }
+    ctx.profileId = resolveProfileIdFromTreeItem(item);
     if (ctx.profileId.isEmpty())
         return ctx;
 
@@ -142,13 +123,11 @@ GeneratorNavigationContext resolveNavigationGeneratorContext(
         return ctx;
     }
 
-    // Walk up from selected item to gather database, schema, and table/collection/index.
+    const auto base = resolveCatalogNodeFromTreeItem(item);
+    ctx.node.database = base.database;
+    ctx.node.schema = base.schema;
     for (QTreeWidgetItem *cur = item; cur; cur = cur->parent()) {
         const auto node = cur->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
-        if (ctx.node.database.isEmpty() && !node.database.isEmpty())
-            ctx.node.database = node.database;
-        if (ctx.node.schema.isEmpty() && !node.schema.isEmpty())
-            ctx.node.schema = node.schema;
         if (ctx.node.object.isEmpty()) {
             if (node.kind == QLatin1String("table") ||
                 node.kind == QLatin1String("mongoCollection") ||
@@ -580,6 +559,121 @@ quesail::QueryResult documentsToQueryResult(const QVector<quesail::DocumentField
         res.rows.push_back(std::move(row));
     }
     return res;
+}
+
+void populateScopeSelectWithFallback(
+    QComboBox *scopeSelect,
+    const QVector<quesail::CatalogNode> &scopes,
+    const QString &desiredScope,
+    bool schemaOnly,
+    const std::function<QString(const quesail::CatalogNode &)> &labelFn) {
+    if (!scopeSelect)
+        return;
+    const QString wanted = desiredScope.trimmed();
+    const QSignalBlocker blocker(scopeSelect);
+    scopeSelect->clear();
+    int exactIdx = -1;
+    int foldedIdx = -1;
+    for (int i = 0; i < int(scopes.size()); ++i) {
+        const auto &s = scopes.at(i);
+        const QString label = labelFn ? labelFn(s) : (!s.schema.isEmpty() ? s.schema : (!s.database.isEmpty() ? s.database : s.name));
+        scopeSelect->addItem(label, QVariant::fromValue(s));
+        if (!wanted.isEmpty()) {
+            if (exactIdx < 0 &&
+                (s.database == wanted || s.schema == wanted || s.name == wanted || label == wanted)) {
+                exactIdx = i;
+            } else if (foldedIdx < 0 &&
+                       (s.database.compare(wanted, Qt::CaseInsensitive) == 0 ||
+                        s.schema.compare(wanted, Qt::CaseInsensitive) == 0 ||
+                        s.name.compare(wanted, Qt::CaseInsensitive) == 0 ||
+                        label.compare(wanted, Qt::CaseInsensitive) == 0)) {
+                foldedIdx = i;
+            }
+        }
+    }
+    int matchIdx = exactIdx >= 0 ? exactIdx : foldedIdx;
+    if (matchIdx < 0 && !wanted.isEmpty()) {
+        quesail::CatalogNode fallback;
+        fallback.kind = schemaOnly ? QStringLiteral("schema") : QStringLiteral("database");
+        if (schemaOnly) fallback.schema = wanted;
+        else fallback.database = wanted;
+        fallback.name = wanted;
+        scopeSelect->addItem(wanted, QVariant::fromValue(fallback));
+        matchIdx = scopeSelect->count() - 1;
+    }
+    if (matchIdx >= 0)
+        scopeSelect->setCurrentIndex(matchIdx);
+}
+
+void populateSchemaSelectWithFallback(
+    QComboBox *schemaSelect,
+    const QVector<quesail::CatalogNode> &schemas,
+    const quesail::CatalogNode &dbNode,
+    const QString &desiredSchema) {
+    if (!schemaSelect)
+        return;
+    const QString wanted = desiredSchema.trimmed();
+    const QSignalBlocker blocker(schemaSelect);
+    schemaSelect->clear();
+    schemaSelect->addItem(quesail::trText(QStringLiteral("全部 Schema")), QVariant::fromValue(quesail::CatalogNode{}));
+    int exactIdx = -1;
+    int foldedIdx = -1;
+    for (int i = 0; i < int(schemas.size()); ++i) {
+        auto s = schemas.at(i);
+        const QString label = !s.schema.isEmpty() ? s.schema : s.name;
+        if (s.database.isEmpty())
+            s.database = dbNode.database;
+        if (s.schema.isEmpty())
+            s.schema = label;
+        schemaSelect->addItem(label, QVariant::fromValue(s));
+        if (!wanted.isEmpty()) {
+            if (exactIdx < 0 && (s.schema == wanted || s.name == wanted || label == wanted)) {
+                exactIdx = i + 1;
+            } else if (foldedIdx < 0 &&
+                       (s.schema.compare(wanted, Qt::CaseInsensitive) == 0 ||
+                        s.name.compare(wanted, Qt::CaseInsensitive) == 0 ||
+                        label.compare(wanted, Qt::CaseInsensitive) == 0)) {
+                foldedIdx = i + 1;
+            }
+        }
+    }
+    int matchIdx = exactIdx >= 0 ? exactIdx : foldedIdx;
+    if (matchIdx < 0 && !wanted.isEmpty()) {
+        quesail::CatalogNode fallback;
+        fallback.kind = QStringLiteral("schema");
+        fallback.database = dbNode.database;
+        fallback.schema = wanted;
+        fallback.name = wanted;
+        schemaSelect->addItem(wanted, QVariant::fromValue(fallback));
+        matchIdx = schemaSelect->count() - 1;
+    }
+    schemaSelect->setCurrentIndex(matchIdx >= 0 ? matchIdx : 0);
+}
+
+bool generatorScopeMatchesActiveNode(
+    const quesail::CatalogNode &activeNode,
+    const quesail::CatalogNode &selectedDb,
+    const quesail::CatalogNode &selectedSchema,
+    bool twoLevel,
+    bool schemaOnly) {
+    if (activeNode.object.trimmed().isEmpty())
+        return false;
+    if (schemaOnly) {
+        const QString target = !activeNode.schema.isEmpty() ? activeNode.schema : activeNode.database;
+        const QString sel = !selectedDb.schema.isEmpty() ? selectedDb.schema : (!selectedDb.database.isEmpty() ? selectedDb.database : selectedDb.name);
+        return !target.isEmpty() && target.compare(sel, Qt::CaseInsensitive) == 0;
+    }
+    const QString dbTarget = activeNode.database.trimmed();
+    const QString dbSel = (!selectedDb.database.isEmpty() ? selectedDb.database : selectedDb.name).trimmed();
+    if (!dbTarget.isEmpty() && dbTarget.compare(dbSel, Qt::CaseInsensitive) != 0)
+        return false;
+    if (twoLevel) {
+        const QString schTarget = activeNode.schema.trimmed();
+        const QString schSel = (!selectedSchema.schema.isEmpty() ? selectedSchema.schema : selectedSchema.name).trimmed();
+        if (!schTarget.isEmpty() && !schSel.isEmpty() && schTarget.compare(schSel, Qt::CaseInsensitive) != 0)
+            return false;
+    }
+    return true;
 }
 
 } // namespace quesail::ui

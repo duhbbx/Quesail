@@ -1,4 +1,5 @@
 #include "main_window.hpp"
+#include "catalog_node_context.hpp"
 #include "navigation_pane.hpp"
 #include "components.hpp"
 #include "er_pane.hpp"
@@ -186,8 +187,8 @@ void MainWindow::openErProject() {
 }
 
 void MainWindow::importErProject(QTreeWidgetItem* context) {
-    const auto selectedId = context ? context->data(0,Qt::UserRole).toString() : QString{};
-    const auto node = context ? context->data(0,Qt::UserRole+2).value<quesail::CatalogNode>() : quesail::CatalogNode{};
+    const auto selectedId = ui::resolveProfileIdFromTreeItem(context);
+    const auto node = ui::resolveCatalogNodeFromTreeItem(context);
     importErProject(selectedId, node);
 }
 

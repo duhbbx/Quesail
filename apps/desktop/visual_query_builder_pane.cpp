@@ -1,4 +1,5 @@
 #include "visual_query_builder_pane.hpp"
+#include "catalog_node_context.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/database_tools.hpp"
 #include "components.hpp"
@@ -1327,18 +1328,7 @@ void VisualQueryBuilderPane::startLoadSchemasAndTables(const quesail::Connection
                         for (const auto &node : dbNodes)
                             schemas << node.name;
                     } else {
-                        quesail::CatalogNode targetDb = dbNodes.first();
-                        for (const auto &node : dbNodes) {
-                            if (!profile.database.isEmpty() &&
-                                node.name.compare(profile.database, Qt::CaseInsensitive) == 0) {
-                                targetDb = node;
-                                break;
-                            }
-                            if (!quesail::isSystemCatalogNode(profile.driver, node)) {
-                                targetDb = node;
-                                break;
-                            }
-                        }
+                        const quesail::CatalogNode targetDb = quesail::ui::pickPreferredDatabaseNode(dbNodes, profile.database, profile.driver);
                         const auto schRes = quesail::loadCatalog(*db, profile, targetDb, cancel);
                         if (!schRes.error.isEmpty())
                             throw std::runtime_error(schRes.error.toStdString());
@@ -1422,9 +1412,7 @@ void VisualQueryBuilderPane::startLoadSchemasAndTables(const quesail::Connection
                 self->syncingUi_ = true;
                 self->schemaSelect_->clear();
                 self->schemaSelect_->addItems(schemas);
-                const int idx = self->schemaSelect_->findText(selectedSchema, Qt::MatchFixedString);
-                if (idx >= 0)
-                    self->schemaSelect_->setCurrentIndex(idx);
+                quesail::ui::selectOrInsertFallbackText(self->schemaSelect_, selectedSchema);
                 self->syncingUi_ = false;
             }
             self->currentSchema_ = self->schemaSelect_->currentText().trimmed();

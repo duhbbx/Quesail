@@ -1,5 +1,6 @@
 #include "bi_dashboard_dialogs.hpp"
 #include "bi_dashboard_pane.hpp"
+#include "catalog_node_context.hpp"
 #include "catalog_surface_spec.hpp"
 #include "scope_catalog_service.hpp"
 #include "main_window_internal.hpp"
@@ -1370,8 +1371,7 @@ void MainWindow::openWorkspaceUsagesDialog(const QString &objectName,
     dialog.exec();
 }
 void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
-    auto node = item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
-    auto id = item->data(0, Qt::UserRole).toString();
+    auto node = quesail::ui::resolveCatalogNodeFromTreeItem(item); auto id = quesail::ui::resolveProfileIdFromTreeItem(item);
     for (const auto &p : profiles_)
         if (p.id == id) {
             if (node.kind=="redisKey" && quesail::isRedisFamily(p.driver)) {
@@ -1628,10 +1628,8 @@ void MainWindow::handleTableStructureSaved(const QString &id, const quesail::Cat
 }
 
 void MainWindow::openTableDesigner(QTreeWidgetItem *item, bool existing) {
-    if (!item)
-        return;
-    openTableDesigner(item->data(0, Qt::UserRole).toString(),
-                      item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>(), existing);
+    if (!item) return;
+    openTableDesigner(quesail::ui::resolveProfileIdFromTreeItem(item), quesail::ui::resolveCatalogNodeFromTreeItem(item), existing);
 }
 void MainWindow::openTableDesigner(const QString &id, quesail::CatalogNode n, bool existing) {
     if (existing ? n.kind != "table"

@@ -32,11 +32,14 @@ ScopeNamespaceSpec scopeNamespaceSpec(const ConnectionProfile &profile) {
 
     const bool sparkCatalog = usesSparkObjectDialect(d);
     const bool postgresDbCatalogJdbc = usesPostgresDatabaseCatalogJdbc(d);
+    const bool explicitTwoLevelAnalytics =
+        d == K::Redshift || d == K::Vertica || d == K::Synapse ||
+        d == K::FabricWarehouse || d == K::Netezza || d == K::Hologres;
     const bool explicitRootSchema =
         d == K::DuckDb || d == K::Oracle || d == K::OceanBaseOracle ||
         d == K::Dameng || d == K::YashanDb || d == K::MogDb || d == K::IvorySql;
     const bool rootSchemaJdbc =
-        d != K::Kylin && !sparkCatalog &&
+        d != K::Kylin && !sparkCatalog && !explicitTwoLevelAnalytics &&
         (usesSchemaAtConnection(d) || isManualJdbc(d)) &&
         !hasGaussDatabaseNode(d) && d != K::Snowflake &&
         d != K::DatabricksSql && !postgresDbCatalogJdbc && !isInterSystems(d);
@@ -55,8 +58,8 @@ ScopeNamespaceSpec scopeNamespaceSpec(const ConnectionProfile &profile) {
     }
 
     if (usesNativePostgres(d) || postgresDbCatalogJdbc || usesGaussCatalog(d) ||
-        hasGaussDatabaseNode(d) || d == K::SQLServer || d == K::Db2 ||
-        d == K::Snowflake || d == K::DatabricksSql || isTrinoFamily(d) ||
+        hasGaussDatabaseNode(d) || explicitTwoLevelAnalytics || d == K::SQLServer ||
+        d == K::Db2 || d == K::Snowflake || d == K::DatabricksSql || isTrinoFamily(d) ||
         isInterSystems(d) || sparkCatalog || d == K::CockroachDb ||
         d == K::YugabyteDb || d == K::TimescaleDb || isSpanner(d) ||
         d == K::KwDb || d == K::Kylin || isGenericJdbc(d)) {

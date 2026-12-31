@@ -1,3 +1,4 @@
+#include "catalog_node_context.hpp"
 #include "catalog_surface_spec.hpp"
 #include "navigation_pane.hpp"
 #include "duckdb_navigation_helpers.hpp"
@@ -2070,8 +2071,7 @@ NavigationPane::addCatalogItem(QTreeWidgetItem *parent, const QString &id,
         parent->insertChild((insertRow >= 0 && insertRow <= parent->childCount()) ? insertRow : catalogInsertionRow(parent, node), item);
     if (node.kind != "connection")
         item->setFlags(item->flags() & ~Qt::ItemIsDragEnabled);
-    item->setData(0, ProfileRole, id);
-    item->setData(0, CatalogRole, QVariant::fromValue(node));
+    item->setData(0, ProfileRole, id); item->setData(0, CatalogRole, QVariant::fromValue(quesail::ui::inheritCatalogScopeFromParent(node, parent, CatalogRole)));
     item->setData(0, RequestRole, QUuid::createUuid().toString());
     if ((node.kind == "function" || node.kind == "procedure") &&
         !node.key.isEmpty())
@@ -2221,7 +2221,7 @@ auto childIdentity(const quesail::CatalogNode &node) {
 }
 } // namespace
 void NavigationPane::reconcileCatalogChildren(QTreeWidgetItem *parent, const QVector<quesail::CatalogNode> &nodes, bool truncated) {
-    auto children = nodes;
+    auto children = nodes; for (auto &child : children) child = quesail::ui::inheritCatalogScopeFromParent(std::move(child), parent, CatalogRole);
     const auto parentNode = parent->data(0,CatalogRole).value<quesail::CatalogNode>();
     const auto parentProfile = parent->data(0,ProfileRole).toString();
     const auto profile = std::find_if(profiles_.cbegin(),profiles_.cend(),[&](const auto &p){return p.id == parentProfile;});
@@ -2236,8 +2236,7 @@ void NavigationPane::reconcileCatalogChildren(QTreeWidgetItem *parent, const QVe
     });
     const bool suppressPaint = children.size() >= 32 && tree_ && tree_->updatesEnabled();
     if (suppressPaint) tree_->setUpdatesEnabled(false);
-    const auto restorePaint = qScopeGuard([this, suppressPaint] { if (suppressPaint && tree_) tree_->setUpdatesEnabled(true); });
-    using Identity = decltype(childIdentity(quesail::CatalogNode{}));
+    const auto restorePaint = qScopeGuard([this, suppressPaint] { if (suppressPaint && tree_) tree_->setUpdatesEnabled(true); }); using Identity = decltype(childIdentity(quesail::CatalogNode{}));
     std::multimap<Identity, QTreeWidgetItem *> current;
     for (int i = parent->childCount() - 1; i >= 0; --i) {
         auto *child = parent->child(i);

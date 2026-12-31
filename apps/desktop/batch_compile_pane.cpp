@@ -2,6 +2,7 @@
 
 #include "background_job.hpp"
 #include "batch_compile_controls.hpp"
+#include "catalog_node_context.hpp"
 #include "catalog_surface_spec.hpp"
 #include "compile_error_locator.hpp"
 #include "components.hpp"
@@ -805,7 +806,9 @@ void BatchCompilePane::onConnectionChanged() {
             databaseSelect_->findData(profileOpt->database) < 0)
             databaseSelect_->addItem(profileOpt->database, profileOpt->database);
         const QString preferredDb = wholeConn ? QString{} : (!pendingDatabase_.isEmpty() ? pendingDatabase_ : profileOpt->database);
-        const int dbIdx = preferredDb.isEmpty() ? 0 : databaseSelect_->findData(preferredDb);
+        if (!preferredDb.isEmpty() && quesail::ui::findComboDataCaseInsensitive(databaseSelect_, preferredDb) < 0)
+            databaseSelect_->addItem(preferredDb, preferredDb);
+        const int dbIdx = preferredDb.isEmpty() ? 0 : quesail::ui::findComboDataCaseInsensitive(databaseSelect_, preferredDb);
         databaseSelect_->setCurrentIndex(dbIdx >= 0 ? dbIdx : 0);
         pendingDatabase_.clear();
     } else {
@@ -929,7 +932,9 @@ bool BatchCompilePane::loadScopeCatalog(ScopeStage stage, bool preserveSelection
             const QString preferredDb = preserveSelection ? dbName
                 : (!guarded->pendingDatabase_.isEmpty() ? guarded->pendingDatabase_ : authed.database);
             if (!preserveSelection) guarded->pendingDatabase_.clear();
-            const int sel = preferredDb.isEmpty() ? 0 : guarded->databaseSelect_->findData(preferredDb);
+            if (!preferredDb.isEmpty() && quesail::ui::findComboDataCaseInsensitive(guarded->databaseSelect_, preferredDb) < 0)
+                guarded->databaseSelect_->addItem(preferredDb, preferredDb);
+            const int sel = preferredDb.isEmpty() ? 0 : quesail::ui::findComboDataCaseInsensitive(guarded->databaseSelect_, preferredDb);
             guarded->databaseSelect_->setCurrentIndex(sel >= 0 ? sel : 0);
             guarded->updateSummaryAndActions();
             if (caps.hasSchema && !guarded->currentDatabaseName().isEmpty()) {

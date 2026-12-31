@@ -1,3 +1,4 @@
+#include "catalog_node_context.hpp"
 #include "quesail/postgres_routine.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/package_design.hpp"
@@ -312,12 +313,12 @@ void MainWindow::chooseMySqlDebugCopy(SourcePane *pane) {
 
 void MainWindow::openSource(QTreeWidgetItem* item, bool existing) {
     if (!item) return;
-    auto node = item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
+    auto node = quesail::ui::resolveCatalogNodeFromTreeItem(item);
     if (!existing && (node.kind == "views" || node.kind == "materializedViews" ||
                       node.kind == "functions" || node.kind == "procedures" || node.kind == "triggers" || node.kind == "sequences" || node.kind=="packages" || node.kind=="tdRsmas" ||
                       node.kind=="streamSources" || node.kind=="streamSinks"))
         node.kind.chop(1);
-    openSource(item->data(0, Qt::UserRole).toString(), std::move(node), existing);
+    openSource(quesail::ui::resolveProfileIdFromTreeItem(item), std::move(node), existing);
 }
 
 void MainWindow::openSource(const QString& id, quesail::CatalogNode node, bool existing) {
@@ -826,8 +827,7 @@ void MainWindow::changeObject(const QString& id, const quesail::CatalogNode& nod
 }
 
 void MainWindow::dropSource(QTreeWidgetItem* item) {
-    if (item) changeObject(item->data(0, Qt::UserRole).toString(),
-        item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>(), quesail::CatalogObjectChange::Drop);
+    if (item) changeObject(quesail::ui::resolveProfileIdFromTreeItem(item), quesail::ui::resolveCatalogNodeFromTreeItem(item), quesail::CatalogObjectChange::Drop);
 }
 namespace {
 void showRoutineCall(QWidget* parent, const quesail::ConnectionProfile& connection,

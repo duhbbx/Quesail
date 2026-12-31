@@ -455,7 +455,7 @@ void DataGeneratorPane::buildUi() {
     relGrid->addWidget(relCommitMode_, 1, 3, 1, 2);
     turboBar_ = new DataGeneratorTurboBar(relPage);
     turboBar_->setExportLoaderHandler([this] { const auto prof = resolveSelectedProfile(false); if (!prof || !relTableLoaded_ || !relTableDef_) { quesail::ui::MessageDialog::warning(this, trText(QStringLiteral("请先读取目标表结构")), trText(QStringLiteral("导出高速装载包前，请先选择连接与目标表并读取结构。"))); return; } DataGeneratorTurboBar::showExportLoaderBundleDialog(this, *prof, *relTableDef_, quesail::ui::collectRelationalRulesFromTable(fieldsTable_), buildRelationalTask(false).generation); });
-    relGrid->addWidget(turboBar_, 1, 5, 1, 4);
+    relGrid->addWidget(turboBar_, 2, 0, 1, 9);
 
     relMultiTablePanel_ = new QWidget(relPage);
     relMultiTablePanel_->setObjectName(QStringLiteral("dgRelMultiTablePanel"));
@@ -508,7 +508,7 @@ void DataGeneratorPane::buildUi() {
     multiLayout->addWidget(relMultiOrderHint_);
 
     relMultiTablePanel_->setVisible(false);
-    relGrid->addWidget(relMultiTablePanel_, 2, 0, 1, 9);
+    relGrid->addWidget(relMultiTablePanel_, 3, 0, 1, 9);
     configStack_->addWidget(relPage);
 
     // Page 1: Elasticsearch / OpenSearch
@@ -969,26 +969,24 @@ void DataGeneratorPane::configureTarget(const QString &profileId, const quesail:
         }
     }
     const auto drv = currentDriver();
-    if (quesail::ui::driverIsSchemaOnlyScope(drv)) {
-        pendingDesiredScope_ = !node.schema.isEmpty() ? node.schema : node.database;
-        pendingDesiredSchema_.clear();
-    } else if (quesail::ui::driverHasDatabaseAndSchema(drv)) {
-        pendingDesiredScope_ = node.database;
-        pendingDesiredSchema_ = node.schema;
-    } else {
-        pendingDesiredScope_ = !node.database.isEmpty() ? node.database : node.schema;
-        pendingDesiredSchema_.clear();
-    }
+    const bool schemaOnly = quesail::ui::driverIsSchemaOnlyScope(drv);
+    const bool twoLevel = quesail::ui::driverHasDatabaseAndSchema(drv);
+    if (schemaOnly) { pendingDesiredScope_ = !node.schema.isEmpty() ? node.schema : node.database; pendingDesiredSchema_.clear(); }
+    else if (twoLevel) { pendingDesiredScope_ = node.database; pendingDesiredSchema_ = node.schema; }
+    else { pendingDesiredScope_ = !node.database.isEmpty() ? node.database : node.schema; pendingDesiredSchema_.clear(); }
     activeNode_ = node;
     pendingDesiredObject_ = node.object;
-    if (!node.object.isEmpty() && relGenMode_) {
+    if (relGenMode_) {
         const QSignalBlocker modeBlocker(relGenMode_);
-        const int sIdx = relGenMode_->findData(QStringLiteral("single"));
-        if (sIdx >= 0) relGenMode_->setCurrentIndex(sIdx);
+        const bool wantMulti = node.object.isEmpty() && (node.kind == QLatin1String("tables") || node.kind == QLatin1String("schema") || node.kind == QLatin1String("database"));
+        if (const int mIdx = relGenMode_->findData(wantMulti ? QStringLiteral("multi") : QStringLiteral("single")); mIdx >= 0 && (!node.object.isEmpty() || wantMulti)) relGenMode_->setCurrentIndex(mIdx);
     }
+    if (authenticateIfNeeded && !currentProfileId().isEmpty()) (void)resolveSelectedProfile(true);
+    const QString preDb = pendingDesiredScope_, preSch = pendingDesiredSchema_;
     onConnectionChanged();
+    if (!preDb.isEmpty() && scopeSelect_) { quesail::CatalogNode sn; sn.kind = schemaOnly ? QStringLiteral("schema") : QStringLiteral("database"); if (schemaOnly) sn.schema = preDb; else sn.database = preDb; sn.name = preDb; quesail::ui::populateScopeSelectWithFallback(scopeSelect_, {sn}, preDb, schemaOnly, generatorScopeLabel); }
+    if (twoLevel && !preSch.isEmpty() && schemaSelect_) { quesail::CatalogNode dn; dn.kind = QStringLiteral("database"); dn.database = preDb; dn.name = preDb; quesail::CatalogNode shn; shn.kind = QStringLiteral("schema"); shn.database = preDb; shn.schema = preSch; shn.name = preSch; quesail::ui::populateSchemaSelectWithFallback(schemaSelect_, {shn}, dn, preSch); }
     emitTabTitle();
-
     if (!node.object.isEmpty()) {
         const QSignalBlocker objBlocker(objectSelect_);
         objectSelect_->addItem(node.object, QVariant::fromValue(node));
@@ -1122,49 +1120,34 @@ void DataGeneratorPane::updateEngineUi() {
 }
 
 void DataGeneratorPane::onScopeChanged() {
-    ++schemaListRequestSeq_;
-    ++objectRequestSeq_;
-    ++schemaRequestSeq_;
-    ++multiTableRequestSeq_;
-    loadingSchema_ = false;
-    sortingMultiTables_ = false;
-    activeSchemaRequestKey_.clear();
-    relAvailableTables_.clear();
-    relCachedTableDefs_.clear();
-    multiTableRuleOverrides_.clear();
-    editingMultiTableKey_.clear();
-    multiTableSelectionTouched_ = false;
-    lastMultiTableHasCycles_ = false;
-    lastMultiTableCycleTables_.clear();
-    syncMultiTableListFromAvailable();
-    emitTabTitle();
-    if (currentTargetKind() == quesail::DataGenerationTargetKind::Elasticsearch)
-        return;
-    if (currentTargetKind() == quesail::DataGenerationTargetKind::Relational &&
-        quesail::ui::driverHasDatabaseAndSchema(currentDriver())) {
-        const QString desiredSchema = std::exchange(pendingDesiredSchema_, {});
-        loadSchemasAsync(desiredSchema);
-        return;
+    ++schemaListRequestSeq_; ++objectRequestSeq_; ++multiTableRequestSeq_;
+    const auto drv = currentDriver();
+    const auto dbSel = scopeSelect_ ? scopeSelect_->currentData().value<quesail::CatalogNode>() : quesail::CatalogNode{};
+    const auto schSel = (schemaSelect_ && schemaSelect_->isVisible()) ? schemaSelect_->currentData().value<quesail::CatalogNode>() : quesail::CatalogNode{};
+    if (!quesail::ui::generatorScopeMatchesActiveNode(activeNode_, dbSel, schSel, quesail::ui::driverHasDatabaseAndSchema(drv), quesail::ui::driverIsSchemaOnlyScope(drv))) {
+        ++schemaRequestSeq_; loadingSchema_ = false; activeSchemaRequestKey_.clear();
     }
-    const QString desiredObject = std::exchange(pendingDesiredObject_, {});
-    loadObjectsAsync(desiredObject);
+    sortingMultiTables_ = false; relAvailableTables_.clear(); relCachedTableDefs_.clear();
+    multiTableRuleOverrides_.clear(); editingMultiTableKey_.clear(); multiTableSelectionTouched_ = false;
+    lastMultiTableHasCycles_ = false; lastMultiTableCycleTables_.clear();
+    syncMultiTableListFromAvailable(); emitTabTitle();
+    if (currentTargetKind() == quesail::DataGenerationTargetKind::Elasticsearch) return;
+    if (currentTargetKind() == quesail::DataGenerationTargetKind::Relational && quesail::ui::driverHasDatabaseAndSchema(drv)) { loadSchemasAsync(std::exchange(pendingDesiredSchema_, {})); return; }
+    loadObjectsAsync(std::exchange(pendingDesiredObject_, {}));
 }
 
 void DataGeneratorPane::onSchemaFilterChanged() {
-    ++objectRequestSeq_;
-    ++schemaRequestSeq_;
-    ++multiTableRequestSeq_;
-    loadingSchema_ = false;
-    sortingMultiTables_ = false;
-    activeSchemaRequestKey_.clear();
-    relAvailableTables_.clear();
-    relCachedTableDefs_.clear();
-    editingMultiTableKey_.clear();
-    multiTableSelectionTouched_ = false;
-    syncMultiTableListFromAvailable();
-    emitTabTitle();
-    const QString desiredObject = std::exchange(pendingDesiredObject_, {});
-    loadObjectsAsync(desiredObject);
+    ++objectRequestSeq_; ++multiTableRequestSeq_;
+    const auto drv = currentDriver();
+    const auto dbSel = scopeSelect_ ? scopeSelect_->currentData().value<quesail::CatalogNode>() : quesail::CatalogNode{};
+    const auto schSel = (schemaSelect_ && schemaSelect_->isVisible()) ? schemaSelect_->currentData().value<quesail::CatalogNode>() : quesail::CatalogNode{};
+    if (!quesail::ui::generatorScopeMatchesActiveNode(activeNode_, dbSel, schSel, quesail::ui::driverHasDatabaseAndSchema(drv), quesail::ui::driverIsSchemaOnlyScope(drv))) {
+        ++schemaRequestSeq_; loadingSchema_ = false; activeSchemaRequestKey_.clear();
+    }
+    sortingMultiTables_ = false; relAvailableTables_.clear(); relCachedTableDefs_.clear();
+    editingMultiTableKey_.clear(); multiTableSelectionTouched_ = false;
+    syncMultiTableListFromAvailable(); emitTabTitle();
+    loadObjectsAsync(std::exchange(pendingDesiredObject_, {}));
 }
 
 void DataGeneratorPane::onTargetObjectChanged() {
@@ -1239,31 +1222,8 @@ void DataGeneratorPane::loadScopesAsync(const QString &desiredScope) {
         Q_UNUSED(targetKind);
         QMetaObject::invokeMethod(qApp, [guard, profileId = profile.id, scopes, desiredScope, error, connSeq]() {
             if (!guard || guard->connectionRequestSeq_ != connSeq || guard->currentProfileId() != profileId) return;
-            const QSignalBlocker blocker(guard->scopeSelect_);
-            guard->scopeSelect_->clear();
-            int exactMatchIdx = -1;
-            int foldedMatchIdx = -1;
-            for (int i = 0; i < scopes.size(); ++i) {
-                const auto &s = scopes.at(i);
-                const QString label = generatorScopeLabel(s);
-                guard->scopeSelect_->addItem(label, QVariant::fromValue(s));
-                if (!desiredScope.isEmpty()) {
-                    if (exactMatchIdx < 0 &&
-                        (s.database == desiredScope || s.schema == desiredScope || label == desiredScope)) {
-                        exactMatchIdx = i;
-                    } else if (foldedMatchIdx < 0 &&
-                               (s.database.compare(desiredScope, Qt::CaseInsensitive) == 0 ||
-                                s.schema.compare(desiredScope, Qt::CaseInsensitive) == 0 ||
-                                label.compare(desiredScope, Qt::CaseInsensitive) == 0)) {
-                        foldedMatchIdx = i;
-                    }
-                }
-            }
-            const int matchIdx = exactMatchIdx >= 0 ? exactMatchIdx : foldedMatchIdx;
-            if (matchIdx >= 0) guard->scopeSelect_->setCurrentIndex(matchIdx);
-            if (!error.isEmpty()) {
-                guard->statusLabel_->setError(quesail::trText(QStringLiteral("读取库列表失败：%1")).arg(error));
-            }
+            quesail::ui::populateScopeSelectWithFallback(guard->scopeSelect_, scopes, desiredScope, quesail::ui::driverIsSchemaOnlyScope(guard->currentDriver()), generatorScopeLabel);
+            if (!error.isEmpty()) guard->statusLabel_->setError(quesail::trText(QStringLiteral("读取库列表失败：%1")).arg(error));
             guard->onScopeChanged();
         }, Qt::QueuedConnection);
     });
@@ -1293,19 +1253,9 @@ void DataGeneratorPane::loadSchemasAsync(const QString &desiredSchema) {
             const auto res = quesail::loadCatalog(*db, scoped, eff, token);
             for (const auto &n : res.nodes) if (n.kind == QLatin1String("schema") && !quesail::isSystemCatalogNode(profile.driver, n)) schemas << n;
         } catch (...) {}
-        QMetaObject::invokeMethod(qApp, [guard, profileId = profile.id, schemas, desiredSchema, seq]() {
+        QMetaObject::invokeMethod(qApp, [guard, profileId = profile.id, schemas, dbNode, desiredSchema, seq]() {
             if (!guard || guard->schemaListRequestSeq_ != seq || guard->currentProfileId() != profileId || !guard->schemaSelect_) return;
-            const QSignalBlocker blocker(guard->schemaSelect_);
-            guard->schemaSelect_->clear();
-            guard->schemaSelect_->addItem(trText(QStringLiteral("全部 Schema")), QVariant::fromValue(quesail::CatalogNode{}));
-            int matchIdx = 0;
-            for (int i = 0; i < int(schemas.size()); ++i) {
-                const auto &s = schemas.at(i);
-                const QString label = !s.schema.isEmpty() ? s.schema : s.name;
-                guard->schemaSelect_->addItem(label, QVariant::fromValue(s));
-                if (!desiredSchema.isEmpty() && (s.schema == desiredSchema || s.schema.compare(desiredSchema, Qt::CaseInsensitive) == 0)) matchIdx = i + 1;
-            }
-            guard->schemaSelect_->setCurrentIndex(matchIdx);
+            quesail::ui::populateSchemaSelectWithFallback(guard->schemaSelect_, schemas, dbNode, desiredSchema);
             guard->onSchemaFilterChanged();
         }, Qt::QueuedConnection);
     });

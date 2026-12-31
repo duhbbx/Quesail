@@ -13,6 +13,7 @@
 #include <QVector>
 #include <functional>
 
+class QComboBox;
 class QTableWidget;
 class QTreeWidgetItem;
 
@@ -107,5 +108,33 @@ quesail::TableDefinition buildSyntheticRelationalTable(const QString &tableName,
 
 quesail::QueryResult documentsToQueryResult(const QVector<quesail::DocumentFieldSpec> &fields,
                                             const QVector<QJsonObject> &docs);
+
+// Populates scopeSelect_ matching desiredScope exactly or case-insensitively;
+// if desiredScope is non-empty and absent from scopes, inserts a fallback entry
+// so selection never silently reverts to index 0.
+void populateScopeSelectWithFallback(
+    QComboBox *scopeSelect,
+    const QVector<quesail::CatalogNode> &scopes,
+    const QString &desiredScope,
+    bool schemaOnly,
+    const std::function<QString(const quesail::CatalogNode &)> &labelFn);
+
+// Populates schemaSelect_ matching desiredSchema across schema/name/label and
+// keeping parent database metadata; inserts a fallback entry if absent instead
+// of reverting to "All Schemas".
+void populateSchemaSelectWithFallback(
+    QComboBox *schemaSelect,
+    const QVector<quesail::CatalogNode> &schemas,
+    const quesail::CatalogNode &dbNode,
+    const QString &desiredSchema);
+
+// Returns true when the currently selected scope/schema matches activeNode,
+// preventing async cascade refills from cancelling an in-flight table schema load.
+bool generatorScopeMatchesActiveNode(
+    const quesail::CatalogNode &activeNode,
+    const quesail::CatalogNode &selectedDb,
+    const quesail::CatalogNode &selectedSchema,
+    bool twoLevel,
+    bool schemaOnly);
 
 } // namespace quesail::ui

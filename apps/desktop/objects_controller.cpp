@@ -1,4 +1,5 @@
 #include "components.hpp"
+#include "catalog_node_context.hpp"
 #include "main_window.hpp"
 #include "navigation_pane.hpp"
 #include "objects_pane.hpp"
@@ -111,7 +112,7 @@ MainWindow::createObjectsPane(const quesail::ConnectionProfile &profile,
 void MainWindow::openObjects(QTreeWidgetItem *item, bool activate) {
   if (!item)
     return;
-  auto node = item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
+  auto node = quesail::ui::resolveCatalogNodeFromTreeItem(item);
   if (node.kind == "redisKeys" || node.kind == "redisDatabase" || node.kind == "redisQuery") {
     if (activate) {
       const auto id = item->data(0, Qt::UserRole).toString();

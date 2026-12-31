@@ -1,5 +1,6 @@
 #include <QStatusBar>
 #include <QVersionNumber>
+#include "catalog_node_context.hpp"
 #include "quesail/dump_config.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/package_design.hpp"
@@ -815,7 +816,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
   using A = quesail::NodeAction;
   auto decoratedCount = menu.actions().size();
   const auto relationKind = [](QTreeWidgetItem *it) -> QString { for (auto *p = it; p; p = p->parent()) { const auto k = p->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>().kind; if (k == "table" || quesail::isSourceRelation(k)) return k; } return {}; };
-  auto actionNode = node; actionNode.kind = kind; for (auto *anc = item; anc && (actionNode.database.isEmpty() || actionNode.schema.isEmpty()); anc = anc->parent()) { const auto a = anc->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>(); if (actionNode.database.isEmpty()) actionNode.database = !a.database.isEmpty() ? a.database : (a.kind == QLatin1String("database") ? a.name : QString{}); if (actionNode.schema.isEmpty()) actionNode.schema = !a.schema.isEmpty() ? a.schema : (a.kind == QLatin1String("schema") ? a.name : QString{}); }
+  auto actionNode = quesail::ui::resolveCatalogNodeFromTreeItem(item); actionNode.kind = kind;
   if ((kind == "column" || kind == "columns") && !actionNode.tableProperties.contains("parentKind")) { const auto pk = relationKind(item); if (!pk.isEmpty()) actionNode.tableProperties["parentKind"] = pk; }
   if (driver==quesail::DatabaseKind::Kylin)
       appendKylinActions(menu,id,actionNode,idle && sourceWritable,refreshSearch);
@@ -831,7 +832,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
           : action == A::RefreshDb2Mqt ? Command::Refresh : Command::Drop;
       const auto title = command == Command::Create ? "新建物化查询表" : command == Command::Edit ? "编辑物化查询表属性"
           : command == Command::Refresh ? "刷新物化查询表" : "删除物化查询表";
-      added = menu.addAction(title, this, [this, id, node, command] { db2MqtDialog(id, node, command); });
+      added = menu.addAction(title, this, [this, id, actionNode, command] { db2MqtDialog(id, actionNode, command); });
       added->setObjectName(command == Command::Create ? "contextNewDb2Mqt" : command == Command::Edit ? "contextEditDb2Mqt"
           : command == Command::Refresh ? "contextRefreshDb2Mqt" : "contextDropDb2Mqt");
       added->setEnabled(idle && sourceWritable);
@@ -840,23 +841,23 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::NewSqlServerIndexedView:
     case A::BuildSqlServerIndexedView: {
       const bool existing = action == A::BuildSqlServerIndexedView;
-      added = menu.addAction(existing ? "建立唯一聚集索引" : "新建索引视图", this, [this, id, node, existing] {
-        openSqlServerIndexedViewPane(id, node, existing);
+      added = menu.addAction(existing ? "建立唯一聚集索引" : "新建索引视图", this, [this, id, actionNode, existing] {
+        openSqlServerIndexedViewPane(id, actionNode, existing);
       });
       added->setObjectName(existing ? "contextBuildSqlServerIndexedView" : "contextNewSqlServerIndexedView");
       added->setEnabled(idle && sourceWritable);
       break;
     }
     case A::MoveDb2Table:
-      added = menu.addAction("迁移表空间", this, [this, id, node] { db2TableMoveDialog(id, node); });
+      added = menu.addAction("迁移表空间", this, [this, id, actionNode] { db2TableMoveDialog(id, actionNode); });
       added->setObjectName("contextMoveDb2Table");
       added->setEnabled(idle && profile != profiles_.cend() && !profile->http.enabled);
       break;
     case A::SetDatabaseTablespace:
       if (profile != profiles_.cend() &&
-          quesail::tablespaceActions(*profile, node).contains(quesail::TablespaceAction::SetDatabaseDefault)) {
-        added = menu.addAction("迁移数据库表空间", this, [this, id, node] {
-          tablespaceDialog(id, node, quesail::TablespaceAction::SetDatabaseDefault);
+          quesail::tablespaceActions(*profile, actionNode).contains(quesail::TablespaceAction::SetDatabaseDefault)) {
+        added = menu.addAction("迁移数据库表空间", this, [this, id, actionNode] {
+          tablespaceDialog(id, actionNode, quesail::TablespaceAction::SetDatabaseDefault);
         });
         added->setEnabled(idle);
       }
@@ -875,8 +876,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
           : operation == Operation::EditOptions ? "编辑表属性"
           : operation == Operation::AddColumn ? "添加字段"
           : operation == Operation::DropColumn ? "删除字段" : "重命名主键字段";
-      added = menu.addAction(title, this, [this, id, node, operation] {
-          cqlTableDialog(id, node, operation);
+      added = menu.addAction(title, this, [this, id, actionNode, operation] {
+          cqlTableDialog(id, actionNode, operation);
       });
       added->setEnabled(idle && sourceWritable);
       break;
@@ -884,8 +885,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::NewCqlView:
     case A::EditCqlView: {
       const bool edit = action == A::EditCqlView;
-      added = menu.addAction(edit ? "编辑物化视图属性" : "新建物化视图", this, [this, id, node, edit] {
-        openCqlViewPane(id, node, edit);
+      added = menu.addAction(edit ? "编辑物化视图属性" : "新建物化视图", this, [this, id, actionNode, edit] {
+        openCqlViewPane(id, actionNode, edit);
       });
       added->setObjectName(edit ? "contextEditCqlView" : "contextNewCqlView");
       added->setEnabled(idle && sourceWritable);
@@ -894,11 +895,11 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::NewCqlIndex:
     case A::DropCqlIndex: {
       const bool drop = action == A::DropCqlIndex;
-      added = menu.addAction(drop ? "删除索引" : "新建索引", this, [this, id, node, drop] {
+      added = menu.addAction(drop ? "删除索引" : "新建索引", this, [this, id, actionNode, drop] {
         if (drop)
-          cqlIndexDialog(id, node, true);
+          cqlIndexDialog(id, actionNode, true);
         else
-          openCqlIndexPane(id, node);
+          openCqlIndexPane(id, actionNode);
       });
       added->setObjectName(drop ? "contextDropCqlIndex" : "contextNewCqlIndex");
       added->setEnabled(idle && !readOnly);
@@ -906,42 +907,42 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     }
     case A::NewTablespace:
       if (profile != profiles_.cend() &&
-          (quesail::tablespaceActions(*profile, node).contains(quesail::TablespaceAction::Create) ||
-           quesail::oceanBaseTablespaceDdlLimited(*profile, node))) {
+          (quesail::tablespaceActions(*profile, actionNode).contains(quesail::TablespaceAction::Create) ||
+           quesail::oceanBaseTablespaceDdlLimited(*profile, actionNode))) {
         const auto meta = quesail::tablespaceSurfaceMeta(profile->driver);
         if (meta.newActionLabel.isEmpty()) break;
-        added = menu.addAction(meta.newActionLabel, this, [this, id, node] {
-          openTablespacePane(id, node, quesail::TablespaceAction::Create);
+        added = menu.addAction(meta.newActionLabel, this, [this, id, actionNode] {
+          openTablespacePane(id, actionNode, quesail::TablespaceAction::Create);
         });
         added->setObjectName("contextNewTablespace");
         added->setEnabled(idle);
       }
       break;
     case A::InnoDbTablespaceTransport:
-      added = menu.addAction("迁移独立表空间", this, [this, id, node] { innoDbTablespaceTransportDialog(id, node); });
+      added = menu.addAction("迁移独立表空间", this, [this, id, actionNode] { innoDbTablespaceTransportDialog(id, actionNode); });
       added->setObjectName("contextInnoDbTablespaceTransport");
       added->setEnabled(idle && sourceWritable);
       break;
-    case A::ManagePartitions: if (profile != profiles_.cend()) quesail::ui::appendPartitionContextActions(menu, this, *profile, node, readOnly, idle, [this, id] { auto f = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &e) { return e.id == id; }); return f == profiles_.cend() ? std::optional<quesail::ConnectionProfile>{} : std::optional<quesail::ConnectionProfile>{*f}; }, [this, id, node] { handleTableStructureSaved(id, node); }); break;
+    case A::ManagePartitions: if (profile != profiles_.cend()) quesail::ui::appendPartitionContextActions(menu, this, *profile, actionNode, readOnly, idle, [this, id] { auto f = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &e) { return e.id == id; }); return f == profiles_.cend() ? std::optional<quesail::ConnectionProfile>{} : std::optional<quesail::ConnectionProfile>{*f}; }, [this, id, actionNode] { handleTableStructureSaved(id, actionNode); }); break;
     case A::ManageTablespace:
       if (profile != profiles_.cend()) {
-        const auto meta = quesail::tablespaceSurfaceMeta(profile->driver); const auto available = quesail::tablespaceActions(*profile, node); const bool isIndex = node.kind == QLatin1String("index");
+        const auto meta = quesail::tablespaceSurfaceMeta(profile->driver); const auto available = quesail::tablespaceActions(*profile, actionNode); const bool isIndex = actionNode.kind == QLatin1String("index");
         const bool hasManageable = meta.readOnlySurface || std::any_of(available.cbegin(), available.cend(), [](quesail::TablespaceAction task) { return task != quesail::TablespaceAction::Create; });
         if (!hasManageable) break;
-        added = addIconAction(menu, Icon::Settings, isIndex ? quesail::trText(QStringLiteral("迁移表空间")) : meta.manageActionLabel, this, [this, id, node, isIndex] { openTablespacePane(id, node, isIndex ? std::optional<quesail::TablespaceAction>{quesail::TablespaceAction::MoveIndex} : std::nullopt); }); added->setObjectName(QStringLiteral("contextManageTablespace")); added->setEnabled(idle);
+        added = addIconAction(menu, Icon::Settings, isIndex ? quesail::trText(QStringLiteral("迁移表空间")) : meta.manageActionLabel, this, [this, id, actionNode, isIndex] { openTablespacePane(id, actionNode, isIndex ? std::optional<quesail::TablespaceAction>{quesail::TablespaceAction::MoveIndex} : std::nullopt); }); added->setObjectName(QStringLiteral("contextManageTablespace")); added->setEnabled(idle);
       }
       break;
     case A::OpenQueryLibrary:
-      added = menu.addAction(node.kind=="queryLibraryFile" ? "打开查询" : "打开查询库", this, [this, id, node] {
-          if (node.kind=="queryLibraryFile") openQueryLibraryFile(id, node.database, node.schema, node.key);
-          else openQueryLibrary(id, node.database, node.schema, node.key);
+      added = menu.addAction(actionNode.kind=="queryLibraryFile" ? "打开查询" : "打开查询库", this, [this, id, actionNode] {
+          if (actionNode.kind=="queryLibraryFile") openQueryLibraryFile(id, actionNode.database, actionNode.schema, actionNode.key);
+          else openQueryLibrary(id, actionNode.database, actionNode.schema, actionNode.key);
       });
       added->setObjectName("contextOpenQueryLibrary");
       break;
     case A::NewSnippet: case A::NewSnippetGroup: case A::RenameSnippetGroup:
     case A::RemoveSnippetGroup: case A::EditSnippet: case A::OpenSnippet:
     case A::ReferenceSnippet: case A::ArchiveSnippet: case A::ArchivedSnippets: case A::ExportSnippet:
-      snippets_->populate(menu,action,id,node);
+      snippets_->populate(menu,action,id,actionNode);
       break;
     case A::GenerateSql: {
       auto *generate = addIconMenu(menu, Icon::Query, "生成 SQL");
@@ -1113,14 +1114,12 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
                              this, [this, id, node] { navigation_->toggleFavoriteTable(id, node); });
       break;
     }
-    case A::ServerAccounts: added = menu.addAction("用户与权限", this, [this, id, node] { openServerAccounts(id,node.database); }); break;
+    case A::ServerAccounts: added = menu.addAction("用户与权限", this, [this, id, actionNode] { openServerAccounts(id,actionNode.database); }); break;
     case A::ServerDashboard: added = menu.addAction("服务器仪表盘", this, [this, id] { openServerDashboard(id); }); added->setObjectName("contextServerDashboard"); break; case A::DbaTools: if (profile != profiles_.cend()) quesail::ui::attachDbaToolsSubmenu(&menu, *profile, this); break;
-    case A::OpenScheduledJobs: added = menu.addAction("计划任务", this, [this, id, node] { openScheduledJobs(id, node, true); }); added->setObjectName("contextScheduledJobs"); break;
-    case A::Connect:
-      menu.addAction(connectAction_);
-      break;
+    case A::OpenScheduledJobs: added = menu.addAction("计划任务", this, [this, id, actionNode] { openScheduledJobs(id, actionNode, true); }); added->setObjectName("contextScheduledJobs"); break;
+    case A::Connect: menu.addAction(connectAction_); break;
     case A::SyncMetadata:
-      added = menu.addAction(quesail::trText(QStringLiteral("同步元数据")), this, [this, id, node] { if (metadata_ && metadata_->forceRefreshScope(id, node.database, node.schema)) status_->setText(quesail::trText(QStringLiteral("正在同步元数据…"))); });
+      added = menu.addAction(quesail::trText(QStringLiteral("同步元数据")), this, [this, id, actionNode] { if (metadata_ && metadata_->forceRefreshScope(id, actionNode.database, actionNode.schema)) status_->setText(quesail::trText(QStringLiteral("正在同步元数据…"))); });
       added->setObjectName("contextSyncMetadata"); added->setEnabled(idle);
       break;
     case A::ViewConnection:
@@ -1147,8 +1146,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::DeleteConnection:
       menu.addAction(removeAction_);
       break;
-    case A::BrowseRedisKeys: added = menu.addAction("浏览 Redis 键", this, [this, id, node] { openRedisBrowser(id, node.database); }); break;
-    case A::FlushRedisDatabase: case A::FlushRedisAllDatabases: { const bool flushAll = action == A::FlushRedisAllDatabases; quesail::ui::addRedisFlushContextAction(menu, this, flushAll, id, node, idle && !readOnly, [this, id] { return connectionController_->authenticatedProfile(id); }, [this, id, flushAll](const QString &dbIdx) { navigation_->queueRefresh(id); for (int i = 0; i < tabs_->count(); ++i) if (auto *p = dynamic_cast<RedisBrowserPane *>(tabs_->widget(i)); p && p->profileId == id && (flushAll || p->database == dbIdx)) p->startScan(); }, [this](const QString &msg) { statusBar()->showMessage(msg, 5000); }); break; }
+    case A::BrowseRedisKeys: added = menu.addAction("浏览 Redis 键", this, [this, id, actionNode] { openRedisBrowser(id, actionNode.database); }); break;
+    case A::FlushRedisDatabase: case A::FlushRedisAllDatabases: { const bool flushAll = action == A::FlushRedisAllDatabases; quesail::ui::addRedisFlushContextAction(menu, this, flushAll, id, actionNode, idle && !readOnly, [this, id] { return connectionController_->authenticatedProfile(id); }, [this, id, flushAll](const QString &dbIdx) { navigation_->queueRefresh(id); for (int i = 0; i < tabs_->count(); ++i) if (auto *p = dynamic_cast<RedisBrowserPane *>(tabs_->widget(i)); p && p->profileId == id && (flushAll || p->database == dbIdx)) p->startScan(); }, [this](const QString &msg) { statusBar()->showMessage(msg, 5000); }); break; }
     case A::OpenSearchWorkbench: {
       QString section = QStringLiteral("overview");
       QString indexName;
@@ -1171,7 +1170,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         section = QStringLiteral("indexes");
         collectionName = node.object;
       }
-      added = menu.addAction("打开 MongoDB 工作台", this, [this, id, section, db = node.database, collectionName] {
+      added = menu.addAction("打开 MongoDB 工作台", this, [this, id, section, db = actionNode.database, collectionName] {
         openMongoWorkbench(id, section, db, collectionName);
       });
       added->setObjectName(QStringLiteral("contextOpenMongoWorkbench"));
@@ -1195,7 +1194,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::OpenGraphWorkbench: {
-      const QString db = (kind == "database" || kind == "nebulaSpace") ? (node.database.isEmpty() ? node.name : node.database) : node.database;
+      const QString db = (kind == "database" || kind == "nebulaSpace") ? (actionNode.database.isEmpty() ? actionNode.name : actionNode.database) : actionNode.database;
       QString initialQuery;
       if (driver == quesail::DatabaseKind::Neo4j && kind == "neoLabel" && !node.object.isEmpty()) {
         QString label = node.object;
@@ -1223,7 +1222,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         section = QStringLiteral("storage");
       }
       const QString label = tsMode ? QStringLiteral("打开时序工作台") : QStringLiteral("打开 OLAP 工作台");
-      added = menu.addAction(label, this, [this, id, section, db = node.database, tableName] {
+      added = menu.addAction(label, this, [this, id, section, db = actionNode.database, tableName] {
         openOlapTsWorkbench(id, section, db, tableName);
       });
       added->setObjectName(QStringLiteral("contextOpenOlapTsWorkbench"));
@@ -1316,8 +1315,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         objectName = "contextDatabaseSearch";
         break;
       }
-      added = menu.addAction(title, this, [this, id, node, handler] {
-        QTimer::singleShot(0, this, [this, id, node, handler] { (this->*handler)(id, node); });
+      added = menu.addAction(title, this, [this, id, actionNode, handler] {
+        QTimer::singleShot(0, this, [this, id, actionNode, handler] { (this->*handler)(id, actionNode); });
       });
       added->setObjectName(objectName);
       if (action == A::EditDatabase)
@@ -1325,18 +1324,18 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::RenameNamespace: {
-      added = menu.addAction(node.kind == QLatin1String("schema") ? QStringLiteral("重命名 Schema") : QStringLiteral("重命名数据库"), this, [this, id, node] { QTimer::singleShot(0, this, [this, id, node] { openRenameNamespaceDialog(id, node); }); });
+      added = menu.addAction(actionNode.kind == QLatin1String("schema") ? QStringLiteral("重命名 Schema") : QStringLiteral("重命名数据库"), this, [this, id, actionNode] { QTimer::singleShot(0, this, [this, id, actionNode] { openRenameNamespaceDialog(id, actionNode); }); });
       added->setObjectName(QStringLiteral("contextRenameNamespace")); added->setEnabled(!readOnly && idle); break;
     }
     case A::CopyDatabase: {
-      const QString copyLabel = quesail::isCqlFamily(driver) ? QStringLiteral("拷贝键空间") : (node.kind == QLatin1String("schema") ? QStringLiteral("拷贝 Schema") : QStringLiteral("拷贝数据库"));
-      added = menu.addAction(copyLabel, this, [this, id, node] { QTimer::singleShot(0, this, [this, id, node] { openDatabaseCopyDialog(id, node); }); });
+      const QString copyLabel = quesail::isCqlFamily(driver) ? QStringLiteral("拷贝键空间") : (actionNode.kind == QLatin1String("schema") ? QStringLiteral("拷贝 Schema") : QStringLiteral("拷贝数据库"));
+      added = menu.addAction(copyLabel, this, [this, id, actionNode] { QTimer::singleShot(0, this, [this, id, actionNode] { openDatabaseCopyDialog(id, actionNode); }); });
       added->setObjectName(QStringLiteral("contextCopyDatabase")); break;
     }
     case A::DumpDatabaseSql: {
       if (quesail::isRedisFamily(driver)) {
-        added=menu.addAction("导出逻辑库",this,[this,id,node] {
-          if (auto* pane=openRedisBrowser(id,node.database,false)) {
+        added=menu.addAction("导出逻辑库",this,[this,id,actionNode] {
+          if (auto* pane=openRedisBrowser(id,actionNode.database,false)) {
             tabs_->setCurrentWidget(pane);
             pane->openTools(RedisToolsPage::DatabaseExport);
           }
@@ -1352,16 +1351,16 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       const bool db2 = driver == quesail::DatabaseKind::Db2;
       dump->setEnabled(quickBackup_.isEmpty() && (!db2 || !readOnly));
       for (bool withData : {true, false}) {
-        if (!quesail::supportsDatabaseSqlDump(driver, node.kind == "schema" || (node.kind == "tables" && !node.schema.isEmpty()), withData)) continue;
-        addIconAction(*dump, withData ? Icon::Tables : Icon::Document, withData ? "结构和数据" : "仅结构", this, [this, id, node, withData] { QTimer::singleShot(0, this, [this, id, node, withData] { dumpDatabaseSql(id, node, withData); }); })->setObjectName(withData ? "dumpDatabaseWithData" : "dumpDatabaseSchemaOnly");
+        if (!quesail::supportsDatabaseSqlDump(driver, actionNode.kind == "schema" || (actionNode.kind == "tables" && !actionNode.schema.isEmpty()), withData)) continue;
+        addIconAction(*dump, withData ? Icon::Tables : Icon::Document, withData ? "结构和数据" : "仅结构", this, [this, id, actionNode, withData] { QTimer::singleShot(0, this, [this, id, actionNode, withData] { dumpDatabaseSql(id, actionNode, withData); }); })->setObjectName(withData ? "dumpDatabaseWithData" : "dumpDatabaseSchemaOnly");
       }
       if (quesail::supportsConfigurableDump(driver)) { dump->addSeparator();
-        addIconAction(*dump, Icon::Settings, "自定义转储配置", this, [this, id, node] { openDumpConfigDialog(id, {node}, true); })->setObjectName("dumpDatabaseConfigured"); }
+        addIconAction(*dump, Icon::Settings, "自定义转储配置", this, [this, id, actionNode] { openDumpConfigDialog(id, {actionNode}, true); })->setObjectName("dumpDatabaseConfigured"); }
       break;
     }
     case A::NamespaceProperties:
-      if (quesail::isRedisFamily(driver)) { added=menu.addAction("逻辑库属性",this,[this,id,node] {
-          if (auto* pane=openRedisBrowser(id,node.database,false)) {
+      if (quesail::isRedisFamily(driver)) { added=menu.addAction("逻辑库属性",this,[this,id,actionNode] {
+          if (auto* pane=openRedisBrowser(id,actionNode.database,false)) {
             tabs_->setCurrentWidget(pane);
             pane->openTools(RedisToolsPage::DatabaseProperties);
           }
@@ -1977,7 +1976,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         if ((driver == quesail::DatabaseKind::MySQL || driver == quesail::DatabaseKind::GBase8a) &&
             object == "materializedView") continue;
         if(object=="sequence" && profile!=profiles_.cend() && !quesail::supportsSequences(*profile))continue;
-        auto target = node;
+        auto target = actionNode;
         target.kind = object;
         addIconAction(*objects, objectKindActionIcon(object), quesail::catalogObjectTypeName(object), this,
                            [this, id, target] { if(target.kind=="sequence") openSequencePane(id,target,false); else openSource(id, target, false); });
@@ -1985,8 +1984,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::NewPackageBody: {
-      added=menu.addAction("新建 / 打开包体",this,[this,id,node]{
-        auto body=node;body.kind="packageBody";body.name="包体";body.expandable=false;
+      added=menu.addAction("新建 / 打开包体",this,[this,id,actionNode]{
+        auto body=actionNode;body.kind="packageBody";body.name="包体";body.expandable=false;
         // Resolve existence in the worker before choosing creation or editing.
         openPackageBody(id,body);
       });
@@ -1996,19 +1995,19 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     }
     case A::NewSequence:
     case A::EditSequence:
-      added = menu.addAction(action == A::NewSequence ? "新建序列" : !quesail::supportsSequenceAlter(driver) || readOnly || node.detail=="TIME" || node.detail=="GROUP" ? "查看序列参数" : "可视化编辑参数", this,
-          [this,id,node,action] { openSequencePane(id,node,action==A::EditSequence); });
+      added = menu.addAction(action == A::NewSequence ? "新建序列" : !quesail::supportsSequenceAlter(driver) || readOnly || actionNode.detail=="TIME" || actionNode.detail=="GROUP" ? "查看序列参数" : "可视化编辑参数", this,
+          [this,id,actionNode,action] { openSequencePane(id,actionNode,action==A::EditSequence); });
       added->setObjectName(action==A::NewSequence ? "contextNewSequence" : "contextEditSequence");
       added->setEnabled(idle && (action==A::EditSequence || sourceWritable));
       added=nullptr;
       break;
     case A::NewSource: {
       if ((kind == "events" || kind == "event") && quesail::supportsMysqlEvents(driver)) {
-        auto *act = menu.addAction("新建事件", this, [this, id, node] {
+        auto *act = menu.addAction("新建事件", this, [this, id, actionNode] {
           quesail::MysqlEventDefinition def;
-          def.database = node.database;
-          def.schema = node.schema;
-          openMysqlEventEditor(id, node, def, nullptr, {});
+          def.database = actionNode.database;
+          def.schema = actionNode.schema;
+          openMysqlEventEditor(id, actionNode, def, nullptr, {});
         });
         act->setObjectName("contextNewEvent");
         act->setEnabled(idle && sourceWritable);
@@ -2016,10 +2015,10 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       }
       if (quesail::isExtendedObjectFolderKind(kind) || quesail::isExtendedObjectKind(kind)) {
         const auto label = quesail::trText(QStringLiteral("新建%1")).arg(quesail::trText(quesail::catalogObjectTypeName(kind)));
-        auto *act = menu.addAction(label, this, [this, id, node, profile] {
+        auto *act = menu.addAction(label, this, [this, id, actionNode, profile] {
           if (profile == profiles_.cend()) return;
-          const auto sql = quesail::extendedObjectCreateTemplate(*profile, node);
-          newQuery(sql, id, node.database, quesail::WorkspaceTabKind::Query, node.schema);
+          const auto sql = quesail::extendedObjectCreateTemplate(*profile, actionNode);
+          newQuery(sql, id, actionNode.database, quesail::WorkspaceTabKind::Query, actionNode.schema);
         });
         act->setObjectName("contextNewExtendedObject");
         act->setEnabled(idle && sourceWritable);
@@ -2045,24 +2044,24 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::EditPackageSplit:
       if (kind == "packages") {
         added = menu.addAction("并排新建包头与包体", this,
-                               [this, id, node] { openNewPackageSplit(id, node); });
+                               [this, id, actionNode] { openNewPackageSplit(id, actionNode); });
         added->setObjectName("contextNewPackageSplit");
         added->setEnabled(idle && sourceWritable);
         added = nullptr;
       } else {
         added = menu.addAction("并排编辑包头与包体", this,
-                               [this, id, node] { openPackageSplit(id, node); });
+                               [this, id, actionNode] { openPackageSplit(id, actionNode); });
         added->setObjectName("contextEditPackageSplit");
       }
       break;
     case A::EditSource:
       if (kind == "event") {
-        added = menu.addAction("编辑事件", this, [this, id, node] { openMysqlEventList(id, node, true); });
+        added = menu.addAction("编辑事件", this, [this, id, actionNode] { openMysqlEventList(id, actionNode, true); });
       } else if (quesail::isExtendedObjectKind(kind)) {
-        added = menu.addAction("编辑定义", this, [this, id, node] { openExtendedObjectEditor(id, node); });
+        added = menu.addAction("编辑定义", this, [this, id, actionNode] { openExtendedObjectEditor(id, actionNode); });
         added->setObjectName("contextEditExtendedObject"); added->setEnabled(idle && sourceWritable);
       } else {
-        added = menu.addAction(quesail::isPackageMember(node)?"编辑所属包体":kind=="sequence"?"编辑定义":kind=="materializedView" && quesail::supportsMaterializedViewRevision(driver)?"打开定义 / 另存新版":"设计 / 编辑定义", this, [this, id, node] { openSource(id, node, true); });
+        added = menu.addAction(quesail::isPackageMember(actionNode)?"编辑所属包体":kind=="sequence"?"编辑定义":kind=="materializedView" && quesail::supportsMaterializedViewRevision(driver)?"打开定义 / 另存新版":"设计 / 编辑定义", this, [this, id, actionNode] { openSource(id, actionNode, true); });
       } break;
     case A::DropSource:
       added = menu.addAction(quesail::isCqlFamily(driver) && kind == "view"
@@ -2077,10 +2076,10 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added = menu.addAction(kind=="database" && driver==quesail::DatabaseKind::CustomPostgres
         ? quesail::trText(QStringLiteral("强制删除数据库")) : kind=="database" && driver==quesail::DatabaseKind::Neo4j
         ? quesail::trText(QStringLiteral("删除数据库及其别名")) : quesail::trText(QStringLiteral("级联删除%1")).arg(quesail::trText(quesail::catalogObjectTypeName(kind))), this,
-        [this, item, id, node, kind] {
+        [this, item, id, actionNode, kind] {
           if (kind == "table") tableTaskDialog(item, quesail::TableAction::Drop, {}, true, true);
           else if (kind == "schema" || kind == "database") dropNamespaceDialog(item, true);
-          else changeObject(id, node, quesail::CatalogObjectChange::DropCascade);
+          else changeObject(id, actionNode, quesail::CatalogObjectChange::DropCascade);
         });
       added->setObjectName("contextCascadeDrop");
       added->setEnabled(idle && sourceWritable);
@@ -2269,7 +2268,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
                                         : quesail::trText(QStringLiteral("禁用%1"))).arg(quesail::trText(quesail::catalogObjectTypeName(kind)))
           : quesail::trText(action == A::EnableTrigger ? QStringLiteral("启用触发器") : QStringLiteral("禁用触发器"));
       added=menu.addAction(toggleLabel,this,
-                           [this,id,node,change]{changeObject(id,node,change);});
+                           [this,id,actionNode,change]{changeObject(id,actionNode,change);});
       bool supported = true;
       if (driver==quesail::DatabaseKind::CockroachDb && profile!=profiles_.cend()) {
         const auto version=QVersionNumber::fromString(quesail::cockroachVersionNumber(profile->serverVersion));
@@ -2281,17 +2280,17 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::TriggerFunction:
-      added=menu.addAction("打开触发函数",this,[this,id,node]{openTriggerFunction(id,node);});break;
+      added=menu.addAction("打开触发函数",this,[this,id,actionNode]{openTriggerFunction(id,actionNode);});break;
     case A::EditMaterializedViewSettings:
-      added = menu.addAction("设置物化视图", this, [this, id, node] { materializedViewSettingsDialog(id, node); });
+      added = menu.addAction("设置物化视图", this, [this, id, actionNode] { materializedViewSettingsDialog(id, actionNode); });
       added->setObjectName("contextMaterializedViewSettings");
       added->setEnabled(idle && sourceWritable);
       added = nullptr;
       break;
     case A::RefreshMaterializedView:
-      added=menu.addAction("刷新物化视图数据",this,[this,id,node]{changeObject(id,node,quesail::CatalogObjectChange::RefreshMaterializedView);}); added->setObjectName("contextRefreshMaterializedView"); added->setEnabled(idle && sourceWritable); added=nullptr; break;
+      added=menu.addAction("刷新物化视图数据",this,[this,id,actionNode]{changeObject(id,actionNode,quesail::CatalogObjectChange::RefreshMaterializedView);}); added->setObjectName("contextRefreshMaterializedView"); added->setEnabled(idle && sourceWritable); added=nullptr; break;
     case A::RefreshIndexStatistics:
-      added=menu.addAction("刷新索引统计信息",this,[this,id,node]{changeObject(id,node,quesail::CatalogObjectChange::RefreshIndexStatistics);}); added->setObjectName("contextRefreshIndexStatistics"); added->setEnabled(idle && sourceWritable); added=nullptr; break;
+      added=menu.addAction("刷新索引统计信息",this,[this,id,actionNode]{changeObject(id,actionNode,quesail::CatalogObjectChange::RefreshIndexStatistics);}); added->setObjectName("contextRefreshIndexStatistics"); added->setEnabled(idle && sourceWritable); added=nullptr; break;
     case A::CompileObject: {
       const auto label=driver==quesail::DatabaseKind::SQLServer ? quesail::trText(QStringLiteral("刷新并验证%1")).arg(quesail::trText(quesail::catalogObjectTypeName(kind))) :
         driver==quesail::DatabaseKind::Db2 ? (kind=="packageBody" ? quesail::trText(QStringLiteral("重新编译包体")) :
@@ -2306,7 +2305,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         (quesail::usesUpstreamPostgres(driver) || driver==quesail::DatabaseKind::YugabyteDb) ?
             quesail::trText(QStringLiteral("验证例程定义")) : quesail::trText(QStringLiteral("编译%1")).arg(quesail::trText(quesail::catalogObjectTypeName(kind)));
       added = menu.addAction(label, this,
-        [this, id, node] { changeObject(id, node, quesail::CatalogObjectChange::Compile); });
+        [this, id, actionNode] { changeObject(id, actionNode, quesail::CatalogObjectChange::Compile); });
       added->setObjectName("contextCompileObject");
       added->setEnabled(idle && sourceWritable);
       added = nullptr;
@@ -2318,17 +2317,17 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       compileMenu->setObjectName("contextBatchCompileMenu");
       compileMenu->setEnabled(idle && sourceWritable);
 
-      const auto runFolderCompile = [this, id, node](bool onlyInvalid) {
+      const auto runFolderCompile = [this, id, node, actionNode](bool onlyInvalid) {
         if (service_.busy() || workspaceCloseFlow_)
           return;
-        const auto target = databaseToolProfile(id, node);
+        const auto target = databaseToolProfile(id, actionNode);
         if (!target)
           return;
-        const QString dbName = node.database;
-        const QString schema = !node.schema.isEmpty() ? node.schema
-                                                      : (node.kind == "schema" ? node.name : QString{});
+        const QString dbName = actionNode.database;
+        const QString schema = !actionNode.schema.isEmpty() ? actionNode.schema
+                                                      : (actionNode.kind == "schema" ? actionNode.name : QString{});
         const QString scopeLabel = !schema.isEmpty() ? schema : (!dbName.isEmpty() ? dbName : target->name);
-        const QString folderKind = node.kind;
+        const QString folderKind = actionNode.kind;
         status_->setText(quesail::trText(
             onlyInvalid ? QStringLiteral("正在检索 %1 下的无效对象")
                         : QStringLiteral("正在检索 %1 下的可编译对象")).arg(scopeLabel));
@@ -2419,7 +2418,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       auto *allAct = addIconAction(*compileMenu, Icon::Compile, "编译全部对象", this, [runFolderCompile] { runFolderCompile(false); });
       allAct->setObjectName("contextBatchCompileAll"); allAct->setEnabled(idle && sourceWritable);
       compileMenu->addSeparator();
-      auto *openToolAct = addIconAction(*compileMenu, Icon::Compile, "打开批量编译工具", this, [this, id, node] { openBatchCompile(id, node); });
+      auto *openToolAct = addIconAction(*compileMenu, Icon::Compile, "打开批量编译工具", this, [this, id, actionNode] { openBatchCompile(id, actionNode); });
       openToolAct->setObjectName("contextOpenBatchCompileTool"); openToolAct->setEnabled(idle);
 
       added = nullptr;
@@ -2432,7 +2431,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         added->setToolTip("在表设计器中编辑字段名");
       } else {
         added = menu.addAction("重命名", this,
-          [this, id, node] { changeObject(id,node,quesail::CatalogObjectChange::Rename); });
+          [this, id, actionNode] { changeObject(id,actionNode,quesail::CatalogObjectChange::Rename); });
         added->setObjectName("contextRenameObject");
       }
       added->setEnabled(idle && sourceWritable && (node.kind != "column" || relationKind(item) == "table"));
@@ -2441,18 +2440,18 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::ObjectProperties:
       added = menu.addAction(quesail::isCqlFamily(driver) && (kind == "table" || kind == "view")
                                  ? "属性 / CQL 定义" : "属性",
-                             this, [this, id, node] { showObjectProperties(id, node); });
+                             this, [this, id, actionNode] { showObjectProperties(id, actionNode); });
       added->setObjectName("contextObjectProperties");
       break;
     case A::ViewDependencies:
       added = menu.addAction("查看依赖关系", this,
-                             [this, id, node] { showObjectProperties(id, node, "dependencies"); });
+                             [this, id, actionNode] { showObjectProperties(id, actionNode, "dependencies"); });
       added->setObjectName("contextViewDependencies");
       added->setEnabled(idle);
       break;
     case A::ViewDependents:
       added = menu.addAction("查看被依赖关系", this,
-                             [this, id, node] { showObjectProperties(id, node, "dependents"); });
+                             [this, id, actionNode] { showObjectProperties(id, actionNode, "dependents"); });
       added->setObjectName("contextViewDependents");
       added->setEnabled(idle);
       break;
@@ -2598,8 +2597,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::GenerateTableData:
       if (quesail::supportsUnifiedDataGeneration(driver) ||
           quesail::supportsTableAction(driver, quesail::TableAction::GenerateData)) {
-        added = menu.addAction("数据生成", this, [this, id, node] {
-          openDataGenerator(id, node);
+        added = menu.addAction("数据生成", this, [this, id, actionNode] {
+          auto target = actionNode; if (target.object.isEmpty() && (target.kind == QLatin1String("table") || target.kind == QLatin1String("mongoCollection") || target.kind == QLatin1String("searchIndex"))) target.object = target.name; openDataGenerator(id, target);
         });
         added->setEnabled(idle);
         added = nullptr;
@@ -2607,8 +2606,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     case A::TableModel: {
       if (refreshSearch) {
-        added = menu.addAction("逆向到 ER 图", this, [this, id, node] {
-          QTimer::singleShot(0, this, [this, id, node] { importErProject(id, node); });
+        added = menu.addAction("逆向到 ER 图", this, [this, id, actionNode] {
+          QTimer::singleShot(0, this, [this, id, actionNode] { importErProject(id, actionNode); });
         });
         break;
       }
@@ -2633,8 +2632,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     case A::FastOpen:
       added = menu.addAction("打开表（快速）", this, [this, item] {
-        auto n = item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
-        auto id = item->data(0, Qt::UserRole).toString();
+        auto n = quesail::ui::resolveCatalogNodeFromTreeItem(item);
+        auto id = quesail::ui::resolveProfileIdFromTreeItem(item);
         for (const auto &p : profiles_)
           if (p.id == id) {
             newQuery(quesail::previewSql(p, n), id, n.database,
@@ -2673,8 +2672,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
                 : kind=="mongoCollection" ? QString("清空集合") : QString("清空所有集合数据"))
           : drop ? QString("删除所有表") : kind=="table" || kind=="cassandraTable"
                 ? QString("清空表") : QString("清空所有表数据");
-      added=menu.addAction(title,this,[this,id,node,drop] {
-          QTimer::singleShot(0,this,[this,id,node,drop] {bulkTableDialog(id,node,drop);});
+      added=menu.addAction(title,this,[this,id,actionNode,drop] {
+          QTimer::singleShot(0,this,[this,id,actionNode,drop] {bulkTableDialog(id,actionNode,drop);});
       });
       added->setObjectName(drop ? "contextDropAllTables" : "contextClearAllTables");
       added->setEnabled(idle && !readOnly && !bulkTableBusy_);
@@ -2773,15 +2772,15 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::CopyTableReference:
-      menu.addAction("复制", this, [this, node, id] {
+      menu.addAction("复制", this, [this, actionNode, id] {
         auto *mime = new QMimeData;
         QJsonObject reference{{"profile", id},
-                              {"database", node.database},
-                              {"schema", node.schema},
-                              {"table", node.object}};
+                              {"database", actionNode.database},
+                              {"schema", actionNode.schema},
+                              {"table", actionNode.object}};
         mime->setData("application/x-quesail-table",
                       QJsonDocument(reference).toJson(QJsonDocument::Compact));
-        mime->setText(node.object);
+        mime->setText(actionNode.object);
         QApplication::clipboard()->setMimeData(mime);
       });
       break;
@@ -2795,8 +2794,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
           menu.addAction("粘贴", this, [this, item] { pasteTable(item); });
       paste->setEnabled(
           idle && !readOnly && reference["profile"].toString() == id &&
-          reference["database"].toString() == node.database &&
-          reference["schema"].toString() == node.schema &&
+          reference["database"].toString() == actionNode.database &&
+          reference["schema"].toString() == actionNode.schema &&
           quesail::supportsTableAction(driver, quesail::TableAction::CopyData));
       break;
     }

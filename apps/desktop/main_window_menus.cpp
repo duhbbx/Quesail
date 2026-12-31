@@ -1,4 +1,5 @@
 #include "main_window_internal.hpp"
+#include "catalog_node_context.hpp"
 #include "command_registry.hpp"
 #include "compile_error_locator.hpp"
 #include "data_generator_multi_table.hpp"
@@ -733,13 +734,9 @@ void MainWindow::openUpdateCenter(int initialTab) {
     dialog.exec();
 }
 
-void MainWindow::namespaceDialog(QTreeWidgetItem *item,
-                                 quesail::NamespaceKind kind) {
-    if (!item || service_.busy())
-        return;
-    const auto node =
-        item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
-    const auto id = item->data(0, Qt::UserRole).toString();
+void MainWindow::namespaceDialog(QTreeWidgetItem *item, quesail::NamespaceKind kind) {
+    if (!item || service_.busy()) return;
+    const auto node = quesail::ui::resolveCatalogNodeFromTreeItem(item); const auto id = quesail::ui::resolveProfileIdFromTreeItem(item);
     auto it = std::find_if(profiles_.begin(), profiles_.end(),
                            [&](const auto &p) { return p.id == id; });
     if (it == profiles_.end())
@@ -824,13 +821,10 @@ void MainWindow::namespaceDialog(QTreeWidgetItem *item,
                   .arg(draft.name));
 }
 void MainWindow::dropNamespaceDialog(QTreeWidgetItem *item, bool cascade) {
-    if (!item || service_.busy() || namespaceDeletion_)
-        return;
-    const auto node =
-        item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
-    if (node.kind != "database" && node.kind != "schema")
-        return;
-    const auto id = item->data(0, Qt::UserRole).toString();
+    if (!item || service_.busy() || namespaceDeletion_) return;
+    const auto node = quesail::ui::resolveCatalogNodeFromTreeItem(item);
+    if (node.kind != "database" && node.kind != "schema") return;
+    const auto id = quesail::ui::resolveProfileIdFromTreeItem(item);
     auto saved = std::find_if(profiles_.begin(), profiles_.end(),
                               [&](const auto &p) { return p.id == id; });
     if (saved == profiles_.end() || saved->readOnly)
@@ -889,10 +883,7 @@ void MainWindow::startPendingNamespaceDrop() {
 void MainWindow::tableTaskDialog(QTreeWidgetItem *item,
                                  quesail::TableAction action,
                                  const QString &option, bool withData, bool cascade) {
-    if (item)
-        tableTaskDialog(item->data(0, Qt::UserRole).toString(),
-                        item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>(),
-                        action, option, withData, cascade);
+    if (item) tableTaskDialog(quesail::ui::resolveProfileIdFromTreeItem(item), quesail::ui::resolveCatalogNodeFromTreeItem(item), action, option, withData, cascade);
 }
 void MainWindow::tableTaskDialog(const QString &id, quesail::CatalogNode node,
                                  quesail::TableAction action,
