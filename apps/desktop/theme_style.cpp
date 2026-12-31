@@ -207,6 +207,12 @@ bool resolveMenuStyleHint(QStyle::StyleHint hint, int &value) {
     case QStyle::SH_Menu_SubMenuUniDirectionFailCount:
         value = 0;
         return true;
+    case QStyle::SH_Menu_FlashTriggeredItem:
+        value = 0;
+        return true;
+    case QStyle::SH_Menu_FadeOutOnHide:
+        value = 0;
+        return true;
     default:
         return false;
     }

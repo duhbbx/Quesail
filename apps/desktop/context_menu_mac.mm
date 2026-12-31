@@ -6,6 +6,7 @@
 #include <QCoreApplication>
 #include <QEvent>
 #include <QGuiApplication>
+#include <QMenu>
 #include <QPixmapCache>
 #include <QPointer>
 #include <QScopeGuard>
@@ -215,6 +216,31 @@ void syncMacAppAppearance(const quesail::ThemeSpec &spec) {
             [NSApp setAppearance:[NSAppearance appearanceNamed:appearanceName]];
         for (QWidget *top : QApplication::topLevelWidgets())
             syncMacWindowTitleBar(top, spec);
+    }
+}
+
+void configureMacPopupWindow(QWidget *window, bool visible) {
+    if (!window || !window->isWindow() || !window->testAttribute(Qt::WA_WState_Created))
+        return;
+    if (QGuiApplication::platformName() != QLatin1String("cocoa"))
+        return;
+    const Qt::WindowType type = window->windowType();
+    const bool isPopupLike =
+        (type == Qt::Popup || type == Qt::ToolTip || qobject_cast<QMenu *>(window) != nullptr);
+    if (!isPopupLike)
+        return;
+
+    @autoreleasepool {
+        NSView *view = reinterpret_cast<NSView *>(window->winId());
+        NSWindow *nsWindow = view ? [view window] : nil;
+        if (!nsWindow)
+            return;
+        if ([nsWindow animationBehavior] != NSWindowAnimationBehaviorNone)
+            [nsWindow setAnimationBehavior:NSWindowAnimationBehaviorNone];
+        const bool wantIgnoreMouse = !visible || window->testAttribute(Qt::WA_TransparentForMouseEvents);
+        const BOOL targetIgnore = wantIgnoreMouse ? YES : NO;
+        if ([nsWindow ignoresMouseEvents] != targetIgnore)
+            [nsWindow setIgnoresMouseEvents:targetIgnore];
     }
 }
 

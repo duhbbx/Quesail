@@ -45,6 +45,7 @@ struct ThemePalette {
 
 void syncNativeWindowTitleBar(QWidget *window, const quesail::ThemeSpec &spec);
 void syncNativeAppAppearance(const quesail::ThemeSpec &spec);
+void configureMacPopupWindow(QWidget *window, bool visible);
 void releaseMacWindowSurfaces(QWidget *window);
 void trimMacHiddenWindowResources();
 QStringList registerBundledAndCustomUiFonts(const QString &dataDirectory = {});

@@ -123,6 +123,7 @@ inline void stylePopupList(QAbstractItemView &view) {
 }
 
 void syncNativeWindowTitleBar(QWidget *window, const quesail::ThemeSpec &spec);
+void configureMacPopupWindow(QWidget *window, bool visible);
 void releaseMacWindowSurfaces(QWidget *window);
 
 // 这段代码是一个 Qt 事件过滤器，核心作用是：在 QMenu 即将被"打磨"（Polish）完成、准备显示之前，
@@ -153,12 +154,18 @@ class MenuPopupStyle final : public QObject {
                 }
             }
         } else if (type == QEvent::Show || type == QEvent::WinIdChange) {
-            if (auto *w = qobject_cast<QWidget *>(watched); w && w->isWindow() && !qobject_cast<QMenu *>(w)) {
-                if (type == QEvent::Show && w->windowType() == Qt::ToolTip && w->inherits("QTipLabel")) {
-                    if (!qFuzzyCompare(w->windowOpacity(), 1.0))
-                        w->setWindowOpacity(1.0);
+            if (auto *w = qobject_cast<QWidget *>(watched); w && w->isWindow()) {
+                const bool isMenu = qobject_cast<QMenu *>(w) != nullptr;
+                const Qt::WindowType wt = w->windowType();
+                if (wt == Qt::Popup || wt == Qt::ToolTip || isMenu)
+                    configureMacPopupWindow(w, w->isVisible());
+                if (!isMenu) {
+                    if (type == QEvent::Show && wt == Qt::ToolTip && w->inherits("QTipLabel")) {
+                        if (!qFuzzyCompare(w->windowOpacity(), 1.0))
+                            w->setWindowOpacity(1.0);
+                    }
+                    syncNativeWindowTitleBar(w, quesail::activeThemeSpec());
                 }
-                syncNativeWindowTitleBar(w, quesail::activeThemeSpec());
             }
         } else if (type == QEvent::Hide) {
             if (auto *w = qobject_cast<QWidget *>(watched);
@@ -166,6 +173,10 @@ class MenuPopupStyle final : public QObject {
                 (w->windowType() == Qt::Popup || w->windowType() == Qt::ToolTip ||
                  w->windowType() == Qt::Dialog || w->windowType() == Qt::Sheet ||
                  qobject_cast<QMenu *>(w))) {
+                if (w->windowType() == Qt::Popup || w->windowType() == Qt::ToolTip ||
+                    qobject_cast<QMenu *>(w)) {
+                    configureMacPopupWindow(w, false);
+                }
                 QPointer<QWidget> safe(w);
                 QTimer::singleShot(0, w, [safe] {
                     if (safe && !safe->isVisible())

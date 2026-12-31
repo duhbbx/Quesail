@@ -321,6 +321,7 @@ void syncNativeAppAppearance(const quesail::ThemeSpec &spec) {
 }
 
 #ifndef Q_OS_MACOS
+void configureMacPopupWindow(QWidget *, bool) {}
 void releaseMacWindowSurfaces(QWidget *) {}
 void trimMacHiddenWindowResources() {}
 #endif
