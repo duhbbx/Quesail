@@ -254,6 +254,7 @@ set(quesail_core_sources
     src/core/semantic_graph.cpp
     src/core/semantic_graph_layers.cpp
     src/core/semantic_graph_queries.cpp
+    src/core/session_reconnect.cpp
     src/core/capability_catalog.cpp
     src/core/change_plan_pipeline.cpp
     src/core/rpc_contract_adapters.cpp

@@ -6,6 +6,7 @@
 #include "jdbc_output_helpers.hpp"
 #include "quesail/driver_packages.hpp"
 #include "quesail/namespace_design.hpp"
+#include "quesail/session_reconnect.hpp"
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDataStream>
@@ -1070,6 +1071,8 @@ private:
                 readResult(in, result, limits.maxRows);
                 if (hasOutput) detail::readJdbcServerMessages(in, result);
             });
+        if (!result.cancelled && !result.error.isEmpty() && isSessionDisconnectError(result.error))
+            broken_ = true;
         if (genericJdbc_ && !result.cancelled) {
             result.jdbcProduct=product_;
             for (auto& part:result.moreResults) part.jdbcProduct=product_;

@@ -35,6 +35,7 @@
 #include "quesail/query_plan.hpp"
 #include "quesail/query_context.hpp"
 #include "quesail/query_data_source.hpp"
+#include "quesail/session_reconnect.hpp"
 #include "quesail/query_analysis.hpp"
 #include "quesail/redis_commands.hpp"
 #include "quesail/document_commands.hpp"
@@ -46,6 +47,7 @@
 #include <QScopeGuard>
 #include <map>
 #include <functional>
+#include <stdexcept>
 
 namespace quesail {
 class QueryWorker : public QObject {
@@ -64,7 +66,7 @@ public:
         bool autoCommit=true,protectedSessionContext=false;
     };
     std::map<QString, Session> sessions;
-    Session& session(const ConnectionProfile& profile,const QString& sessionId={}) {
+    Session& session(const ConnectionProfile& profile,const QString& sessionId={},bool* reusedOut=nullptr) {
         // One session per saved profile/database context, all owned by this worker.
         const auto key = profile.id + QChar(0x1f) + profile.database + (sessionId.isEmpty()?QString{}:QChar(0x1f)+sessionId);
         auto it = sessions.find(key);
@@ -75,7 +77,9 @@ public:
         }
         auto& session = it->second;
         auto comparable=profile; comparable.notes=session.profile.notes; comparable.name=session.profile.name; comparable.groupId=session.profile.groupId; comparable.version=session.profile.version; comparable.detectedVersion=session.profile.detectedVersion; comparable.serverVersion=session.profile.serverVersion;
-        if (!session.db || !session.db->healthy() || session.profile != comparable) {
+        const bool reused = session.db && session.db->healthy() && session.profile == comparable;
+        if (reusedOut) *reusedOut = reused;
+        if (!reused) {
             session.db.reset(); session.resetCatalogContext();session.autoCommit=true;session.protectedSessionContext=false;
             session.db = connectDatabase(profile); session.profile = profile;session.schema.clear();
         }
@@ -135,171 +139,143 @@ public:
         const OperationTimer timing(options.analyzeOnly ? TimedOperation::SqlAnalyze : options.explain ? TimedOperation::Explain : TimedOperation::QueryExecute);
         QElapsedTimer timer;timer.start();qint64 sqlElapsedMs=0;QueryOutcome outcome;outcome.profileId=profile.id;outcome.database=profile.database;outcome.sessionId=options.sessionId;outcome.executionId=options.executionId;outcome.transactionAction=options.transaction;const auto key=profile.id+QChar(0x1f)+profile.database+(options.sessionId.isEmpty()?QString{}:QChar(0x1f)+options.sessionId);
         auto cancelledBeforeExecution=[&]{outcome.result.cancelled=true;outcome.result.elapsedMs=timer.elapsed();auto existing=sessions.find(key);if(existing!=sessions.end() && existing->second.db)outcome.transactionState=existing->second.db->transactionState();return outcome;};
+        auto resetAttempt=[&]{outcome.result={};outcome.results.clear();outcome.statements.clear();outcome.statementTrace.clear();outcome.attemptedStatements=0;outcome.executedStatements=0;outcome.failedStatement=-1;outcome.failedStatements=0;outcome.metadataChanged=false;outcome.sessionContextChanged=false;outcome.sessionClosed=false;outcome.resultDataSources.clear();outcome.dataSource.reset();};
         if (((isCommandDatabase(profile.driver) && !isRedisFamily(profile.driver)) ||
              (usesRemoteSqliteDialect(profile.driver) && isSqliteHttpInfoCommand(script))) &&
             !(options.analyzeOnly && profile.driver == DatabaseKind::InfluxDb3)) {
             const bool mongo = isMongoFamily(profile.driver);
             outcome.transactionState=TransactionState::Unavailable;
-            try {
-                if (options.explain && mongo) {
-                    outcome.explained = true;
-                    outcome.estimatedPlan.driver = profile.driver;
-                    outcome.result = readQueryPlan(profile, script, limits, cancel, connected, {},
-                                                  &outcome.estimatedPlan.request);
-                    auto trace = std::move(outcome.estimatedPlan.request);
-                    outcome.estimatedPlan = decodeEstimatedPlan(profile.driver, outcome.result);
-                    outcome.estimatedPlan.request = std::move(trace);
-                    outcome.results << outcome.result;
-                    outcome.result.elapsedMs = timer.elapsed();
-                    return outcome;
+            for (int attempt = 0; attempt < 2; ++attempt) {
+                bool reused = false, activeHealthy = true;
+                try {
+                    if (options.explain && mongo) {
+                        outcome.explained = true; outcome.estimatedPlan.driver = profile.driver;
+                        outcome.result = readQueryPlan(profile, script, limits, cancel, connected, {}, &outcome.estimatedPlan.request);
+                        auto trace = std::move(outcome.estimatedPlan.request); outcome.estimatedPlan = decodeEstimatedPlan(profile.driver, outcome.result); outcome.estimatedPlan.request = std::move(trace);
+                        outcome.results << outcome.result; outcome.result.elapsedMs = timer.elapsed(); return outcome;
+                    }
+                    if(options.explain || options.analyzeOnly || options.transaction!=TransactionAction::None) throw std::runtime_error(quesail::trText(QStringLiteral("%1 查询页不支持此操作")).arg(databaseKindName(profile.driver)).toStdString());
+                    if(cancel->load()) return cancelledBeforeExecution();
+                    auto& active=session(profile,options.sessionId,&reused);
+                    if(connected)connected();
+                    outcome.serverVersion=active.db->serverVersion(); outcome.detectedVersion=detectVersion(profile.driver,outcome.serverVersion); outcome.attemptedStatements=1;
+                    if (options.traceStatements && !cancel->load()) outcome.statementTrace << QueryStatementTrace{0, 0, int(script.size()), queryTraceText(script)};
+                    outcome.result=preview ? active.db->executeWithPreview(script,nullptr,limits,cancel,preview) : active.db->execute(script,limits,cancel);
+                    activeHealthy = active.db->healthy();
+                    if (!outcome.result.error.isEmpty()) {
+                        SessionRetryContext rctx; rctx.reusedSession = reused; rctx.alreadyRetried = (attempt > 0); rctx.cancelled = outcome.result.cancelled || cancel->load(); rctx.readOnlyOperation = isReadOnlyCommandScript(profile.driver, script); rctx.sessionHealthy = activeHealthy; rctx.hadPartialOutput = !outcome.result.rows.isEmpty(); rctx.errorMessage = outcome.result.error;
+                        if (canTransparentlyRetryAfterDisconnect(rctx)) { sessions.erase(key); resetAttempt(); continue; }
+                        if (shouldEvictSessionOnError(activeHealthy, outcome.result.error)) { sessions.erase(key); outcome.sessionClosed = true; }
+                    }
+                    if (flushPreview && outcome.result.error.isEmpty() && !outcome.result.cancelled) flushPreview(outcome.result);
+                    const auto moreResults = std::move(outcome.result.moreResults); outcome.result.moreResults.clear(); outcome.results << outcome.result; outcome.results += moreResults; outcome.executedStatements=1;
+                    const auto command = mongo ? parseDocumentCommand(script).name : QString{};
+                    const QString jsonOp = QJsonDocument::fromJson(script.toUtf8()).object().value("operation").toString();
+                    const bool mongoCatalog = mongo && QStringList{"create","drop","dropDatabase","renameCollection","createIndexes","dropIndexes","collMod"}.contains(command);
+                    const bool neo4jCatalog = profile.driver == DatabaseKind::Neo4j && outcome.result.affectedRows > 0;
+                    const bool searchCatalog = supportsSearchIndexManagement(profile.driver) && (profile.driver==DatabaseKind::Meilisearch ? outcome.result.affectedRows>0 && (isSearchIndexChange(jsonOp) || jsonOp=="task") : isSearchCatalogChange(jsonOp));
+                    const bool dynamoCatalog = profile.driver==DatabaseKind::DynamoDb && outcome.result.affectedRows>0 && QStringList{"createTable","updateTable","deleteTable"}.contains(jsonOp);
+                    const bool vectorCatalog = supportsVectorService(profile.driver) && vectorCatalogWrite(profile.driver, jsonOp);
+                    const bool etcdCatalog = isEtcd(profile.driver) && isEtcdMutation(jsonOp);
+                    const bool zooCatalog = profile.driver==DatabaseKind::ZooKeeper && isZooKeeperMutation(jsonOp);
+                    const bool consulCatalog = profile.driver==DatabaseKind::Consul && isConsulKvMutation(jsonOp);
+                    const bool nacosCatalog = profile.driver==DatabaseKind::Nacos && isNacosMutation(jsonOp);
+                    outcome.catalogChanged = (mongoCatalog || neo4jCatalog || searchCatalog || dynamoCatalog) && outcome.result.error.isEmpty() && !outcome.result.cancelled;
+                    outcome.catalogChanged |= vectorCatalog && (outcome.result.executionUnknown || (outcome.result.error.isEmpty() && !outcome.result.cancelled));
+                    outcome.catalogChanged |= (etcdCatalog || zooCatalog || consulCatalog || nacosCatalog) && (outcome.result.executionUnknown || outcome.result.affectedRows==1);
+                    if(outcome.catalogChanged && structureChanged)structureChanged();
+                } catch(const std::exception& error) {
+                    outcome.result.error=QString::fromUtf8(error.what());
+                    if (options.explain) { outcome.estimatedPlan.warning = outcome.result.error; }
+                    else {
+                        SessionRetryContext rctx; rctx.reusedSession = reused; rctx.alreadyRetried = (attempt > 0); rctx.cancelled = cancel->load(); rctx.readOnlyOperation = isReadOnlyCommandScript(profile.driver, script); rctx.sessionHealthy = false; rctx.errorMessage = outcome.result.error;
+                        sessions.erase(key);
+                        if (canTransparentlyRetryAfterDisconnect(rctx)) { resetAttempt(); continue; }
+                        outcome.sessionClosed=true;
+                    }
                 }
-                if(options.explain || options.analyzeOnly || options.transaction!=TransactionAction::None)
-                    throw std::runtime_error(quesail::trText(QStringLiteral("%1 查询页不支持此操作")).arg(databaseKindName(profile.driver)).toStdString());
-                if(cancel->load()) return cancelledBeforeExecution();
-                auto& active=session(profile,options.sessionId);
-                if(connected)connected();
-                outcome.serverVersion=active.db->serverVersion();
-                outcome.detectedVersion=detectVersion(profile.driver,outcome.serverVersion);
-                outcome.attemptedStatements=1;
-                if (options.traceStatements && !cancel->load())
-                    outcome.statementTrace << QueryStatementTrace{0, 0, int(script.size()), queryTraceText(script)};
-                outcome.result=preview ? active.db->executeWithPreview(script,nullptr,limits,cancel,preview)
-                                       : active.db->execute(script,limits,cancel);
-                if (flushPreview && outcome.result.error.isEmpty() && !outcome.result.cancelled) flushPreview(outcome.result);
-                const auto moreResults = std::move(outcome.result.moreResults);
-                outcome.result.moreResults.clear();
-                outcome.results << outcome.result;
-                outcome.results += moreResults;
-                outcome.executedStatements=1;
-                const auto command = mongo ? parseDocumentCommand(script).name : QString{};
-                const bool mongoCatalog = mongo &&
-                    QStringList{"create","drop","dropDatabase","renameCollection","createIndexes","dropIndexes","collMod"}.contains(command);
-                const bool neo4jCatalog = profile.driver == DatabaseKind::Neo4j && outcome.result.affectedRows > 0;
-                bool searchCatalog=false;
-                if (supportsSearchIndexManagement(profile.driver)) {
-                    const auto operation=QJsonDocument::fromJson(script.toUtf8()).object().value("operation").toString();
-                    searchCatalog=profile.driver==DatabaseKind::Meilisearch
-                        ? outcome.result.affectedRows>0 && (isSearchIndexChange(operation) || operation=="task")
-                        : isSearchCatalogChange(operation);
-                }
-                const bool dynamoCatalog=profile.driver==DatabaseKind::DynamoDb && outcome.result.affectedRows>0 &&
-                    QStringList{"createTable","updateTable","deleteTable"}.contains(
-                        QJsonDocument::fromJson(script.toUtf8()).object().value("operation").toString());
-                const bool vectorCatalog = supportsVectorService(profile.driver) && vectorCatalogWrite(profile.driver,
-                    QJsonDocument::fromJson(script.toUtf8()).object().value("operation").toString());
-                const bool etcdCatalog = isEtcd(profile.driver) && isEtcdMutation(
-                    QJsonDocument::fromJson(script.toUtf8()).object().value("operation").toString());
-                const bool zooCatalog=profile.driver==DatabaseKind::ZooKeeper && isZooKeeperMutation(
-                    QJsonDocument::fromJson(script.toUtf8()).object().value("operation").toString());
-                const bool consulCatalog=profile.driver==DatabaseKind::Consul && isConsulKvMutation(
-                    QJsonDocument::fromJson(script.toUtf8()).object().value("operation").toString());
-                const bool nacosCatalog=profile.driver==DatabaseKind::Nacos && isNacosMutation(
-                    QJsonDocument::fromJson(script.toUtf8()).object().value("operation").toString());
-                outcome.catalogChanged = (mongoCatalog || neo4jCatalog || searchCatalog || dynamoCatalog) &&
-                    outcome.result.error.isEmpty() && !outcome.result.cancelled;
-                outcome.catalogChanged |= vectorCatalog && (outcome.result.executionUnknown ||
-                    (outcome.result.error.isEmpty() && !outcome.result.cancelled));
-                outcome.catalogChanged |= (etcdCatalog || zooCatalog || consulCatalog || nacosCatalog) &&
-                    (outcome.result.executionUnknown || outcome.result.affectedRows==1);
-                if(outcome.catalogChanged && structureChanged)structureChanged();
-            } catch(const std::exception& error) {
-                outcome.result.error=QString::fromUtf8(error.what());
-                if (options.explain) {
-                    outcome.estimatedPlan.warning = outcome.result.error;
-                } else {
-                    sessions.erase(key);
-                    outcome.sessionClosed=true;
-                }
+                break;
             }
-            // Preserve a confirmed write or an uncertain delivery even when Stop
-            // arrives between the driver receiving its response and reporting it.
             outcome.result.cancelled|=cancel->load() && !outcome.result.executionUnknown && !outcome.result.affectedRows;
             outcome.result.elapsedMs=timer.elapsed();
             return outcome;
         }
         if(isRedisFamily(profile.driver)) {
             outcome.transactionState=TransactionState::Unavailable;
-            try {
-                if (options.explain || options.analyzeOnly || options.transaction!=TransactionAction::None)
-                    throw std::runtime_error("Redis 使用命令控制台");
-                if (cancel->load()) return cancelledBeforeExecution();
-                if (options.redisOperation && !options.confirmedRedisFlush &&
-                    (options.redisOperation->operation == RedisOperation::FlushDatabase ||
-                     options.redisOperation->operation == RedisOperation::FlushInstance)) {
-                    outcome.result.error = "清库命令需要在 Redis 命令台确认";
-                    return outcome;
-                }
-                const auto lines = script.split('\n');
-                const bool runsCommands = !options.redisOperation && !options.redisScan && !options.redisKey;
-                if (runsCommands) {
-                    for (const auto &line : lines) {
-                        const auto parsed = parseRedisCommand(line);
-                        const auto command = classifyRedisConsoleCommand(parsed);
-                        if (command == RedisConsoleCommand::SwitchDatabase) {
-                            const auto database = profile.database.isEmpty() ? QStringLiteral("0") : profile.database;
-                            outcome.result.error = quesail::trText(QString("Redis 命令台固定在当前逻辑库 db%1，请从导航树打开目标库的命令台")).arg(database);
-                            return outcome;
-                        }
-                        if (command == RedisConsoleCommand::FlushDatabase || command == RedisConsoleCommand::FlushInstance) {
-                            if (!parsed.error.isEmpty()) outcome.result.error = parsed.error;
-                            else if (profile.readOnly) outcome.result.error = "Redis 只读连接不能执行清库";
-                            else if (!options.confirmedRedisFlush) outcome.result.error = "清库命令需要在 Redis 命令台确认";
-                            if (!outcome.result.error.isEmpty()) return outcome;
+            for (int attempt = 0; attempt < 2; ++attempt) {
+                bool reused = false;
+                const qint64 origMaxBytes = limits.maxBytes;
+                try {
+                    if (options.explain || options.analyzeOnly || options.transaction!=TransactionAction::None) throw std::runtime_error("Redis 使用命令控制台");
+                    if (cancel->load()) return cancelledBeforeExecution();
+                    if (options.redisOperation && !options.confirmedRedisFlush && (options.redisOperation->operation == RedisOperation::FlushDatabase || options.redisOperation->operation == RedisOperation::FlushInstance)) { outcome.result.error = "清库命令需要在 Redis 命令台确认"; return outcome; }
+                    const auto lines = script.split('\n');
+                    const bool runsCommands = !options.redisOperation && !options.redisScan && !options.redisKey;
+                    if (runsCommands) {
+                        for (const auto &line : lines) {
+                            const auto parsed = parseRedisCommand(line); const auto command = classifyRedisConsoleCommand(parsed);
+                            if (command == RedisConsoleCommand::SwitchDatabase) { const auto database = profile.database.isEmpty() ? QStringLiteral("0") : profile.database; outcome.result.error = quesail::trText(QString("Redis 命令台固定在当前逻辑库 db%1，请从导航树打开目标库的命令台")).arg(database); return outcome; }
+                            if (command == RedisConsoleCommand::FlushDatabase || command == RedisConsoleCommand::FlushInstance) {
+                                if (!parsed.error.isEmpty()) outcome.result.error = parsed.error;
+                                else if (profile.readOnly) outcome.result.error = "Redis 只读连接不能执行清库";
+                                else if (!options.confirmedRedisFlush) outcome.result.error = "清库命令需要在 Redis 命令台确认";
+                                if (!outcome.result.error.isEmpty()) return outcome;
+                            }
                         }
                     }
-                }
-                auto& active=session(profile,options.sessionId);
-                if(connected)connected();
-                outcome.serverVersion=active.db->serverVersion();
-                outcome.detectedVersion=detectVersion(profile.driver,outcome.serverVersion);
-                if (options.redisOperation) {
-                    outcome.result = active.db->redisOperation(*options.redisOperation, limits, cancel, preview);
-                } else if (options.redisScan) {
-                    outcome.result = active.db->redisScan(*options.redisScan, limits, cancel);
-                } else if(options.redisKey) {
-                    outcome.result=active.db->redisPreview(*options.redisKey,limits,cancel,options.redisValuePage);
-                    outcome.results << outcome.result;
-                } else {
-                    int sourceEnd = 0;
-                    for(const auto& line:lines) {
-                        const int sourceBegin = sourceEnd;
-                        sourceEnd = sourceBegin + int(line.size()) + 1;
-                        if(cancel->load())break;
-                        const auto parsed=parseRedisCommand(line);
-                        if(parsed.arguments.isEmpty() && parsed.error.isEmpty())continue;
-                        if(outcome.results.size()>=sql::maxQueryStatements || limits.maxBytes<128) {
-                            outcome.result.error="已达到 Redis 批处理结果上限，请分批执行";
-                            break;
+                    auto& active=session(profile,options.sessionId,&reused);
+                    if(connected)connected();
+                    outcome.serverVersion=active.db->serverVersion(); outcome.detectedVersion=detectVersion(profile.driver,outcome.serverVersion);
+                    bool retryRedis = false;
+                    if (options.redisOperation) {
+                        outcome.result = active.db->redisOperation(*options.redisOperation, limits, cancel, preview);
+                        if (!outcome.result.error.isEmpty() && shouldEvictSessionOnError(active.db->healthy(), outcome.result.error)) { sessions.erase(key); outcome.sessionClosed = true; }
+                    } else if (options.redisScan || options.redisKey) {
+                        outcome.result = options.redisScan ? active.db->redisScan(*options.redisScan, limits, cancel) : active.db->redisPreview(*options.redisKey, limits, cancel, options.redisValuePage);
+                        if (!outcome.result.error.isEmpty()) {
+                            SessionRetryContext rctx; rctx.reusedSession = reused; rctx.alreadyRetried = (attempt > 0); rctx.cancelled = outcome.result.cancelled || cancel->load(); rctx.readOnlyOperation = true; rctx.sessionHealthy = active.db->healthy(); rctx.hadPartialOutput = !outcome.result.rows.isEmpty(); rctx.errorMessage = outcome.result.error;
+                            if (canTransparentlyRetryAfterDisconnect(rctx)) { sessions.erase(key); resetAttempt(); continue; }
+                            if (shouldEvictSessionOnError(active.db->healthy(), outcome.result.error)) { sessions.erase(key); outcome.sessionClosed = true; }
                         }
-                        ++outcome.attemptedStatements;
-                        if (options.traceStatements)
-                            outcome.statementTrace << QueryStatementTrace{outcome.attemptedStatements - 1,
-                                sourceBegin, sourceEnd - 1, queryTraceText(line)};
-                        const auto command = classifyRedisConsoleCommand(parsed);
-                        if (command == RedisConsoleCommand::FlushDatabase || command == RedisConsoleCommand::FlushInstance) {
-                            RedisOperationRequest flush;
-                            flush.operation = command == RedisConsoleCommand::FlushDatabase
-                                ? RedisOperation::FlushDatabase : RedisOperation::FlushInstance;
-                            flush.value = parsed.arguments.value(1);
-                            outcome.result = active.db->redisOperation(flush, limits, cancel);
-                        } else {
-                            outcome.result = active.db->execute(line, limits, cancel);
+                        if (options.redisKey) outcome.results << outcome.result;
+                    } else {
+                        int sourceEnd = 0; qint64 remBytes = origMaxBytes;
+                        for(const auto& line:lines) {
+                            const int sourceBegin = sourceEnd; sourceEnd = sourceBegin + int(line.size()) + 1;
+                            if(cancel->load())break;
+                            const auto parsed=parseRedisCommand(line); if(parsed.arguments.isEmpty() && parsed.error.isEmpty())continue;
+                            if(outcome.results.size()>=sql::maxQueryStatements || remBytes<128) { outcome.result.error="已达到 Redis 批处理结果上限，请分批执行"; break; }
+                            const auto command = classifyRedisConsoleCommand(parsed);
+                            const bool isFlush = (command == RedisConsoleCommand::FlushDatabase || command == RedisConsoleCommand::FlushInstance);
+                            const bool isMulti = !parsed.arguments.isEmpty() && QStringList{QStringLiteral("MULTI"),QStringLiteral("WATCH")}.contains(parsed.arguments.front().toUpper());
+                            QueryLimits curLimits = limits; curLimits.maxBytes = remBytes;
+                            QueryResult r;
+                            if (isFlush) { RedisOperationRequest flush; flush.operation = command == RedisConsoleCommand::FlushDatabase ? RedisOperation::FlushDatabase : RedisOperation::FlushInstance; flush.value = parsed.arguments.value(1); r = active.db->redisOperation(flush, curLimits, cancel); }
+                            else r = active.db->execute(line, curLimits, cancel);
+                            if (!r.error.isEmpty() && outcome.executedStatements == 0 && !outcome.sessionContextChanged && !isFlush) {
+                                SessionRetryContext rctx; rctx.reusedSession = reused; rctx.alreadyRetried = (attempt > 0); rctx.cancelled = r.cancelled || cancel->load(); rctx.readOnlyOperation = isReadOnlyRedisCommand(line); rctx.sessionHealthy = active.db->healthy(); rctx.hadPartialOutput = !r.rows.isEmpty(); rctx.errorMessage = r.error;
+                                if (canTransparentlyRetryAfterDisconnect(rctx)) { retryRedis = true; break; }
+                            }
+                            ++outcome.attemptedStatements;
+                            if (options.traceStatements) outcome.statementTrace << QueryStatementTrace{outcome.attemptedStatements - 1, sourceBegin, sourceEnd - 1, queryTraceText(line)};
+                            if (isMulti) outcome.sessionContextChanged = true;
+                            outcome.result = r; remBytes -= outcome.result.cachedBytes; outcome.result.statementIndex = outcome.attemptedStatements - 1; outcome.results << outcome.result; ++outcome.executedStatements;
+                            if(!outcome.result.error.isEmpty() || outcome.result.cancelled) {
+                                if (!outcome.result.error.isEmpty() && shouldEvictSessionOnError(active.db->healthy(), outcome.result.error)) { sessions.erase(key); outcome.sessionClosed = true; }
+                                break;
+                            }
                         }
-                        if (!parsed.arguments.isEmpty()) {
-                            const auto verb = parsed.arguments.front().toUpper();
-                            if (verb == "MULTI" || verb == "WATCH")
-                                outcome.sessionContextChanged = true;
-                        }
-                        limits.maxBytes-=outcome.result.cachedBytes;
-                        outcome.result.statementIndex = outcome.attemptedStatements - 1; outcome.results << outcome.result;
-                        ++outcome.executedStatements;
-                        if(!outcome.result.error.isEmpty() || outcome.result.cancelled)break;
+                        if (retryRedis) { sessions.erase(key); resetAttempt(); continue; }
                     }
+                } catch(const std::exception& error) {
+                    outcome.result.error=QString::fromUtf8(error.what());
+                    const bool readOnlyFallback = options.redisScan.has_value() || options.redisKey.has_value();
+                    SessionRetryContext rctx; rctx.reusedSession = reused; rctx.alreadyRetried = (attempt > 0); rctx.cancelled = cancel->load(); rctx.readOnlyOperation = readOnlyFallback; rctx.sessionHealthy = false; rctx.errorMessage = outcome.result.error;
+                    sessions.erase(key);
+                    if (canTransparentlyRetryAfterDisconnect(rctx)) { resetAttempt(); continue; }
+                    outcome.sessionClosed=true;
                 }
-            } catch(const std::exception& error) {
-                outcome.result.error=QString::fromUtf8(error.what());
-                sessions.erase(key);
-                outcome.sessionClosed=true;
+                break;
             }
             outcome.result.cancelled|=cancel->load();
             if(cancel->load() && sessions.erase(key))outcome.sessionClosed=true;
@@ -348,16 +324,18 @@ public:
                 bindings.insert(bound.index, &bound);
             }
             if(cancel->load())return cancelledBeforeExecution();
-            auto& active=session(profile,options.sessionId);
+            const bool preExecReadOnly = !statements.empty() && options.transaction == TransactionAction::None && [&] {
+                const auto s0 = sql::statementSource(std::string_view(bytes.constData(), bytes.size()), statements[0], dialect);
+                return isReadOnlySqlStatement(QString::fromUtf8(s0.data(), int(s0.size())), dialect, statements[0].compound);
+            }();
+            for (int attempt = 0; attempt < 2; ++attempt) {
+            bool reused = false, retryWholeSql = false, stmtReadOnly = preExecReadOnly, stmtTxActive = false, stmtProtected = false;
+            try {
+            auto& active=session(profile,options.sessionId,&reused); stmtProtected = active.protectedSessionContext;
             if(active.schema!=options.schema){
-                const auto transactionState=active.db->transactionState();
-                if(transactionState!=TransactionState::Idle && transactionState!=TransactionState::Unavailable)throw std::runtime_error("请先提交或回滚当前事务，再切换 Schema");
-                if (options.schema.isEmpty()) {
-                    active.db.reset();
-                    active.resetCatalogContext();
-                    active.db = connectDatabase(profile);
-                    active.schema.clear();
-                }
+                const auto transactionState=active.db->transactionState(); stmtTxActive = (transactionState != TransactionState::Idle && transactionState != TransactionState::Unavailable);
+                if(stmtTxActive)throw std::runtime_error("请先提交或回滚当前事务，再切换 Schema");
+                if (options.schema.isEmpty()) { active.db.reset(); active.resetCatalogContext(); active.db = connectDatabase(profile); active.schema.clear(); }
                 else{try{applyQuerySchema(*active.db,profile,options.schema,cancel);active.schema=options.schema;}catch(...){active.db.reset();throw;}}
             }
             if(connected)connected();outcome.serverVersion=active.db->serverVersion();outcome.detectedVersion=detectVersion(profile.driver,outcome.serverVersion);active.db->setAutoCommit(options.autoCommit);active.autoCommit=options.autoCommit;
@@ -469,6 +447,10 @@ public:
                         progress.error = result.error.left(240); progress.serverMessages = result.serverMessages; progress.serverMessagesTruncated = result.serverMessagesTruncated; onProgress(progress);
                     };
                     QueryResult result;
+                    const auto txBefore = active.db->transactionState();
+                    stmtTxActive = (txBefore != TransactionState::Idle && txBefore != TransactionState::Unavailable);
+                    stmtReadOnly = isReadOnlySqlStatement(text, dialect, span.compound);
+                    stmtProtected = active.protectedSessionContext;
                     Database::ProgressGuard progressGuard(*active.db, [&](double pct, qint64 rows, qint64 total) { if (onProgress) onProgress({options.sessionId, int(i) + 1, int(statements.size()), {}, false, true, false, 0, 0, {}, int(span.begin), int(span.end), pct, rows, total}); });
                     try {
                         if (preview && i == 0 && !span.compound && (first == "SELECT" || first == "WITH")) {
@@ -478,9 +460,15 @@ public:
                         } else if (!span.compound && (bound || true) && (!options.pageCursor.isEmpty() || quesail::supportsQueryCursorPaging(profile.driver))) { result = quesail::executeWithCursorPaging(*active.db, profile, bound ? bound->sql : text, bound ? bound->values : QVector<QVariant>{}, current, options.pageCursor, cancel); } else if (bound) { result = span.compound ? active.db->executeDefinition(bound->sql, current, cancel, bound->values) : active.db->executeBound(bound->sql, bound->values, current, cancel); } else result = span.compound ? active.db->executeDefinition(text, current, cancel) : active.db->execute(text, current, cancel);
                     } catch (const std::exception &error) {
                         result.error = QString::fromUtf8(error.what()); result.cancelled = cancel->load(); result.elapsedMs = statementTimer.elapsed();
+                        SessionRetryContext rctx; rctx.reusedSession = reused; rctx.alreadyRetried = (attempt > 0); rctx.cancelled = result.cancelled || cancel->load(); rctx.readOnlyOperation = stmtReadOnly; rctx.inActiveTransaction = stmtTxActive; rctx.atomicScript = options.atomicScript; rctx.protectedSessionContext = stmtProtected; rctx.sessionHealthy = active.db->healthy(); rctx.hadPartialOutput = !result.rows.isEmpty(); rctx.executedStatements = outcome.executedStatements; rctx.errorMessage = result.error;
+                        if (i == 0 && canTransparentlyRetryAfterDisconnect(rctx)) { retryWholeSql = true; break; }
                         if (!scriptErrors.enabled || result.cancelled || cancel->load() || !active.db->healthy()) { reportCompletion(result); throw; }
                     }
                     result.elapsedMs = statementTimer.elapsed();
+                    if (i == 0 && !result.error.isEmpty()) {
+                        SessionRetryContext rctx; rctx.reusedSession = reused; rctx.alreadyRetried = (attempt > 0); rctx.cancelled = result.cancelled || cancel->load(); rctx.readOnlyOperation = stmtReadOnly; rctx.inActiveTransaction = stmtTxActive; rctx.atomicScript = options.atomicScript; rctx.protectedSessionContext = stmtProtected; rctx.sessionHealthy = active.db->healthy(); rctx.hadPartialOutput = !result.rows.isEmpty(); rctx.executedStatements = outcome.executedStatements; rctx.errorMessage = result.error;
+                        if (canTransparentlyRetryAfterDisconnect(rctx)) { retryWholeSql = true; break; }
+                    }
                     reportCompletion(result);
                     const QString commentTitle = extractLeadingSqlCommentTitle(text);
                     if (!commentTitle.isEmpty()) result.title = commentTitle;
@@ -510,23 +498,7 @@ public:
                         if (!extra.columns.isEmpty()) ++nonEmptyResultCount;
                         ++extraIdx; remaining-=extra.cachedBytes;extra.statementIndex=int(i);outcome.results<<std::move(extra); resultSourceStatements << QString{};
                     }
-                    const bool readOnlyStatement = !span.compound && QStringList{
-                        "SELECT", "SHOW", "EXPLAIN", "DESCRIBE", "DESC", "PRAGMA", "VALUES", "TABLE"
-                    }.contains(first);
-                    bool hasWithDml = false;
-                    if (first == "WITH") {
-                        const QByteArray utf = text.toUtf8();
-                        for (const auto& token : words) {
-                            if (token.kind == sql::TokenKind::Word) {
-                                const QByteArray word = utf.mid(token.begin, token.end - token.begin).toUpper();
-                                if (word == "INSERT" || word == "UPDATE" || word == "DELETE" || word == "MERGE") {
-                                    hasWithDml = true;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    if (!readOnlyStatement || hasWithDml)
+                    if (!stmtReadOnly)
                         lastMutationResultIndex = int(outcome.results.size()) - 1;
                     ++outcome.executedStatements;
                     if (!result.error.isEmpty() || result.cancelled) {
@@ -539,7 +511,7 @@ public:
                         outcome.result.executionUnknown = true;
                         break;
                     }
-                } scriptErrors.finalize(outcome);
+                } if (retryWholeSql) { sessions.erase(key); resetAttempt(); continue; } scriptErrors.finalize(outcome);
                 if (options.atomicScript && !cancel->load() && !outcome.result.cancelled &&
                     !outcome.result.executionUnknown && outcome.result.error.isEmpty() &&
                     outcome.attemptedStatements == int(statements.size())) {
@@ -598,7 +570,17 @@ public:
                 if (deferredSources && !deferredSources->items.isEmpty()) { deferredSources->sessionKey = key; deferredSources->sourceProfile = sourceProfile; deferredSources->schema = options.schema; deferredSources->sessionId = options.sessionId; deferredSources->executionId = options.executionId; deferredSources->allowExplicitColumns = options.allowExplicitColumnResultEditing; deferredSources->totalResults = int(outcome.results.size()); deferredSources->preResolved = outcome.resultDataSources; }
             }
             if(outcome.result.cancelled && profile.driver!=DatabaseKind::SQLite && !(profile.driver==DatabaseKind::DuckDb && active.db->healthy())){sessions.erase(key);outcome.sessionClosed=true;outcome.transactionState=TransactionState::Idle;}
-        }catch(const std::exception& e){outcome.result.error=QString::fromUtf8(e.what());auto it=sessions.find(key);if(it!=sessions.end() && !it->second.db){sessions.erase(it);}else if(it!=sessions.end() && it->second.db){outcome.transactionState=it->second.db->transactionState();if(!it->second.db->healthy()){sessions.erase(it);outcome.sessionClosed=true;outcome.transactionState=TransactionState::Unknown;}}}
+            else if(!outcome.result.error.isEmpty() && shouldEvictSessionOnError(active.db->healthy(),outcome.result.error)){sessions.erase(key);outcome.sessionClosed=true;outcome.transactionState=TransactionState::Unknown;}
+            break;
+            }catch(const std::exception& e){
+                outcome.result.error=QString::fromUtf8(e.what());auto it=sessions.find(key);const bool healthyAfter=(it!=sessions.end() && it->second.db)?it->second.db->healthy():false;
+                SessionRetryContext rctx; rctx.reusedSession = reused; rctx.alreadyRetried = (attempt > 0); rctx.cancelled = cancel->load(); rctx.readOnlyOperation = stmtReadOnly; rctx.inActiveTransaction = stmtTxActive; rctx.atomicScript = options.atomicScript; rctx.protectedSessionContext = stmtProtected; rctx.sessionHealthy = healthyAfter; rctx.executedStatements = outcome.executedStatements; rctx.errorMessage = outcome.result.error;
+                if(canTransparentlyRetryAfterDisconnect(rctx)){sessions.erase(key);resetAttempt();continue;}
+                if(it!=sessions.end() && !it->second.db){sessions.erase(it);}else if(it!=sessions.end() && it->second.db){outcome.transactionState=it->second.db->transactionState();if(shouldEvictSessionOnError(healthyAfter,outcome.result.error)){sessions.erase(it);outcome.sessionClosed=true;outcome.transactionState=TransactionState::Unknown;}}
+                break;
+            }
+            }
+        }catch(const std::exception& e){outcome.result.error=QString::fromUtf8(e.what());auto it=sessions.find(key);if(it!=sessions.end() && !it->second.db){sessions.erase(it);}else if(it!=sessions.end() && it->second.db){outcome.transactionState=it->second.db->transactionState();if(shouldEvictSessionOnError(it->second.db->healthy(),outcome.result.error)){sessions.erase(it);outcome.sessionClosed=true;outcome.transactionState=TransactionState::Unknown;}}}
         if(cancel->load() && !outcome.scriptCommitted){outcome.result.cancelled=true;if(profile.driver!=DatabaseKind::SQLite && !(profile.driver==DatabaseKind::DuckDb && sessions.count(key) && sessions.at(key).db && sessions.at(key).db->healthy()) && sessions.erase(key)){outcome.sessionClosed=true;outcome.transactionState=TransactionState::Idle;}}
         if(!outcome.result.error.isEmpty() && outcome.failedStatement>=0 && outcome.failedStatements==0)outcome.result.error=quesail::trText(QString("第 %1 条语句失败：\n")).arg(outcome.failedStatement+1)+outcome.result.error;
         outcome.result.elapsedMs = sqlElapsedMs > 0 ? sqlElapsedMs : timer.elapsed();return outcome;

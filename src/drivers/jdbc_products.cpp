@@ -5,6 +5,7 @@
 #include "quesail/catalog.hpp"
 #include "quesail/jdbc_url_parser.hpp"
 #include "quesail/manual_jdbc_profiles.hpp"
+#include "quesail/session_reconnect.hpp"
 #include "jdbc_bridge.hpp"
 #include <QDir>
 #include <QFileInfo>
@@ -143,6 +144,7 @@ static std::unique_ptr<Database> connectJdbcProductImpl(const ConnectionProfile&
             p.driver==DatabaseKind::Exasol || p.driver==DatabaseKind::Teradata || p.driver==DatabaseKind::Vertica ||
             p.driver==DatabaseKind::Phoenix;
         auto mergeExtra = [&] {
+            applyJdbcKeepAliveProperties(p.driver, p, spec.properties, spec.url);
             if (!p.advanced.extraOptions.trimmed().isEmpty()) {
                 for (const auto& entry : parseConnectionExtraOptions(p.advanced.extraOptions))
                     if (entry.first.compare("user", Qt::CaseInsensitive) != 0 &&
@@ -340,6 +342,7 @@ static std::unique_ptr<Database> connectJdbcProductImpl(const ConnectionProfile&
             }
         }
     }
+    applyJdbcKeepAliveProperties(p.driver, p, spec.properties, spec.url);
     if (!p.advanced.extraOptions.trimmed().isEmpty()) {
         for (const auto& entry : parseConnectionExtraOptions(p.advanced.extraOptions))
             if (entry.first.compare("user", Qt::CaseInsensitive) != 0 &&
@@ -413,6 +416,7 @@ std::unique_ptr<Database> connectPostgresJdbc(const ConnectionProfile& p, bool i
         if (!p.ssl.keyFile.trimmed().isEmpty())
             spec.properties.insert(QStringLiteral("sslkey"), QFileInfo(p.ssl.keyFile.trimmed()).absoluteFilePath());
     }
+    applyJdbcKeepAliveProperties(p.driver, p, spec.properties, spec.url);
     if (!p.advanced.extraOptions.trimmed().isEmpty()) {
         for (const auto& entry : parseConnectionExtraOptions(p.advanced.extraOptions))
             spec.properties.insert(entry.first, entry.second);
@@ -462,6 +466,7 @@ static std::unique_ptr<Database> connectOracleJdbcImpl(const ConnectionProfile& 
     if (p.tls && !p.ssl.walletDirectory.trimmed().isEmpty())
         spec.properties.insert(QStringLiteral("oracle.net.wallet_location"),
                                QFileInfo(p.ssl.walletDirectory.trimmed()).absoluteFilePath());
+    applyJdbcKeepAliveProperties(p.driver, p, spec.properties, spec.url);
     if (!p.advanced.extraOptions.trimmed().isEmpty()) {
         for (const auto& entry : parseConnectionExtraOptions(p.advanced.extraOptions))
             if (entry.first.compare("user", Qt::CaseInsensitive) != 0 &&
@@ -574,6 +579,7 @@ std::unique_ptr<Database> connectOceanBaseOracleJdbc(const ConnectionProfile& p,
     if (p.advanced.readTimeout > 0)
         spec.properties.insert(QStringLiteral("socketTimeout"), QString::number(p.advanced.readTimeout * 1000));
     spec.properties.insert(QStringLiteral("useSSL"), p.tls ? QStringLiteral("true") : QStringLiteral("false"));
+    applyJdbcKeepAliveProperties(p.driver, p, spec.properties, spec.url);
     if (!p.advanced.extraOptions.trimmed().isEmpty()) {
         for (const auto& entry : parseConnectionExtraOptions(p.advanced.extraOptions))
             if (entry.first.compare("user", Qt::CaseInsensitive) != 0 &&

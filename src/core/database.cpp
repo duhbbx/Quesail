@@ -22,6 +22,7 @@
 #include "quesail/cloud_auth.hpp"
 #include "quesail/ssh_tunnel.hpp"
 #include "quesail/http_tunnel.hpp"
+#include "quesail/session_reconnect.hpp"
 #include "quesail/sql.hpp"
 #include "client_codec.hpp"
 #include "database_server_output.hpp"
@@ -1973,8 +1974,8 @@ class TunnelDatabase final : public ForwardingDatabase {
     std::unique_ptr<SshTunnel> tunnel_;
     std::unique_ptr<Database> database_;
 public:
-    TunnelDatabase(std::unique_ptr<SshTunnel> tunnel, std::unique_ptr<Database> database)
-        : ForwardingDatabase(database.get()), tunnel_(std::move(tunnel)), database_(std::move(database)) {}
+    TunnelDatabase(std::unique_ptr<SshTunnel> tunnel, std::unique_ptr<Database> database) : ForwardingDatabase(database.get()), tunnel_(std::move(tunnel)), database_(std::move(database)) {}
+    bool healthy() const override { return (!tunnel_ || tunnel_->active()) && ForwardingDatabase::healthy(); }
 };
 }
 static std::unique_ptr<Database> connectDatabaseSession(const ConnectionProfile& original,bool isolatedProcess){
@@ -2569,14 +2570,7 @@ QString buildClientEncodingInitSql(DatabaseKind kind, const QString &encoding) {
 }
 
 bool requiresSessionReconnectBeforeRetry(const QString &errorMessage) {
-    if (isTransientDisconnectError(errorMessage) || isOracleUncleanShutdownError(errorMessage)) return true;
-    const QString s = errorMessage.trimmed();
-    return s.contains(QStringLiteral("connection is closed"), Qt::CaseInsensitive) ||
-           s.contains(QStringLiteral("session has been closed"), Qt::CaseInsensitive) ||
-           s.contains(QStringLiteral("terminating connection due to administrator command"), Qt::CaseInsensitive) ||
-           s.contains(QStringLiteral("server closed the connection unexpectedly"), Qt::CaseInsensitive) ||
-           s.contains(QStringLiteral("MySQL server has gone away"), Qt::CaseInsensitive) ||
-           s.contains(QStringLiteral("broken pipe"), Qt::CaseInsensitive);
+    return isSessionDisconnectError(errorMessage);
 }
 bool isReadOnlyDemotionError(const QString &errorMessage) {
     return isClusterReadOnlyDemotionError(errorMessage);

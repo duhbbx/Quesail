@@ -929,7 +929,7 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     showRow(behaviorForm_, check_["autoConnect"], !local);
     showRow(behaviorForm_, number_["connectTimeout"], !local);
     showRow(behaviorForm_, rows_["readTimeout"], !local);
-    showRow(behaviorForm_, rows_["keepAliveSeconds"], pg || mysql);
+    showRow(behaviorForm_, rows_["keepAliveSeconds"], pg || mysql || oracle || obOracle || quesail::usesPostgresCompatibleSql(kind) || quesail::isRedisFamily(kind) || kind == K::Redshift);
     showRow(behaviorForm_, rows_["writeTimeout"], pg || mysql || obOracle || quesail::isRedisFamily(kind));
     showRow(behaviorForm_, check_["compression"], mysql);
     showRow(behaviorForm_, check_["useSocket"], mysql);

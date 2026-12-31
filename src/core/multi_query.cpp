@@ -9,6 +9,7 @@
 #include "quesail/query_safety.hpp"
 #include "quesail/result_export.hpp"
 #include "quesail/sql.hpp"
+#include "quesail/session_reconnect.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
 #include "quesail/sql/compiler/worker_stack.hpp"
 #include "quesail/sql_policy_guard.hpp"
@@ -321,6 +322,22 @@ MultiQueryTargetOutcome runMultiQueryOnSession(
             }
 
             if (!res.error.isEmpty()) {
+                if (reusedSession && outcome.executedStatements == 0 && preExecSwitchFailedOut) {
+                    SessionRetryContext retryCtx;
+                    retryCtx.reusedSession = true;
+                    retryCtx.cancelled = checkCancelled();
+                    retryCtx.readOnlyOperation = isReadOnlySqlStatement(statements.at(i), lexDialect, false);
+                    retryCtx.inActiveTransaction = txActive;
+                    retryCtx.sessionHealthy = db->healthy();
+                    retryCtx.hadPartialOutput = !res.rows.isEmpty();
+                    retryCtx.executedStatements = outcome.executedStatements;
+                    retryCtx.errorMessage = res.error;
+                    if (canTransparentlyRetryAfterDisconnect(retryCtx)) {
+                        *preExecSwitchFailedOut = true;
+                        outcome.elapsedMs = timer.elapsed();
+                        return outcome;
+                    }
+                }
                 outcome.state = MultiQueryTargetState::Failed;
                 outcome.error = quesail::trText(QStringLiteral("第 %1 条语句执行失败：%2"))
                                     .arg(i + 1)
@@ -388,6 +405,7 @@ MultiQueryTargetOutcome runMultiQueryOnSession(
         }
         if (sessionReusableOut) {
             *sessionReusableOut = db->healthy() && !failed && !txFailed &&
+                !isSessionDisconnectError(outcome.error) &&
                 outcome.state == MultiQueryTargetState::Succeeded &&
                 !isCancelled(targetCancel, globalCancel);
         }

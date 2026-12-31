@@ -160,7 +160,7 @@ public:
     }
 
     bool healthy() const {
-        return socket_ && socket_->state() == QAbstractSocket::ConnectedState && !reader_->err;
+        return (!tunnel_ || tunnel_->active()) && socket_ && socket_->state() == QAbstractSocket::ConnectedState && !reader_->err;
     }
 
     void send(const QVector<QByteArray>& arguments) {
@@ -238,9 +238,9 @@ public:
             socket_->connectToHost(host, port);
             if (socket_->state() != QAbstractSocket::ConnectedState && !socket_->waitForConnected(timeout))
                 fail(quesail::trText(QStringLiteral("Redis TCP 连接失败：%1")).arg(socket_->errorString()));
+            if (profile.advanced.keepAlive) socket_->setSocketOption(QAbstractSocket::KeepAliveOption, 1);
             return;
         }
-
         if (!QSslSocket::supportsSsl()) fail("此构建未加载 TLS 后端");
         auto tls = std::make_unique<QSslSocket>();
         tls->setReadBufferSize(128 * 1024);
@@ -261,9 +261,9 @@ public:
             const auto errors = tls->sslHandshakeErrors();
             fail(quesail::trText(QStringLiteral("Redis TLS 连接失败：%1")).arg(errors.isEmpty() ? tls->errorString() : errors.first().errorString()));
         }
+        if (profile.advanced.keepAlive) tls->setSocketOption(QAbstractSocket::KeepAliveOption, 1);
         socket_ = std::move(tls);
     }
-
 };
 
 class RedisDatabase final : public Database {

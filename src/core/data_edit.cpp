@@ -49,6 +49,7 @@
 #include "jdbc_catalog.hpp"
 #include "quesail/tdsql_table.hpp"
 #include "quesail/sql.hpp"
+#include "quesail/session_reconnect.hpp"
 #include <algorithm>
 #include <QCryptographicHash>
 #include <QDataStream>
@@ -681,39 +682,33 @@ DataPageResult readDataPage(const ConnectionProfile &profile, const DataPageRequ
 }
 
 DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageRequest& request,const Cancellation& cancel) {
-    DataPageResult out;out.request=request;
-    try {
-        if(!supportsDataBrowsing(p.driver))fail("此引擎暂使用查询预览");
-        if(request.node.kind!="table" && request.node.kind!="view" && request.node.kind!="materializedView" &&
-            !(p.driver==K::Materialize && request.node.kind=="streamSource") &&
-            !(p.driver==K::IoTDb && request.node.kind=="iotdbDevice") &&
-            !(p.driver==K::CnosDb && request.node.kind=="cnosStream"))
-            fail("请选择表或视图");
-        if(request.pageSize<1 || request.pageSize>1000 || request.offset<0 || request.offset>1000000000)fail("分页范围无效");
-        if (cancel->load()) { out.cancelled = true; return out; }
-        auto &cached = *cache_;
-        const bool reusable = !usesInformixObjectCatalog(p.driver) && !isInterSystems(p.driver) && !p.http.enabled && p.advanced.maxSessions == 0 &&
-            p.advanced.initialSql.trimmed().isEmpty();
-        if (!reusable || !cached.database || !(cached.profile == p) ||
-            cached.lastRead.hasExpired(60000) || !cached.database->healthy()) {
-            cached.database.reset();
-            cached.schemaAge.invalidate();
-            auto target=usesInformixObjectCatalog(p.driver) ? informixObjectProfile(p,request.node) : p;
-            if (isStreamingSql(p.driver) || isInterSystems(p.driver)) target=scopeDatabase(p,request.node);
-            if (isInterSystems(p.driver)) target.advanced.initialSql.clear();
-            if (p.driver==K::Access) {
-                target.readOnly=true;
-                target.advanced.initialSql.clear();
+    DataPageResult out;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        out = DataPageResult{}; out.request = request; bool reused = false, healthyAfter = true;
+        try {
+            if(!supportsDataBrowsing(p.driver))fail("此引擎暂使用查询预览");
+            if(request.node.kind!="table" && request.node.kind!="view" && request.node.kind!="materializedView" &&
+                !(p.driver==K::Materialize && request.node.kind=="streamSource") &&
+                !(p.driver==K::IoTDb && request.node.kind=="iotdbDevice") &&
+                !(p.driver==K::CnosDb && request.node.kind=="cnosStream")) fail("请选择表或视图");
+            if(request.pageSize<1 || request.pageSize>1000 || request.offset<0 || request.offset>1000000000)fail("分页范围无效");
+            if (cancel->load()) { out.cancelled = true; return out; }
+            auto &cached = *cache_;
+            const bool reusable = !usesInformixObjectCatalog(p.driver) && !isInterSystems(p.driver) && !p.http.enabled && p.advanced.maxSessions == 0 && p.advanced.initialSql.trimmed().isEmpty();
+            reused = reusable && cached.database && cached.profile == p && !cached.lastRead.hasExpired(60000) && cached.database->healthy();
+            if (!reused) {
+                cached.database.reset(); cached.schemaAge.invalidate();
+                auto target=usesInformixObjectCatalog(p.driver) ? informixObjectProfile(p,request.node) : p;
+                if (isStreamingSql(p.driver) || isInterSystems(p.driver)) target=scopeDatabase(p,request.node);
+                if (isInterSystems(p.driver)) target.advanced.initialSql.clear();
+                if (p.driver==K::Access) { target.readOnly=true; target.advanced.initialSql.clear(); }
+                cached.database = connectDatabase(target); cached.profile = p;
             }
-            cached.database = connectDatabase(target);
-            cached.profile = p;
-        }
-        auto *db = cached.database.get();
-        const auto cleanup = qScopeGuard([&] {
-            cached.lastRead.start();
-            if (!reusable || cancel->load() || !db->healthy())
-                cached.database.reset();
-        });
+            auto *db = cached.database.get();
+            const auto cleanup = qScopeGuard([&] {
+                cached.lastRead.start(); healthyAfter = db->healthy();
+                if (!reusable || cancel->load() || !healthyAfter) cached.database.reset();
+            });
         const auto k = p.driver;
         const bool analytical = dataEditDialectPolicy(k).isWarehouseAnalytical;
         const auto &node = request.node;
@@ -1291,10 +1286,13 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             }
         }
         for(const auto& row:out.result.rows)for(int key:keys)if(isNull(row[key])){out.editable=false;out.readOnlyReason="主键含 NULL，当前页只读";}
-    }catch(const std::exception& e){
-        cache_->schemaAge.invalidate();
-        out.error=QString::fromUtf8(e.what());
-        out.cancelled=cancel->load();
+        }catch(const std::exception& e){
+            cache_->schemaAge.invalidate(); out.error=QString::fromUtf8(e.what()); out.cancelled=cancel->load();
+            if (!out.error.isEmpty() && isSessionDisconnectError(out.error)) cache_->database.reset();
+            SessionRetryContext ctx; ctx.reusedSession = reused; ctx.alreadyRetried = (attempt > 0); ctx.cancelled = out.cancelled || cancel->load(); ctx.readOnlyOperation = true; ctx.sessionHealthy = healthyAfter; ctx.errorMessage = out.error;
+            if (canTransparentlyRetryAfterDisconnect(ctx)) { cache_->database.reset(); continue; }
+        }
+        break;
     }
     return out;
 }
