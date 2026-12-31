@@ -14,6 +14,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <mutex>
 
 class QTabWidget;
 class QTimer;
@@ -45,6 +46,7 @@ public:
     ~SemanticGraphWorkspaceIndexer() override;
 
     quesail::SemanticGraph *semanticGraph() const { return graph_; }
+    void detachGraph();
 
     void scanOpenTabs();
     void indexOpenQueryPane(QueryPane *pane);
@@ -79,6 +81,11 @@ private:
     quesail::DatabaseKind driverForProfile(const QString &profileId) const;
     static QString paneScriptId(const QueryPane *pane);
 
+    struct AsyncGraphGuard {
+        std::mutex mutex;
+        bool detached = false;
+    };
+
     quesail::SemanticGraph *graph_ = nullptr;
     QPointer<QTabWidget> tabs_;
     QString dataDirectory_;
@@ -89,6 +96,7 @@ private:
     QHash<QString, IndexedTabState> indexedBySession_;
     QVector<QPointer<QueryPane>> pendingPanes_;
     QHash<QString, LibraryFileStamp> libraryStamps_;
+    std::shared_ptr<AsyncGraphGuard> asyncGuard_;
     std::shared_ptr<std::atomic<bool>> cancelled_;
     std::atomic<bool> libraryScanRunning_{false};
     std::atomic<bool> storageRestored_{false};

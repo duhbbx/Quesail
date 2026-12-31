@@ -9,6 +9,7 @@
 #include "navigation_locate.hpp"
 #include "search_highlights.hpp"
 #include "editor_workspace_sync.hpp"
+#include "semantic_graph_workspace_indexer.hpp"
 #include "sql_workspace_usages_dialog.hpp"
 #include "quesail/workspace_index_store.hpp"
 #include <QStandardPaths>
@@ -851,18 +852,16 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     connect(newShortcut, &QShortcut::activated, this, [this] { newQuery(); });
 }
 MainWindow::~MainWindow() {
+    if (auto *indexer = findChild<quesail::ui::SemanticGraphWorkspaceIndexer *>(QStringLiteral("semanticGraphWorkspaceIndexer"))) indexer->detachGraph();
+    if (aiAssistant_) aiAssistant_->setSemanticGraph(nullptr);
     quesail::sharedSshSessionPool().clear();
 }
 
 void MainWindow::paintEvent(QPaintEvent *event) {
     QMainWindow::paintEvent(event);
     if (auto *startup = std::exchange(startupTiming_, nullptr)) {
-        // The queued callback follows the paint pass for the window and its
-        // children.
-        QTimer::singleShot(0, this, [this, startup] {
-            startup->mark("first_paint_processed");
-            startup->write(dataDirectory_);
-        });
+        // The queued callback follows the paint pass for the window and its children.
+        QTimer::singleShot(0, this, [this, startup] { startup->mark("first_paint_processed"); startup->write(dataDirectory_); });
     }
 }
 QueryPane *MainWindow::currentPane() const {

@@ -291,6 +291,48 @@ private slots:
         QVERIFY(inspector.matchedNodeCount() >= 1);
         QVERIFY(inspector.detailRowCount() >= 1);
     }
+
+    void detachGraphPreventsUseAfterFreeDuringWindowTeardown() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        ConnectionProfile profile;
+        profile.id = QStringLiteral("p-pg-teardown");
+        profile.name = QStringLiteral("Teardown PG");
+        profile.driver = DatabaseKind::PostgreSQL;
+        profile.database = QStringLiteral("app_db");
+        QVector<ConnectionProfile> profiles{profile};
+
+        auto graph = std::make_unique<SemanticGraph>();
+        QMainWindow win;
+        auto *tabs = new QTabWidget(&win);
+        win.setCentralWidget(tabs);
+
+        auto *qp = new QueryPane(profiles, WorkspaceTabKind::Query, &win);
+        if (qp->connection->findData(profile.id) < 0)
+            qp->connection->addItem(profile.name, profile.id);
+        qp->connection->setCurrentIndex(qp->connection->findData(profile.id));
+        qp->sessionDatabase = QStringLiteral("app_db");
+        qp->schema = QStringLiteral("public");
+        qp->editor->setPlainText(QStringLiteral("SELECT 1 FROM users;"));
+        tabs->addTab(qp, QStringLiteral("Query Teardown"));
+
+        auto *indexer = new ui::SemanticGraphWorkspaceIndexer(
+            graph.get(), tabs, dir.path(),
+            [&profiles]() -> const QVector<ConnectionProfile> & { return profiles; },
+            &win);
+        indexer->indexOpenQueryPane(qp);
+        QCOMPARE(graph->stats().scriptCount, 1);
+
+        // Simulate MainWindow::~MainWindow(): detach before destroying SemanticGraph and child QueryPanes.
+        indexer->detachGraph();
+        QVERIFY(indexer->semanticGraph() == nullptr);
+        indexer->refreshQueryLibraryAsync();
+        graph.reset();
+
+        tabs->removeTab(0);
+        delete qp;
+    }
 };
 
 QTEST_MAIN(SemanticGraphWorkspaceTest)

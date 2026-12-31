@@ -71,6 +71,7 @@ SemanticGraphWorkspaceIndexer::SemanticGraphWorkspaceIndexer(quesail::SemanticGr
       dataDirectory_(std::move(dataDirectory)),
       profilesProvider_(std::move(profilesProvider)),
       debounceTimer_(new QTimer(this)),
+      asyncGuard_(std::make_shared<AsyncGraphGuard>()),
       cancelled_(std::make_shared<std::atomic<bool>>(false)) {
     debounceTimer_->setSingleShot(true);
     debounceTimer_->setInterval(kDebounceMs);
@@ -83,7 +84,21 @@ SemanticGraphWorkspaceIndexer::SemanticGraphWorkspaceIndexer(quesail::SemanticGr
 }
 
 SemanticGraphWorkspaceIndexer::~SemanticGraphWorkspaceIndexer() {
+    detachGraph();
+}
+
+void SemanticGraphWorkspaceIndexer::detachGraph() {
     cancelled_->store(true);
+    if (debounceTimer_)
+        debounceTimer_->stop();
+    pendingPanes_.clear();
+    attachedPanes_.clear();
+    indexedBySession_.clear();
+    if (asyncGuard_) {
+        std::lock_guard<std::mutex> lock(asyncGuard_->mutex);
+        asyncGuard_->detached = true;
+    }
+    graph_ = nullptr;
 }
 
 QString SemanticGraphWorkspaceIndexer::paneScriptId(const QueryPane *pane) {
@@ -376,26 +391,48 @@ void SemanticGraphWorkspaceIndexer::refreshQueryLibraryAsync() {
     }
 
     auto *graphPtr = graph_;
+    auto guard = asyncGuard_;
     auto cancelToken = cancelled_;
+    const bool restoreStorage = !storageRestored_.exchange(true);
+    const bool restoreGovernance = !governanceRestored_.exchange(true);
     QPointer<SemanticGraphWorkspaceIndexer> self(this);
 
     QThreadPool::globalInstance()->start(QRunnable::create(
-        [self, graphPtr, cancelToken, dataDir, storePath, oldStamps, driverMap]() {
-            if (cancelToken->load()) {
-                if (self)
+        [self, graphPtr, guard, cancelToken, restoreStorage, restoreGovernance, dataDir, storePath, oldStamps, driverMap]() {
+            const auto finish = [self, guard](bool updateStamps, QHash<QString, LibraryFileStamp> newStamps) {
+                std::lock_guard<std::mutex> lock(guard->mutex);
+                if (guard->detached || !self)
+                    return;
+                QMetaObject::invokeMethod(self.data(), [self, updateStamps, newStamps = std::move(newStamps)]() {
+                    if (!self)
+                        return;
+                    if (updateStamps && self->graph_)
+                        self->libraryStamps_ = newStamps;
                     self->libraryScanRunning_.store(false);
+                }, Qt::QueuedConnection);
+            };
+            if (cancelToken->load()) {
+                finish(false, {});
                 return;
             }
-            if (self && !self->storageRestored_.exchange(true)) {
+            if (restoreStorage) {
                 const QVector<quesail::DatabaseStorageSnapshot> snaps =
                     quesail::loadLatestStorageSnapshots(storePath);
-                for (int s = 0; s < int(snaps.size()) && !cancelToken->load(); ++s)
+                for (int s = 0; s < int(snaps.size()) && !cancelToken->load(); ++s) {
+                    std::lock_guard<std::mutex> lock(guard->mutex);
+                    if (guard->detached || cancelToken->load())
+                        return;
                     graphPtr->attachStorageSnapshot(snaps.at(s));
+                }
             }
-            if (self && !self->governanceRestored_.exchange(true)) {
+            if (restoreGovernance) {
                 const auto reports = quesail::loadLatestComplianceReports(storePath);
-                for (int r = 0; r < int(reports.size()) && !cancelToken->load(); ++r)
+                for (int r = 0; r < int(reports.size()) && !cancelToken->load(); ++r) {
+                    std::lock_guard<std::mutex> lock(guard->mutex);
+                    if (guard->detached || cancelToken->load())
+                        return;
                     graphPtr->attachComplianceReport(reports.at(r).first, reports.at(r).second);
+                }
             }
             const quesail::QueryLibraryIndex idx = quesail::loadQueryLibraryIndex(storePath);
             QHash<QString, LibraryFileStamp> newStamps;
@@ -432,9 +469,14 @@ void SemanticGraphWorkspaceIndexer::refreshQueryLibraryAsync() {
                 const QString sql = readBoundedUtf8(absPath, kMaxLibraryFileBytes);
                 if (sql.trimmed().isEmpty())
                     continue;
-                graphPtr->ingestSqlScript(profileId,
-                                          driverMap.value(profileId, quesail::DatabaseKind::Unknown),
-                                          entry.database, entry.schema, scriptId, sql);
+                {
+                    std::lock_guard<std::mutex> lock(guard->mutex);
+                    if (guard->detached || cancelToken->load())
+                        return;
+                    graphPtr->ingestSqlScript(profileId,
+                                              driverMap.value(profileId, quesail::DatabaseKind::Unknown),
+                                              entry.database, entry.schema, scriptId, sql);
+                }
                 LibraryFileStamp stamp;
                 stamp.mtimeMs = mtimeMs;
                 stamp.size = fsize;
@@ -447,19 +489,16 @@ void SemanticGraphWorkspaceIndexer::refreshQueryLibraryAsync() {
 
             if (!cancelToken->load()) {
                 for (auto it = oldStamps.constBegin(); it != oldStamps.constEnd(); ++it) {
-                    if (!seenKeys.contains(it.key()))
+                    if (!seenKeys.contains(it.key())) {
+                        std::lock_guard<std::mutex> lock(guard->mutex);
+                        if (guard->detached || cancelToken->load())
+                            return;
                         graphPtr->removeSqlScript(it->profileId, it->scriptId);
+                    }
                 }
             }
 
-            if (self) {
-                QMetaObject::invokeMethod(self, [self, newStamps]() {
-                    if (!self)
-                        return;
-                    self->libraryStamps_ = newStamps;
-                    self->libraryScanRunning_.store(false);
-                }, Qt::QueuedConnection);
-            }
+            finish(!cancelToken->load(), std::move(newStamps));
         }));
 }
 
