@@ -1086,7 +1086,8 @@ void MainWindow::updateNodeActions() {
         const QString connectKey = ssh ? QStringLiteral("新建 SSH 会话") : QStringLiteral("打开连接");
         connectAction_->setProperty("i18nKey", connectKey);
         connectAction_->setText(quesail::trText(connectKey));
-        connectAction_->setEnabled(connection && (ssh || infra || (idle && !connected)));
+        connectAction_->setVisible(ssh || infra);
+        connectAction_->setEnabled(connection && (ssh || infra));
     }
     if (editConnectionAction_)
         editConnectionAction_->setEnabled(
@@ -1094,7 +1095,7 @@ void MainWindow::updateNodeActions() {
             !service_.catalogBusy() && !workspaceCloseFlow_ &&
             pendingCloseTabs_.isEmpty() && pendingEditAfterClose_.isEmpty());
     if (disconnectAction_) {
-        const QString disconnectKey = ssh ? QStringLiteral("断开所有 SSH 会话") : QStringLiteral("关闭连接");
+        const QString disconnectKey = ssh ? QStringLiteral("断开所有 SSH 会话") : QStringLiteral("断开会话");
         disconnectAction_->setProperty("i18nKey", disconnectKey);
         disconnectAction_->setText(quesail::trText(disconnectKey));
         disconnectAction_->setEnabled((idle || ssh) && connection && connected);
@@ -1382,7 +1383,7 @@ void MainWindow::setupMenus() {
     connections->addSeparator();
     connectAction_ = addIconAction(*connections, Icon::Plug, "打开连接", this, [this] { navigation_->openConnection(navigation_->currentItem()); }); connectAction_->setObjectName("menuOpenConnection");
     editConnectionAction_ = addIconAction(*connections, Icon::Edit, "编辑连接", this, &MainWindow::editConnection); editConnectionAction_->setObjectName("menuEditConnection");
-    disconnectAction_ = addIconAction(*connections, Icon::Disconnect, "关闭连接", this, [this] { closeConnection(navigation_->currentItem()); }); disconnectAction_->setObjectName("menuCloseConnection"); attachCloseAllConnectionsMenuAction(connections);
+    disconnectAction_ = addIconAction(*connections, Icon::Disconnect, "断开会话", this, [this] { closeConnection(navigation_->currentItem()); }); disconnectAction_->setObjectName("menuCloseConnection"); attachCloseAllConnectionsMenuAction(connections);
     renameAction_ = addIconAction(*connections, Icon::Edit, "重命名", navigation_, &NavigationPane::renameSelection); renameAction_->setObjectName("menuRenameConnection"); renameAction_->setShortcut(QKeySequence("F2"));
     removeAction_ = addIconAction(*connections, Icon::Remove, "删除连接", this, &MainWindow::removeConnection); removeAction_->setObjectName("menuDeleteConnection");
     connections->addSeparator();

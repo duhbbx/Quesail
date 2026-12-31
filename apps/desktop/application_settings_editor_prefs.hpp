@@ -5,6 +5,7 @@
 #include "application_settings.hpp"
 
 class QJsonObject;
+namespace quesail::ui { class NumberInput; class PreferenceForm; }
 
 QString normalizeSavedSqlOpenTarget(const QString &value);
 QString normalizeAiGeneratedSqlTarget(const QString &value);
@@ -18,3 +19,4 @@ void readEditorBehaviorSettings(ApplicationSettings &settings, const QJsonObject
 void writeEditorBehaviorSettings(const ApplicationSettings &settings, QJsonObject &data);
 void exportEditorBehaviorSettings(const ApplicationSettings &settings, QJsonObject &obj);
 void importEditorBehaviorSettings(const QJsonObject &obj, ApplicationSettings &target);
+quesail::ui::NumberInput *addIdleSessionTimeoutRow(quesail::ui::PreferenceForm *form, const ApplicationSettings &settings);

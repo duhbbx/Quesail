@@ -1478,11 +1478,11 @@ private:
         const auto namespaces = namespaceControls_.value(profileId);
         const auto databaseName = namespaces.database ? database_->currentText().trimmed() : QString{};
         const QPointer<DatabaseSearchPane> pane(this);
-        const bool commandDatabase = isCommandDatabase(kind);
-        auto profile = lookup_(profileId, {}, commandDatabase);
+        auto profile = lookup_(profileId, {}, false);
         if (!profile || !pane) return;
         const bool fileDatabase = isFileDatabase(kind) || (kind == K::H2 && profile->h2File);
-        if (!term_->text().isEmpty() && scopes.testFlag(DatabaseSearchScope::Data) && !fileDatabase && !commandDatabase) {
+        const bool hasCreds = fileDatabase || !profile->password.isEmpty() || profile->credentialSource == CredentialSource::Passwordless || usesExternalDatabaseAuth(*profile);
+        if (!hasCreds) {
             profile = lookup_(profileId, {}, true);
             if (!profile || !pane) return;
         }
@@ -1493,9 +1493,7 @@ private:
             kinds_->selected(), false, excludeSystem_->isChecked(), true, std::exchange(refreshVectorCatalog_, false),
             !ignoreCase_->isChecked()};
         const auto cancel = cancel_ = cancellation();
-        const bool canRefresh = fileDatabase ||
-            !profile->password.isEmpty() || profile->savePassword || profile->credentialSource == CredentialSource::Passwordless ||
-            usesExternalDatabaseAuth(*profile);
+        const bool canRefresh = fileDatabase || !profile->password.isEmpty() || profile->credentialSource == CredentialSource::Passwordless || usesExternalDatabaseAuth(*profile);
         updateControls();
         status_->setText("正在读取目录和搜索…");
         runDatabaseJob(this, [profile = *profile, request, cancel, databaseName,
@@ -1660,11 +1658,11 @@ void MainWindow::openDatabaseSearch(const QString& id, const quesail::CatalogNod
     auto *pane = new DatabaseSearchPane(profiles_, id, node, restoredState, quesail::localStorePath(dataDirectory_),
         [this](const QString& profile, const quesail::CatalogNode& scope, bool authenticate)
             -> std::optional<quesail::ConnectionProfile> {
-            if (authenticate) return databaseToolProfile(profile, scope);
+            if (authenticate) { auto auth = databaseToolProfile(profile, scope); if (auth && metadata_) metadata_->clearManuallyDisconnected(profile); return auth; }
             const auto found = std::find_if(profiles_.cbegin(), profiles_.cend(),
                                            [&](const auto& p) { return p.id == profile; });
             if (found == profiles_.cend()) return {};
-            return *found;
+            auto copy = *found; if (connectionController_) connectionController_->prepareSilentCredentials(copy); return copy;
         }, [this](const QString& profile) { return navigation_->namespaces(profile); });
     pane->openMatch = [this, pane](const QString& profile, const quesail::DatabaseSearchHit& hit) {
         const auto target = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto& p) { return p.id == profile; });

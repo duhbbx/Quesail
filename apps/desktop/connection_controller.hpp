@@ -13,6 +13,7 @@ quesail::WorkspaceProfiles parseOpenSshConfigData(const QByteArray &data, const 
 
 class QWidget;
 class ConnectionDialog;
+class MetadataController;
 
 namespace quesail::ui::connectionForm {
 class PasswordInput;
@@ -101,6 +102,7 @@ public:
     std::optional<quesail::ConnectionProfile> authenticatedProfile(const QString &id);
     quesail::SshEnvironment sshEnvironment(const quesail::ConnectionProfile &) const;
     void setSshDefaults(const quesail::SshSessionOptions &defaults) { sshDefaults_ = defaults; }
+    void attachMetadataController(MetadataController &metadata);
 
 signals:
     void connectionSaved(const QString &id, bool edited, bool endpointChanged);

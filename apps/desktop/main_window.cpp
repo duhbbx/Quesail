@@ -278,7 +278,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
              openDriverManager(driver, std::move(resume), -1, autoDownload);
          }},
         this);
-    connectionController_->setSshDefaults(preferences_.sshDefaults);
+    connectionController_->setSshDefaults(preferences_.sshDefaults); connectionController_->attachMetadataController(*metadata_); service_.setIdleSessionTimeoutMinutes(preferences_.idleSessionTimeoutMinutes); navigation_->setManuallyDisconnectedChecker([this](const QString &id) { return metadata_ && metadata_->isManuallyDisconnected(id); });
     connect(connectionController_, &ConnectionController::connectionSaved, this, &MainWindow::handleConnectionSaved);
     connect(connectionController_, &ConnectionController::credentialsPersisted, this, [this](const QString &) { lastConnectionsDigest_ = connectionsDigest(dataDirectory_); syncConnections(); });
     connect(connectionController_, &ConnectionController::connectionsImported, this,
@@ -344,7 +344,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
              return metadata_->snapshot(profile, pane.database, pane.schema);
          },
          [path = quesail::localStorePath(dataDirectory_)](const QString &profile,const QString &database,const QString &sql) { return expandStoredQuerySnippets(path,profile,database,sql); },
-         [this] { return activeScriptSearchRoots(); }, [this] { return preferences_.sqlParamSubstitution; }},
+         [this] { return activeScriptSearchRoots(); }, [this] { return preferences_.sqlParamSubstitution; }, [this](const QString &id) { return metadata_ && metadata_->isManuallyDisconnected(id); }},
         preferences_.querySafety, preferences_.queryStatementLimit,
         preferences_.allowExplicitColumnQueryEditing, this);
     connect(querySessions_, &QuerySessionController::activityChanged,
@@ -645,8 +645,8 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                 if (!closingConnectionStatusId_.isEmpty() &&
                     !service_.isConnected(closingConnectionStatusId_)) {
                     closingConnectionStatusId_.clear();
-                    if (status_->text() == "正在关闭连接…")
-                        status_->setText("连接已关闭");
+                    if (status_->text() == quesail::trText(QStringLiteral("正在断开会话…")))
+                        status_->setText(quesail::trText(QStringLiteral("会话已断开")));
                 }
             });
     connect(&service_, &quesail::QueryService::namespaceOptionsCompleted, this,
@@ -1230,7 +1230,7 @@ void MainWindow::runCurrent() {
 void MainWindow::refreshConnectionStates() {
     const auto opened = navigation_->refreshConnectionStates(
         namespaceDeletion_ ? namespaceDeletion_->profile.id : QString{});
-    connectionCount_->setText(quesail::trText(QString("%1 个连接 · %2 已打开 · %3 个会话"))
+    connectionCount_->setText(quesail::trText(QString("%1 个连接 · %2 活跃 · %3 个会话"))
                                   .arg(profiles_.size())
                                   .arg(opened)
                                   .arg(service_.sessionCount()));
@@ -1257,26 +1257,26 @@ void MainWindow::closeConnection(QTreeWidgetItem *item) {
     const auto dialogClosed =
         qScopeGuard([this] { navigation_->setDialogOpen(false); });
     if (service_.isConnected(id) &&
-        quesail::ui::MessageDialog::question(this, "关闭连接",
-                              quesail::trText(QStringLiteral("关闭此连接的所有会话？未提交的 SQL 事务会回滚，查询文本和本地编辑草稿会保留。")),
+        quesail::ui::MessageDialog::question(this, quesail::trText(QStringLiteral("断开会话")),
+                              quesail::trText(QStringLiteral("断开此连接的所有活跃会话？未提交的 SQL 事务会回滚，查询文本、目录缓存和本地编辑草稿会保留。")),
                               QMessageBox::Yes | QMessageBox::Cancel,
                               QMessageBox::Cancel) != QMessageBox::Yes)
         return;
     if (!index.isValid())
         return;
     if (service_.busy()) {
-        status_->setText("当前有数据库操作正在执行，请稍后关闭连接");
+        status_->setText(quesail::trText(QStringLiteral("当前有数据库操作正在执行，请稍后断开会话")));
         return;
     }
     for (int tab = 0; tab < tabs_->count(); ++tab)
         if (auto* data = dynamic_cast<DataPane*>(tabs_->widget(tab)); data && data->profileId == id)
             data->stopAutomaticRefresh();
-    querySessions_->disconnectProfile(id);
-    navigation_->clearConnectionCatalog(navigation_->itemFor(index));
+    const bool wasConnected = service_.isConnected(id); querySessions_->disconnectProfile(id); if (metadata_) metadata_->markManuallyDisconnected(id);
+    navigation_->collapseConnectionKeepingCache(navigation_->itemFor(index)); refreshConnectionStates();
     refreshObjectsPanes();
     navigation_->focusTree();
-    closingConnectionStatusId_ = id;
-    status_->setText("正在关闭连接…");
+    closingConnectionStatusId_ = wasConnected ? id : QString{};
+    status_->setText(quesail::trText(wasConnected ? QStringLiteral("正在断开会话…") : QStringLiteral("会话已断开")));
     refreshWorkspaceActivity();
 }
 

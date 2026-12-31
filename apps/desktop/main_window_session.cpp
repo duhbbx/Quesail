@@ -422,6 +422,7 @@ void MainWindow::showSettings(int category, const QString &mcpConnection, const 
         }
         if (prev.autoMetadata != preferences_.autoMetadata)
             metadata_->setAutoRefreshEnabled(preferences_.autoMetadata);
+        service_.setIdleSessionTimeoutMinutes(preferences_.idleSessionTimeoutMinutes);
         if (aiAssistant_)
             aiAssistant_->reloadModelSettings();
         status_->setText(quesail::trText(QStringLiteral("设置已保存。")));

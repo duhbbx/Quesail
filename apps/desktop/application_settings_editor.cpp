@@ -8,6 +8,7 @@
 #include "application_settings_statement_frame.hpp"
 #include "application_settings_safety.hpp"
 #include "application_settings_editor_behavior.hpp"
+#include "application_settings_editor_prefs.hpp"
 #include "about_settings_page.hpp"
 #include "quesail/app_logger.hpp"
 #include "application_settings_hints.hpp"
@@ -567,18 +568,17 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   maxColWidth->setValue(qBound(120, settings.maxGridColumnWidth, 1200));
   query->addRow("表格自适应最大列宽", maxColWidth,
                 "查询结果与表数据表格根据内容自动调整列宽时的单列上限（像素）。");
-  auto *formatting = new QWidget;
-  auto *layout = new QVBoxLayout(formatting);
+  auto *formatting = new QWidget; auto *layout = new QVBoxLayout(formatting);
   formatting->setObjectName("settingsPage");
   layout->setContentsMargins(2, 3, 0, 5);
   layout->setSpacing(9);
   settingsPages->addWidget(formatting);
   auto *metadata = formPage();
   metadata->section("目录缓存");
-  auto *autoMetadata = new PreferenceSwitch("自动更新已连接数据库的元数据");
+  auto *autoMetadata = new PreferenceSwitch("自动同步数据库元数据");
   autoMetadata->setObjectName("settingsAutoMetadata");
   autoMetadata->setChecked(settings.autoMetadata);
-  metadata->addRow(autoMetadata, "仅刷新已打开的连接。缓存过期后暂停缺失对象检查。");
+  metadata->addRow(autoMetadata, "无需手动打开连接，按需自动后台刷新；缓存过期后暂停缺失对象检查。"); auto *idleSessionTimeout = addIdleSessionTimeoutRow(metadata, settings);
   auto *cost = formPage();
   cost->section("规划预算");
   auto numberSetting = [&](const QString &label, const QString &key, int min,
@@ -1278,7 +1278,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       settings.preferDedicatedWorkbenchOnNewQuery = preferDedicatedWorkbench->isChecked();
       settings.maxGridColumnWidth = qBound(120, maxColWidth->value(), 1200);
       settings.resultsBeside = resultLayout->currentIndex() == 1;
-      settings.autoMetadata = autoMetadata->isChecked();
+      settings.autoMetadata = autoMetadata->isChecked(); settings.idleSessionTimeoutMinutes = idleSessionTimeout->value();
       settings.sshDefaults = {sshKeepAlive->value(), sshConnect->value(), sshOperation->value(), sshCompression->isChecked()};
       settings.sshCursorStyle = SshCursorStyle(sshCursor->currentData().toInt());
       settings.sshCursorBlink = sshBlink->isChecked();

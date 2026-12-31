@@ -162,6 +162,7 @@ struct ApplicationSettings {
     QString defaultTablePropertiesTab = QStringLiteral("ddl");
     QString defaultCopyFormat = QStringLiteral("tsv");
     int appLockIdleMinutes = 15;
+    int idleSessionTimeoutMinutes = 15;
     int defaultResultFetchSize = 0;
     int gridAlternatingRowGroupSize = 1;
     int tableDescriptionFontSize = 12;

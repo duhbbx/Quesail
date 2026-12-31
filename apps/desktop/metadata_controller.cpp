@@ -1,9 +1,11 @@
 #include "metadata_controller.hpp"
+#include "quesail/connection_options.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/db_monitor.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/operation_timing.hpp"
 #include "quesail/query_service.hpp"
+#include "quesail/secret_store.hpp"
 #include "quesail/sql.hpp"
 #include "query_pane.hpp"
 #include "query_snippet_controller.hpp"
@@ -109,7 +111,9 @@ MetadataController::MetadataController(
 
   connect(&tabs_, &QTabWidget::currentChanged, this, &MetadataController::scheduleRefresh);
   connect(&service_, &quesail::QueryService::connectionStatesChanged,
-          this, &MetadataController::scheduleRefresh);
+          this, &MetadataController::onConnectionStatesChanged);
+  connect(&service_, &quesail::QueryService::profileActivityDetected,
+          this, &MetadataController::clearManuallyDisconnected);
   connect(&service_, &quesail::QueryService::metadataInvalidated,
           this, &MetadataController::invalidate);
   connect(&service_, &quesail::QueryService::metadataCompleted,
@@ -128,6 +132,105 @@ MetadataController::MetadataController(
   });
   connect(&service_, &quesail::QueryService::tableDesignCompleted,
           this, &MetadataController::scheduleRefresh);
+}
+
+void MetadataController::setCredentialPreparer(CredentialPreparer preparer) {
+  credentialPreparer_ = std::move(preparer);
+  scheduleRefresh();
+}
+
+void MetadataController::markManuallyDisconnected(const QString &profileId) {
+  if (profileId.isEmpty())
+    return;
+  manuallyDisconnectedProfiles_.insert(profileId);
+  needsInteractiveAuthProfiles_.remove(profileId);
+  refreshTabsForProfile(profileId);
+}
+
+void MetadataController::clearManuallyDisconnected(const QString &profileId) {
+  if (manuallyDisconnectedProfiles_.remove(profileId)) {
+    refreshTabsForProfile(profileId);
+    scheduleRefresh();
+  }
+}
+
+bool MetadataController::isManuallyDisconnected(const QString &profileId) const {
+  return manuallyDisconnectedProfiles_.contains(profileId);
+}
+
+void MetadataController::clearAuthState(const QString &profileId) {
+  if (profileId.isEmpty())
+    return;
+  authBlockedProfiles_.remove(profileId);
+  needsInteractiveAuthProfiles_.remove(profileId);
+  profileRetryAt_.remove(profileId);
+  profileFailures_.remove(profileId);
+  refreshTabsForProfile(profileId);
+  scheduleRefresh();
+}
+
+void MetadataController::onConnectionStatesChanged() {
+  QStringList reconnected;
+  for (const auto &id : std::as_const(manuallyDisconnectedProfiles_))
+    if (service_.isConnected(id)) reconnected.push_back(id);
+  for (const auto &id : std::as_const(needsInteractiveAuthProfiles_))
+    if (service_.isConnected(id) && !reconnected.contains(id)) reconnected.push_back(id);
+  for (const auto &id : reconnected) {
+    manuallyDisconnectedProfiles_.remove(id);
+    needsInteractiveAuthProfiles_.remove(id);
+    refreshTabsForProfile(id);
+  }
+  scheduleRefresh();
+}
+
+void MetadataController::refreshTabsForProfile(const QString &profileId) {
+  for (int i = 0; i < tabs_.count(); ++i) {
+    auto *pane = dynamic_cast<WorkspacePane *>(tabs_.widget(i));
+    if (!pane || pane->profileId != profileId || pane->property("closingWorkspace").toBool())
+      continue;
+    const auto context = contextFor(*pane);
+    if (!context.hasEditors() || !context.profile)
+      continue;
+    updateEditorSnapshots(context);
+    if (!context.sessionLocal && manuallyDisconnectedProfiles_.contains(profileId)) {
+      const auto exact = snapshot(context.key);
+      if (!exact || !exact->usable())
+        for (auto *editor : context.editors)
+          editor->setMetadataSyncState(quesail::trText(QStringLiteral("已断开连接（点击重连并校验）")));
+    }
+  }
+}
+
+bool MetadataController::canAutoSyncWithoutPrompt(const quesail::ConnectionProfile &profile,
+                                                  const QString &database) const {
+  if (manuallyDisconnectedProfiles_.contains(profile.id) ||
+      needsInteractiveAuthProfiles_.contains(profile.id))
+    return false;
+  if (service_.isConnected(profile.id) ||
+      (quesail::isFileDatabase(profile.driver) && QFileInfo(database).isFile()))
+    return true;
+  if (profile.ssh.enabled && !profile.ssh.jumpIds.isEmpty())
+    return false;
+  if (credentialPreparer_ && quesail::hasRememberedSecrets(profile))
+    return true;
+  if (profile.driver == quesail::DatabaseKind::DuckDb ||
+      profile.driver == quesail::DatabaseKind::SQLite ||
+      profile.credentialSource == quesail::CredentialSource::Passwordless ||
+      quesail::usesExternalDatabaseAuth(profile) ||
+      !profile.password.isEmpty())
+    return true;
+  return false;
+}
+
+bool MetadataController::prepareProfileForMetadata(quesail::ConnectionProfile &profile,
+                                                   bool interactive) const {
+  const bool localFile = quesail::isFileDatabase(profile.driver) && QFileInfo(profile.database).isFile();
+  if (credentialPreparer_)
+    return credentialPreparer_(profile, interactive);
+  return localFile || service_.isConnected(profile.id) ||
+         profile.credentialSource == quesail::CredentialSource::Passwordless ||
+         quesail::usesExternalDatabaseAuth(profile) ||
+         !profile.password.isEmpty();
 }
 
 void MetadataController::setAutoRefreshEnabled(bool enabled) {
@@ -217,7 +320,7 @@ bool MetadataController::requestAssistantObjects(const quesail::ConnectionProfil
     return false;
   if (std::any_of(requests_.cbegin(), requests_.cend(), [&](const auto &pending) { return pending.key == context.key; }))
     return true;
-  if (authBlockedProfiles_.contains(profile.id))
+  if (manuallyDisconnectedProfiles_.contains(profile.id) || authBlockedProfiles_.contains(profile.id))
     return false;
   const qint64 now = QDateTime::currentMSecsSinceEpoch();
   if (profileRetryAt_.value(profile.id) > now)
@@ -229,8 +332,9 @@ bool MetadataController::requestAssistantObjects(const quesail::ConnectionProfil
     return false;
   if (!hasRequiredMetadataScope(profile, context.database, context.schema))
     return false;
-  const bool localFile = quesail::isFileDatabase(profile.driver) && QFileInfo(context.database).isFile();
-  return (localFile || service_.isConnected(profile.id)) && request(context, true);
+  auto prepared = profile;
+  prepared.database = context.database;
+  return prepareProfileForMetadata(prepared, false) && request(context, true, &prepared);
 }
 
 quesail::MetadataSnapshotPtr MetadataController::snapshot(const QString &key) const {
@@ -271,6 +375,8 @@ void MetadataController::removeProfile(const QString &id) {
     }
   }
   authBlockedProfiles_.remove(id);
+  manuallyDisconnectedProfiles_.remove(id);
+  needsInteractiveAuthProfiles_.remove(id);
   profileRetryAt_.remove(id);
   profileFailures_.remove(id);
   semanticGraph_.evictProfile(id);
@@ -422,6 +528,8 @@ MetadataAvailabilityInfo MetadataController::buildAvailability(
   const bool txExecOpen = transactionOpen(profile.id, context.database, true);
   const bool connected = (quesail::isFileDatabase(profile.driver) && QFileInfo(context.database).isFile()) ||
                          service_.isConnected(profile.id);
+  const bool manuallyDisconnected = manuallyDisconnectedProfiles_.contains(profile.id);
+  const bool canAutoSync = !manuallyDisconnected && canAutoSyncWithoutPrompt(profile, context.database);
   const bool authBlocked = authBlockedProfiles_.contains(profile.id);
   const auto entryIt = cache_.constFind(context.key);
   const bool hasEntry = entryIt != cache_.cend();
@@ -432,6 +540,7 @@ MetadataAvailabilityInfo MetadataController::buildAvailability(
   const qint64 retryInSec = effectiveRetryAt > now ? (effectiveRetryAt - now + 999) / 1000 : 0;
   const QString lastError = hasEntry ? entryIt->lastError : QString{};
   const bool scopeOk = hasRequiredMetadataScope(profile, context.database, context.schema);
+  const bool canSyncOnDemand = !txExecOpen && scopeOk;
   const bool usingFallback = primary && !primary->invalidated && primary->key != context.key;
   const bool hasLocalCache = primary && !primary->invalidated && !primary->objects.isEmpty();
   const bool anyUsable = primary && !primary->invalidated && (primary->usable(now) || usingFallback);
@@ -440,14 +549,14 @@ MetadataAvailabilityInfo MetadataController::buildAvailability(
   if (exactUsable) {
     info.state = MetadataAvailabilityState::Ready;
     info.shortLabel = quesail::trText(QStringLiteral("元数据已就绪"));
-    info.canForceRefresh = !txExecOpen && connected;
+    info.canForceRefresh = canSyncOnDemand;
   } else if (usingFallback) {
     info.state = MetadataAvailabilityState::Fallback;
     info.shortLabel = quesail::trText(QStringLiteral("库级缓存"));
-    info.completionHint = connected
+    info.completionHint = (connected || canAutoSync)
         ? quesail::trText(QStringLiteral("正使用库级缓存 · 后台正在校验 %1")).arg(info.scopeLabel)
-        : quesail::trText(QStringLiteral("使用本地缓存 · 连接后自动校验 %1")).arg(info.scopeLabel);
-    info.canForceRefresh = !txExecOpen && connected;
+        : quesail::trText(QStringLiteral("使用本地缓存 · 点击状态栏连接并校验 %1")).arg(info.scopeLabel);
+    info.canForceRefresh = canSyncOnDemand;
   } else if (pending) {
     info.state = MetadataAvailabilityState::Loading;
     info.shortLabel = quesail::trText(QStringLiteral("正在同步"));
@@ -462,7 +571,7 @@ MetadataAvailabilityInfo MetadataController::buildAvailability(
     info.state = MetadataAvailabilityState::AuthBlocked;
     info.shortLabel = quesail::trText(QStringLiteral("认证失败"));
     info.completionHint = quesail::trText(QStringLiteral("认证失败，已暂停 %1 元数据同步")).arg(info.scopeLabel);
-    info.canForceRefresh = connected;
+    info.canForceRefresh = canSyncOnDemand;
     info.isAttention = !anyUsable && !hasLocalCache;
   } else if (!scopeOk) {
     info.state = MetadataAvailabilityState::ScopeMissing;
@@ -470,23 +579,27 @@ MetadataAvailabilityInfo MetadataController::buildAvailability(
     info.completionHint = quesail::trText(QStringLiteral("请先选择数据库或 Schema 以加载补全元数据"));
     info.canForceRefresh = false;
     info.isAttention = true;
-  } else if (!connected) {
+  } else if (!connected && !canAutoSync) {
     info.state = MetadataAvailabilityState::Disconnected;
-    if (hasLocalCache) {
+    if (manuallyDisconnected) {
+      info.shortLabel = quesail::trText(QStringLiteral("已断开"));
+      info.completionHint = hasLocalCache
+          ? quesail::trText(QStringLiteral("使用本地缓存 · 点击状态栏重连并校验 %1")).arg(info.scopeLabel)
+          : quesail::trText(QStringLiteral("连接已断开，点击状态栏重连并同步 %1")).arg(info.scopeLabel);
+    } else if (hasLocalCache) {
       info.shortLabel = quesail::trText(QStringLiteral("本地缓存"));
-      info.completionHint = quesail::trText(QStringLiteral("使用本地缓存 · 连接后自动校验 %1")).arg(info.scopeLabel);
-      info.isAttention = false;
+      info.completionHint = quesail::trText(QStringLiteral("使用本地缓存 · 点击状态栏连接并校验 %1")).arg(info.scopeLabel);
     } else {
-      info.shortLabel = quesail::trText(QStringLiteral("未连接"));
-      info.completionHint = quesail::trText(QStringLiteral("未连接，暂缺 %1 表和字段补全")).arg(info.scopeLabel);
-      info.isAttention = !anyUsable;
+      info.shortLabel = quesail::trText(QStringLiteral("需认证"));
+      info.completionHint = quesail::trText(QStringLiteral("需认证以同步 %1 对象，点击状态栏连接")).arg(info.scopeLabel);
     }
-    info.canForceRefresh = false;
+    info.isAttention = !anyUsable && !hasLocalCache;
+    info.canForceRefresh = canSyncOnDemand;
   } else if (retryInSec > 0 || !lastError.isEmpty()) {
     info.state = MetadataAvailabilityState::BackoffError;
     info.shortLabel = quesail::trText(QStringLiteral("同步失败"));
     info.completionHint = quesail::trText(QStringLiteral("同步失败，点击状态栏重试"));
-    info.canForceRefresh = !txExecOpen && connected;
+    info.canForceRefresh = canSyncOnDemand;
     info.isAttention = !anyUsable && !hasLocalCache;
   } else {
     info.state = MetadataAvailabilityState::DisabledOrBusy;
@@ -494,7 +607,7 @@ MetadataAvailabilityInfo MetadataController::buildAvailability(
     info.completionHint = autoRefresh_
         ? quesail::trText(QStringLiteral("等待同步 %1 元数据")).arg(info.scopeLabel)
         : quesail::trText(QStringLiteral("已关闭自动元数据同步，点击状态栏可刷新"));
-    info.canForceRefresh = !txExecOpen && connected;
+    info.canForceRefresh = canSyncOnDemand;
     info.isAttention = !anyUsable && !hasLocalCache;
   }
 
@@ -648,22 +761,24 @@ QVector<quesail::MetadataSnapshotPtr> MetadataController::relatedSnapshots(const
   return related;
 }
 
-bool MetadataController::request(const Context &context, bool refresh) {
+bool MetadataController::request(const Context &context, bool refresh,
+                                 const quesail::ConnectionProfile *overrideProfile, bool explicitSync) {
   for (const auto &pending : requests_)
     if (pending.key == context.key)
       return false;
   const auto id = QUuid::createUuid().toString();
   using Policy = quesail::QueryService::MetadataRefreshPolicy;
+  const auto &targetProfile = overrideProfile ? *overrideProfile : *context.profile;
   // Background metadata refreshes initiated by MetadataController are cache
   // syncs and TTL revalidations, not DDL mutations (real DDL calls
   // QueryService::invalidateMetadata directly). Avoid emitting
   // metadataInvalidated here so NavigationPane does not wipe and re-query
   // folder counts on every tab sync or TTL refresh.
-  if (!service_.metadata(*context.profile, context.database, context.schema, id, refresh,
+  if (!service_.metadata(targetProfile, context.database, context.schema, id, refresh,
                          refresh ? Policy::Revalidate : Policy::Invalidate))
     return false;
-  requests_.insert(id, {context.key, context.profile->id, context.database, refresh});
-  if (!context.sessionLocal && !transactionOpen(context.profile->id, context.database))
+  requests_.insert(id, {context.key, targetProfile.id, context.database, refresh, explicitSync});
+  if (!context.sessionLocal && !transactionOpen(targetProfile.id, context.database))
     for (auto *editor : context.editors) editor->setCompletionMetadataPending(true);
   return true;
 }
@@ -700,6 +815,8 @@ void MetadataController::complete(const QString &requestId, const quesail::Metad
     entry.retryAt = 0;
     entry.lastError.clear();
     authBlockedProfiles_.remove(request.profileId);
+    manuallyDisconnectedProfiles_.remove(request.profileId);
+    needsInteractiveAuthProfiles_.remove(request.profileId);
     profileFailures_.remove(request.profileId);
     profileRetryAt_.remove(request.profileId);
     scheduleRefresh();
@@ -725,11 +842,19 @@ void MetadataController::complete(const QString &requestId, const quesail::Metad
 
   if (result.snapshot)
     evictSnapshots();
+  if (request.explicitSync && explicitSyncCallback_) {
+    if (result.snapshot && result.snapshot->usable())
+      explicitSyncCallback_(formatScopeDisplay(result.snapshot->database, result.snapshot->schema), true, int(result.snapshot->objects.size()), {});
+    else
+      explicitSyncCallback_(request.database, false, 0, result.error.isEmpty() ? quesail::trText(QStringLiteral("元数据同步未完成")) : result.error.left(160));
+  }
   publish(request.key, request.profileId, request.refresh ? &result : nullptr);
 }
 
 void MetadataController::invalidate(const QString &id, const QString &database) {
   authBlockedProfiles_.remove(id);
+  manuallyDisconnectedProfiles_.remove(id);
+  needsInteractiveAuthProfiles_.remove(id);
   profileRetryAt_.remove(id);
   profileFailures_.remove(id);
   for (auto it = cache_.begin(); it != cache_.end(); ++it) {
@@ -842,6 +967,8 @@ bool MetadataController::forceRefreshContext(const Context &context) {
   if (!context.profile || !context.hasEditors())
     return false;
   const QString profileId = context.profile->id;
+  manuallyDisconnectedProfiles_.remove(profileId);
+  needsInteractiveAuthProfiles_.remove(profileId);
   authBlockedProfiles_.remove(profileId);
   profileRetryAt_.remove(profileId);
   profileFailures_.remove(profileId);
@@ -867,10 +994,12 @@ bool MetadataController::forceRefreshContext(const Context &context) {
     updateEditorSnapshots(context);
     return false;
   }
-  const bool localFile = quesail::isFileDatabase(context.profile->driver) && QFileInfo(context.database).isFile();
-  if (!localFile && !service_.isConnected(profileId)) {
+  auto prepared = *context.profile;
+  prepared.database = context.database;
+  if (!prepareProfileForMetadata(prepared, true)) {
+    needsInteractiveAuthProfiles_.insert(profileId);
     recordTraceOnce(context.key, QStringLiteral("metadata.refresh_skipped"),
-                    QStringLiteral("reason=disconnected key=%1").arg(context.key.left(12)));
+                    QStringLiteral("reason=auth_required key=%1").arg(context.key.left(12)));
     updateEditorSnapshots(context);
     return false;
   }
@@ -881,11 +1010,11 @@ bool MetadataController::forceRefreshContext(const Context &context) {
     updateEditorSnapshots(context);
     return false;
   }
-  const bool started = request(context, true);
+  const bool started = request(context, true, &prepared);
   updateEditorSnapshots(context);
   if (started && !context.sessionLocal)
     for (auto *editor : context.editors)
-      editor->setMetadataSyncState("正在后台校验对象");
+      editor->setMetadataSyncState(quesail::trText(QStringLiteral("正在同步元数据…")));
   return started;
 }
 
@@ -908,6 +1037,36 @@ bool MetadataController::forceRefreshEditor(SqlEditor *editor) {
       return forceRefreshContext(context);
   }
   return false;
+}
+
+bool MetadataController::forceRefreshScope(const QString &profileId, const QString &database,
+                                           const QString &schema) {
+  const auto prof = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                 [&](const auto &p) { return p.id == profileId; });
+  if (prof == profiles_.cend() || quesail::isCommandDatabase(prof->driver))
+    return false;
+  Context ctx;
+  ctx.profile = &*prof;
+  ctx.database = quesail::metadataDatabase(*prof, database.isEmpty() ? prof->database : database);
+  ctx.schema = schema;
+  if (prof->driver == quesail::DatabaseKind::BigQuery && ctx.schema.isEmpty())
+    ctx.schema = ctx.database.section(QLatin1Char('.'), 1, 1);
+  ctx.key = quesail::metadataKey(*prof, ctx.database, ctx.schema);
+  manuallyDisconnectedProfiles_.remove(profileId);
+  needsInteractiveAuthProfiles_.remove(profileId);
+  authBlockedProfiles_.remove(profileId);
+  profileRetryAt_.remove(profileId);
+  profileFailures_.remove(profileId);
+  if (auto it = cache_.find(ctx.key); it != cache_.end()) { it->retryAt = 0; it->failures = 0; it->lastError.clear(); }
+  const QString scopeLabel = formatScopeDisplay(ctx.database, ctx.schema);
+  if (transactionOpen(profileId, ctx.database, true)) { if (explicitSyncCallback_) explicitSyncCallback_(scopeLabel, false, 0, quesail::trText(QStringLiteral("事务中暂不刷新元数据"))); return false; }
+  if (!hasRequiredMetadataScope(*prof, ctx.database, ctx.schema)) return false;
+  auto prepared = *prof; prepared.database = ctx.database;
+  if (!prepareProfileForMetadata(prepared, true)) { needsInteractiveAuthProfiles_.insert(profileId); return false; }
+  if (service_.busy()) { if (explicitSyncCallback_) explicitSyncCallback_(scopeLabel, false, 0, quesail::trText(QStringLiteral("当前有数据库操作正在执行，请稍后再试"))); return false; }
+  const bool started = request(ctx, true, &prepared, true);
+  refreshTabsForProfile(profileId);
+  return started;
 }
 
 void MetadataController::scheduleRefresh() {
@@ -1114,7 +1273,8 @@ void MetadataController::ensureRelatedSnapshots(
     }
   }
   const auto now = QDateTime::currentMSecsSinceEpoch();
-  if (authBlockedProfiles_.contains(context.profile->id) ||
+  if (manuallyDisconnectedProfiles_.contains(context.profile->id) ||
+      authBlockedProfiles_.contains(context.profile->id) ||
       profileRetryAt_.value(context.profile->id) > now)
     return;
   for (const auto &scope : candidates) {
@@ -1132,7 +1292,10 @@ void MetadataController::ensureRelatedSnapshots(
       return;
     }
     if (refEntry->retryAt <= now && !(refEntry->snapshot && refEntry->snapshot->usable(now))) {
-      request(refCtx, true);
+      auto prepared = *context.profile;
+      prepared.database = targetDb;
+      if (prepareProfileForMetadata(prepared, false))
+        request(refCtx, true, &prepared);
       return;
     }
   }
@@ -1194,13 +1357,13 @@ void MetadataController::refreshCurrent() {
       return;
     }
   }
-  if (!service_.isConnected(context.profile->id)) {
+  if (manuallyDisconnectedProfiles_.contains(context.profile->id)) {
     recordTraceOnce(context.key, QStringLiteral("metadata.refresh_skipped"),
-                    QStringLiteral("reason=disconnected key=%1").arg(context.key.left(12)));
+                    QStringLiteral("reason=manually_disconnected key=%1").arg(context.key.left(12)));
     updateEditorSnapshots(context);
     if (!context.sessionLocal)
       for (auto *editor : context.editors)
-        editor->setMetadataSyncState("连接后自动校验对象");
+        editor->setMetadataSyncState(quesail::trText(QStringLiteral("已断开连接（点击重连并校验）")));
     return;
   }
   if (!hasRequiredMetadataScope(*context.profile, context.database, context.schema)) {
@@ -1215,11 +1378,24 @@ void MetadataController::refreshCurrent() {
     updateEditorSnapshots(context);
     return;
   }
-  if (request(context, true)) {
+  auto prepared = *context.profile;
+  prepared.database = context.database;
+  if (!prepareProfileForMetadata(prepared, false)) {
+    needsInteractiveAuthProfiles_.insert(context.profile->id);
+    recordTraceOnce(context.key, QStringLiteral("metadata.refresh_skipped"),
+                    QStringLiteral("reason=auth_required key=%1").arg(context.key.left(12)));
     updateEditorSnapshots(context);
     if (!context.sessionLocal)
       for (auto *editor : context.editors)
-        editor->setMetadataSyncState("正在后台校验对象");
+        editor->setMetadataSyncState(quesail::trText(QStringLiteral("需认证以校验对象（点击连接）")));
+    return;
+  }
+  needsInteractiveAuthProfiles_.remove(context.profile->id);
+  if (request(context, true, &prepared)) {
+    updateEditorSnapshots(context);
+    if (!context.sessionLocal)
+      for (auto *editor : context.editors)
+        editor->setMetadataSyncState(quesail::trText(QStringLiteral("正在同步元数据…")));
   }
 }
 

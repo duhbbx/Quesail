@@ -70,7 +70,9 @@ public:
           quesail::ui::ContextMenu menu(widget);
           auto *refreshAct = quesail::ui::addIconAction(
               menu, quesail::ui::QuickActionIcon::Refresh,
-              quesail::trText(QStringLiteral("刷新当前元数据")));
+              meta.state == MetadataAvailabilityState::Disconnected
+                  ? quesail::trText(QStringLiteral("连接并同步元数据"))
+                  : quesail::trText(QStringLiteral("刷新当前元数据")));
           refreshAct->setEnabled(meta.canForceRefresh);
           QObject::connect(refreshAct, &QAction::triggered, widget, [this] {
             if (onRefresh_)
@@ -226,7 +228,10 @@ void bindLiveSqlDiagnosticStatus(SqlEditor *editor, QLabel *statusLabel, bool in
     if (!state->detail.isEmpty()) lines << quesail::trText(state->detail).toHtmlEscaped().replace('\n', "<br/>");
     if (!meta.tooltip.isEmpty()) lines << meta.tooltip.toHtmlEscaped().replace('\n', "<br/>");
     if (meta.canForceRefresh || !meta.diagnosticReport.isEmpty())
-      lines << quesail::trText(QStringLiteral("点击可刷新元数据 · 右键可复制诊断信息")).toHtmlEscaped();
+      lines << (meta.state == MetadataAvailabilityState::Disconnected && meta.canForceRefresh
+                    ? quesail::trText(QStringLiteral("点击可连接并同步元数据 · 右键可复制诊断信息"))
+                    : quesail::trText(QStringLiteral("点击可刷新元数据 · 右键可复制诊断信息")))
+                   .toHtmlEscaped();
     statusLabel->setToolTip(lines.isEmpty() ? baseTooltip :
         QStringLiteral("<qt>%1<br/><br/>%2</qt>").arg(lines.join("<br/>"), baseTooltip.toHtmlEscaped()));
   };

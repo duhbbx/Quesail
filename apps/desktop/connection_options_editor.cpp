@@ -204,6 +204,7 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     optionalNumber(behavior, "writeTimeoutEnabled", "writeTimeout", "写入超时（秒）", 1, 86400);
     optionalNumber(behavior, "keepAlive", "keepAliveSeconds", "保持连接间隔（秒）", 1, 86400);
     optionalNumber(behavior, "limitSessions", "maxSessions", "连接会话上限", 1, 16);
+    optionalNumber(behavior, "overrideIdleTimeout", "idleSessionTimeoutMinutes", "空闲会话释放（分钟，0=关闭）", 0, 240);
     check(behavior, "autoConnect", "自动连接");
     check(behavior, "compression", "使用压缩");
     check(behavior, "useSocket", "使用 Socket 文件");
@@ -684,8 +685,8 @@ void ConnectionOptionsEditor::setProfile(const quesail::ConnectionProfile& p){
     select_["snowflakeAuthMode"]->setCurrentIndex(int(p.advanced.snowflakeAuthMode));
     text_["snowflakePrivateKeyFile"]->setText(p.advanced.snowflakePrivateKeyFile);
     kind_=p.driver;const auto& a=p.advanced;const auto& s=p.ssl;const auto& t=p.ssh;const auto& h=p.http;
-    number_["connectTimeout"]->setValue(a.connectTimeout);number_["readTimeout"]->setValue(qMax(1,a.readTimeout));number_["writeTimeout"]->setValue(qMax(1,a.writeTimeout));number_["keepAliveSeconds"]->setValue(a.keepAliveSeconds);number_["maxSessions"]->setValue(qMax(1,a.maxSessions));
-    check_["keepAlive"]->setChecked(a.keepAlive);check_["readTimeoutEnabled"]->setChecked(a.readTimeout>0);check_["writeTimeoutEnabled"]->setChecked(a.writeTimeout>0);check_["compression"]->setChecked(a.compression);check_["autoConnect"]->setChecked(a.autoConnect);check_["limitSessions"]->setChecked(a.maxSessions>0);check_["useSocket"]->setChecked(!a.socketFile.isEmpty());text_["socket"]->setText(a.socketFile);text_["applicationName"]->setText(a.applicationName);initialSql_->setPlainText(a.initialSql);extraOptions_->setPlainText(a.extraOptions);
+    number_["connectTimeout"]->setValue(a.connectTimeout);number_["readTimeout"]->setValue(qMax(1,a.readTimeout));number_["writeTimeout"]->setValue(qMax(1,a.writeTimeout));number_["keepAliveSeconds"]->setValue(a.keepAliveSeconds);number_["maxSessions"]->setValue(qMax(1,a.maxSessions));number_["idleSessionTimeoutMinutes"]->setValue(a.idleSessionTimeoutMinutes>=0?a.idleSessionTimeoutMinutes:15);
+    check_["keepAlive"]->setChecked(a.keepAlive);check_["readTimeoutEnabled"]->setChecked(a.readTimeout>0);check_["writeTimeoutEnabled"]->setChecked(a.writeTimeout>0);check_["compression"]->setChecked(a.compression);check_["autoConnect"]->setChecked(a.autoConnect);check_["limitSessions"]->setChecked(a.maxSessions>0);check_["overrideIdleTimeout"]->setChecked(a.idleSessionTimeoutMinutes>=0);check_["useSocket"]->setChecked(!a.socketFile.isEmpty());text_["socket"]->setText(a.socketFile);text_["applicationName"]->setText(a.applicationName);initialSql_->setPlainText(a.initialSql);extraOptions_->setPlainText(a.extraOptions);
     {
         const auto parsedProps = parseJdbcDriverProperties(a.extraOptions);
         QString targetType, autoBal;
@@ -796,7 +797,7 @@ void ConnectionOptionsEditor::apply(quesail::ConnectionProfile& p)const {
     a.sqlServerAuthMode=kind_==K::SQLServer?sqlServerAuthMode():quesail::SqlServerAuthMode::SqlPassword;
     a.snowflakeAuthMode=kind_==K::Snowflake?snowflakeAuthMode():quesail::SnowflakeAuthMode::Password;
     a.snowflakePrivateKeyFile=kind_==K::Snowflake?text_["snowflakePrivateKeyFile"]->text().trimmed():QString{};
-    a.connectTimeout=number_["connectTimeout"]->value();a.readTimeout=check_["readTimeoutEnabled"]->isChecked()?number_["readTimeout"]->value():0;a.writeTimeout=check_["writeTimeoutEnabled"]->isChecked()?number_["writeTimeout"]->value():0;a.keepAlive=check_["keepAlive"]->isChecked();a.keepAliveSeconds=number_["keepAliveSeconds"]->value();a.maxSessions=check_["limitSessions"]->isChecked()?number_["maxSessions"]->value():0;a.compression=check_["compression"]->isChecked();a.autoConnect=check_["autoConnect"]->isChecked();auto charset=select_["charset"]->currentText();if(!a.charset.isEmpty() || charset!=quesail::connectionCharset(p))a.charset=charset;
+    a.connectTimeout=number_["connectTimeout"]->value();a.readTimeout=check_["readTimeoutEnabled"]->isChecked()?number_["readTimeout"]->value():0;a.writeTimeout=check_["writeTimeoutEnabled"]->isChecked()?number_["writeTimeout"]->value():0;a.keepAlive=check_["keepAlive"]->isChecked();a.keepAliveSeconds=number_["keepAliveSeconds"]->value();a.maxSessions=check_["limitSessions"]->isChecked()?number_["maxSessions"]->value():0;a.idleSessionTimeoutMinutes=check_["overrideIdleTimeout"]->isChecked()?number_["idleSessionTimeoutMinutes"]->value():-1;a.compression=check_["compression"]->isChecked();a.autoConnect=check_["autoConnect"]->isChecked();auto charset=select_["charset"]->currentText();if(!a.charset.isEmpty() || charset!=quesail::connectionCharset(p))a.charset=charset;
     {
         auto* enc = select_["clientTextEncoding"];
         if (!quesail::isMySqlFamily(kind_)) {
@@ -926,6 +927,7 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     const bool local = kind == K::SQLite;
     behaviorForm_->parentWidget()->setVisible(!local);
     showRow(behaviorForm_, rows_["maxSessions"], !local);
+    showRow(behaviorForm_, rows_["idleSessionTimeoutMinutes"], !local);
     showRow(behaviorForm_, check_["autoConnect"], !local);
     showRow(behaviorForm_, number_["connectTimeout"], !local);
     showRow(behaviorForm_, rows_["readTimeout"], !local);
@@ -1053,7 +1055,7 @@ void ConnectionOptionsEditor::updateEnabled(){if(check_.isEmpty() || !check_.con
         showRow(behaviorForm_, number_["connectTimeout"], ssh);
         behaviorForm_->parentWidget()->setVisible(ssh);
     }
-    number_["readTimeout"]->setEnabled(check_["readTimeoutEnabled"]->isChecked());number_["writeTimeout"]->setEnabled(check_["writeTimeoutEnabled"]->isChecked());number_["keepAliveSeconds"]->setEnabled(check_["keepAlive"]->isChecked());number_["maxSessions"]->setEnabled(check_["limitSessions"]->isChecked());rows_["socket"]->setEnabled(check_["useSocket"]->isChecked() && !ssh && !http);check_["useSocket"]->setEnabled(!ssh && !http);
+    number_["readTimeout"]->setEnabled(check_["readTimeoutEnabled"]->isChecked());number_["writeTimeout"]->setEnabled(check_["writeTimeoutEnabled"]->isChecked());number_["keepAliveSeconds"]->setEnabled(check_["keepAlive"]->isChecked());number_["maxSessions"]->setEnabled(check_["limitSessions"]->isChecked());number_["idleSessionTimeoutMinutes"]->setEnabled(check_["overrideIdleTimeout"]->isChecked());rows_["socket"]->setEnabled(check_["useSocket"]->isChecked() && !ssh && !http);check_["useSocket"]->setEnabled(!ssh && !http);
     for(auto key:{"sslKey","sslCertificate","sslCA","oracleWallet"})rows_[key]->setEnabled(tls->isChecked() && !http);for(auto key:{"sslServerName","sslCiphers","oracleServerDN"})text_[key]->setEnabled(tls->isChecked() && !http);select_["tlsVersions"]->setEnabled(tls->isChecked() && !http);select_["sslVerification"]->setEnabled(tls->isChecked() && !http);tls->setEnabled(!http);
     rows_["damengKeystoreDirectory"]->setEnabled(tls->isChecked());
     text_["damengKeystorePassword"]->setEnabled(tls->isChecked());

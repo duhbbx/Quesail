@@ -2,7 +2,10 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "application_settings_editor_prefs.hpp"
 
+#include "components.hpp"
+#include "preferences_widgets.hpp"
 #include "quesail/database_types.hpp"
+#include "quesail/i18n.hpp"
 
 #include <QJsonObject>
 
@@ -137,6 +140,8 @@ void readEditorBehaviorSettings(ApplicationSettings &s, const QJsonObject &root)
         s.completionTableAliasUseAs = root.value(QStringLiteral("completionTableAliasUseAs")).toBool(false);
     if (root.value(QStringLiteral("sqlParamSubstitution")).isObject())
         readSqlParamSubstitution(root.value(QStringLiteral("sqlParamSubstitution")).toObject(), s.sqlParamSubstitution);
+    if (root.contains(QStringLiteral("idleSessionTimeoutMinutes")))
+        s.idleSessionTimeoutMinutes = qBound(0, root.value(QStringLiteral("idleSessionTimeoutMinutes")).toInt(15), 240);
 }
 
 void writeEditorBehaviorSettings(const ApplicationSettings &s, QJsonObject &data) {
@@ -149,6 +154,7 @@ void writeEditorBehaviorSettings(const ApplicationSettings &s, QJsonObject &data
     data.insert(QStringLiteral("completionTableAliasStyle"), normalizeCompletionTableAliasStyle(s.completionTableAliasStyle));
     data.insert(QStringLiteral("completionTableAliasUseAs"), s.completionTableAliasUseAs);
     data.insert(QStringLiteral("sqlParamSubstitution"), writeSqlParamSubstitution(s.sqlParamSubstitution));
+    data.insert(QStringLiteral("idleSessionTimeoutMinutes"), qBound(0, s.idleSessionTimeoutMinutes, 240));
 }
 
 void exportEditorBehaviorSettings(const ApplicationSettings &s, QJsonObject &obj) {
@@ -174,4 +180,19 @@ void importEditorBehaviorSettings(const QJsonObject &obj, ApplicationSettings &t
         target.completionTableAliasUseAs = obj.value(QStringLiteral("completionTableAliasUseAs")).toBool(target.completionTableAliasUseAs);
     if (obj.value(QStringLiteral("sqlParamSubstitution")).isObject())
         readSqlParamSubstitution(obj.value(QStringLiteral("sqlParamSubstitution")).toObject(), target.sqlParamSubstitution);
+    if (obj.contains(QStringLiteral("idleSessionTimeoutMinutes")))
+        target.idleSessionTimeoutMinutes = qBound(0, obj.value(QStringLiteral("idleSessionTimeoutMinutes")).toInt(target.idleSessionTimeoutMinutes), 240);
+}
+
+quesail::ui::NumberInput *addIdleSessionTimeoutRow(quesail::ui::PreferenceForm *form,
+                                                   const ApplicationSettings &settings) {
+    auto *input = new quesail::ui::NumberInput;
+    input->setObjectName(QStringLiteral("settingsIdleSessionTimeoutMinutes"));
+    input->setRange(0, 240);
+    input->setSpecialValueText(quesail::trText(QStringLiteral("关闭")));
+    input->setSuffix(quesail::trText(QStringLiteral(" 分钟")));
+    input->setValue(qBound(0, settings.idleSessionTimeoutMinutes, 240));
+    form->addRow(quesail::trText(QStringLiteral("空闲会话自动释放")), input,
+                 quesail::trText(QStringLiteral("超时后仅释放空闲的底层数据库连接，保留目录树和标签页，下次操作无感重连。")));
+    return input;
 }

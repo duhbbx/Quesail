@@ -34,6 +34,7 @@ public:
         std::function<QString(const QString &, const QString &, const QString &)> expandSnippets;
         std::function<QStringList()> scriptSearchRoots;
         std::function<SqlParamSubstitutionSettings()> paramSubstitution;
+        std::function<bool(const QString &)> isManuallyDisconnected = {};
     };
 
     QuerySessionController(quesail::QueryService &, ConnectionController &,

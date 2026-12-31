@@ -7,6 +7,7 @@
 #include <QObject>
 #include <QSet>
 #include <QTimer>
+#include <functional>
 
 class QTabWidget;
 class SqlEditor;
@@ -23,6 +24,14 @@ public:
                      const QString &cachePath, bool autoRefresh);
 
   void updateContext(WorkspacePane &);
+  using CredentialPreparer = std::function<bool(quesail::ConnectionProfile &, bool interactive)>;
+  using ExplicitSyncCallback = std::function<void(const QString &scope, bool ok, int objectCount, const QString &error)>;
+  void setCredentialPreparer(CredentialPreparer preparer);
+  void setExplicitSyncCallback(ExplicitSyncCallback callback) { explicitSyncCallback_ = std::move(callback); }
+  void markManuallyDisconnected(const QString &profileId);
+  void clearManuallyDisconnected(const QString &profileId);
+  bool isManuallyDisconnected(const QString &profileId) const;
+  void clearAuthState(const QString &profileId);
   void setAutoRefreshEnabled(bool enabled);
   quesail::MetadataSnapshotPtr snapshot(const quesail::ConnectionProfile &,
                                         const QString &database,
@@ -57,6 +66,8 @@ public:
   QVector<ScopeSummary> scopeSummaries() const;
   bool forceRefreshCurrent();
   bool forceRefreshEditor(SqlEditor *editor);
+  bool forceRefreshScope(const QString &profileId, const QString &database = {},
+                         const QString &schema = {});
   int clearMemoryCache();
   static QStringList referencedDatabasesForSql(const QString &sql,
                                                quesail::DatabaseKind driver,
@@ -77,6 +88,7 @@ private:
   struct Request {
     QString key, profileId, database;
     bool refresh;
+    bool explicitSync = false;
   };
   struct CacheEntry {
     QString profileId;
@@ -93,7 +105,11 @@ private:
   QTimer refreshDelay_, refreshTimer_;
   QHash<QString, Request> requests_;
   QHash<QString, CacheEntry> cache_;
+  CredentialPreparer credentialPreparer_;
+  ExplicitSyncCallback explicitSyncCallback_;
   QSet<QString> authBlockedProfiles_;
+  QSet<QString> manuallyDisconnectedProfiles_;
+  QSet<QString> needsInteractiveAuthProfiles_;
   QHash<QString, qint64> profileRetryAt_;
   QHash<QString, int> profileFailures_;
   QStringList snapshotOrder_;
@@ -109,7 +125,11 @@ private:
   bool forceRefreshContext(const Context &);
   WorkspacePane *currentPane() const;
   bool transactionOpen(const QString &id, const QString &database, bool includeExecuting = false) const;
-  bool request(const Context &, bool refresh);
+  bool prepareProfileForMetadata(quesail::ConnectionProfile &profile, bool interactive) const;
+  bool canAutoSyncWithoutPrompt(const quesail::ConnectionProfile &profile, const QString &database) const;
+  bool request(const Context &, bool refresh, const quesail::ConnectionProfile *overrideProfile = nullptr, bool explicitSync = false);
+  void onConnectionStatesChanged();
+  void refreshTabsForProfile(const QString &profileId);
   void complete(const QString &requestId, const quesail::MetadataResult &);
   void evictSnapshots();
   void publish(const QString &key, const QString &profileId,

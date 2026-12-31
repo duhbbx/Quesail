@@ -138,6 +138,8 @@ class NavigationPane final : public QWidget {
     int refreshConnectionStates(const QString &disconnectingProfile);
     void updateConnectionTooltip(const quesail::ConnectionProfile &profile);
     void clearConnectionCatalog(QTreeWidgetItem *);
+    void collapseConnectionKeepingCache(QTreeWidgetItem *);
+    void setManuallyDisconnectedChecker(std::function<bool(const QString &)> fn) { isManuallyDisconnected_ = std::move(fn); }
     bool namespaceOpen(QTreeWidgetItem *) const;
     void clearNamespace(QTreeWidgetItem *);
 
@@ -205,6 +207,7 @@ class NavigationPane final : public QWidget {
     void closeConnectionRequested(const QString &profileId);
     void closeGroupConnectionsRequested(const QString &groupId);
     void closeAllConnectionsRequested();
+    void connectionExpanded(const QString &profileId);
     void passwordExpiredDetected(const QString &profileId, const QString &errorMessage);
     void errorOccurred(const QString &title, const QString &detail);
     void missingDriverDetected(const QString &profileId, quesail::DatabaseKind driver,
@@ -217,6 +220,7 @@ class NavigationPane final : public QWidget {
     QVector<quesail::ConnectionGroup> groups_;
     CredentialPrompt prompt_;
     CredentialPrompt silentCredentialLoader_;
+    std::function<bool(const QString &)> isManuallyDisconnected_;
     quesail::ui::ObjectTree *tree_;
     quesail::ui::NavigationInlineCloseController *inlineCloseController_ = nullptr;
     quesail::ui::Button *closeAllConnectionsBtn_ = nullptr;

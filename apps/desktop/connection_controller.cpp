@@ -1,4 +1,5 @@
 #include "connection_controller.hpp"
+#include "metadata_controller.hpp"
 #include "components.hpp"
 #include "connection_form.hpp"
 #include "quesail/i18n.hpp"
@@ -485,6 +486,15 @@ std::optional<quesail::ConnectionProfile> ConnectionController::authenticatedPro
             return {};
         }
         if (!promptPassword(authenticated)) return {};
+        // Keep unlocked credentials in memory for this session only (never persisted unless saved explicitly).
+        profile->password = authenticated.password;
+        profile->secretsLoaded = authenticated.secretsLoaded;
+        profile->ssh.password = authenticated.ssh.password;
+        profile->ssh.passphrase = authenticated.ssh.passphrase;
+        profile->http.password = authenticated.http.password;
+        profile->proxy.password = authenticated.proxy.password;
+        profile->ssl.damengKeystorePassword = authenticated.ssl.damengKeystorePassword;
+        profile->redis.sentinelPassword = authenticated.redis.sentinelPassword;
         if (quesail::isRedisFamily(authenticated.driver) &&
             sshEnvironment(authenticated) == quesail::SshEnvironment::Production)
             authenticated.readOnly = true;
@@ -973,4 +983,59 @@ bool ConnectionController::prepareSilentCredentials(quesail::ConnectionProfile &
         p.credentialSource == quesail::CredentialSource::Passwordless ||
         quesail::usesExternalDatabaseAuth(p) ||
         !p.password.isEmpty();
+}
+
+void ConnectionController::attachMetadataController(MetadataController &metadata) {
+    QPointer<MetadataController> guard(&metadata);
+    metadata.setCredentialPreparer([this](quesail::ConnectionProfile &profile, bool interactive) -> bool {
+        auto it = std::find_if(profiles_.begin(), profiles_.end(),
+                               [&](const auto &entry) { return entry.id == profile.id; });
+        if (it == profiles_.end())
+            return false;
+        const QString requestedDb = profile.database;
+        if (!interactive) {
+            if (it->ssh.enabled && !it->ssh.jumpIds.isEmpty())
+                return false;
+            auto candidate = *it;
+            if (!prepareSilentCredentials(candidate))
+                return false;
+            it->password = candidate.password;
+            it->secretsLoaded = candidate.secretsLoaded;
+            it->ssh.password = candidate.ssh.password;
+            it->ssh.passphrase = candidate.ssh.passphrase;
+            it->http.password = candidate.http.password;
+            it->proxy.password = candidate.proxy.password;
+            it->ssl.damengKeystorePassword = candidate.ssl.damengKeystorePassword;
+            it->redis.sentinelPassword = candidate.redis.sentinelPassword;
+            profile = candidate;
+            if (!requestedDb.isEmpty())
+                profile.database = requestedDb;
+            return true;
+        }
+        if (it->ssh.enabled && !it->ssh.jumpIds.isEmpty()) {
+            auto auth = authenticatedProfile(it->id);
+            if (!auth)
+                return false;
+            profile = std::move(*auth);
+            if (!requestedDb.isEmpty())
+                profile.database = requestedDb;
+            return true;
+        }
+        if (!promptPassword(*it))
+            return false;
+        profile = *it;
+        if (!requestedDb.isEmpty())
+            profile.database = requestedDb;
+        return true;
+    });
+    connect(this, &ConnectionController::credentialsPersisted, this, [guard](const QString &id) {
+        if (guard) guard->clearAuthState(id);
+    });
+    connect(this, &ConnectionController::connectionSaved, this, [guard](const QString &id) {
+        if (guard) guard->clearAuthState(id);
+    });
+    metadata.setExplicitSyncCallback([this](const QString &scope, bool ok, int count, const QString &error) {
+        emit statusChanged(ok ? quesail::trText(QStringLiteral("元数据同步完成：%1（共 %2 个对象）")).arg(scope).arg(count)
+                              : quesail::trText(QStringLiteral("元数据同步未完成：%1")).arg(error));
+    });
 }

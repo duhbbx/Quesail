@@ -15,6 +15,7 @@
 #include "connection_copy_menu.hpp"
 #include "connection_controller.hpp"
 #include "database_job.hpp"
+#include "metadata_controller.hpp"
 #include "navigation_pane.hpp"
 #include "quesail/node_actions.hpp"
 #include "quesail/extended_objects.hpp"
@@ -231,7 +232,7 @@ Icon nodeActionIcon(quesail::NodeAction action, const QString &nodeKind = {}) {
   case A::NewSnippet: return Icon::NewQuery;
   case A::NewTable: return Icon::NewTable;
   case A::AlterTable: return Icon::EditTable;
-  case A::Refresh: case A::RefreshIndexStatistics: return Icon::Refresh;
+  case A::Refresh: case A::RefreshIndexStatistics: case A::SyncMetadata: return Icon::Refresh;
   case A::Preview: return Icon::Views;
   case A::FastOpen: return Icon::Tables;
   case A::ClearAllTables:
@@ -1117,6 +1118,10 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::OpenScheduledJobs: added = menu.addAction("计划任务", this, [this, id, node] { openScheduledJobs(id, node, true); }); added->setObjectName("contextScheduledJobs"); break;
     case A::Connect:
       menu.addAction(connectAction_);
+      break;
+    case A::SyncMetadata:
+      added = menu.addAction(quesail::trText(QStringLiteral("同步元数据")), this, [this, id, node] { if (metadata_ && metadata_->forceRefreshScope(id, node.database, node.schema)) status_->setText(quesail::trText(QStringLiteral("正在同步元数据…"))); });
+      added->setObjectName("contextSyncMetadata"); added->setEnabled(idle);
       break;
     case A::ViewConnection:
       added = menu.addAction("查看连接", this, [this, id] { connectionController_->view(id); });

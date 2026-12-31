@@ -1,4 +1,5 @@
 #include "main_window.hpp"
+#include "metadata_controller.hpp"
 #include "lazy_workspace_pane.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/memory_diagnostics.hpp"
@@ -468,6 +469,12 @@ void MainWindow::installNavigationConnectionCloseWiring() {
                 closeConnection(item);
         });
     });
+    connect(navigation_, &NavigationPane::connectionExpanded, this, [this](const QString &profileId) {
+        if (metadata_ && metadata_->isManuallyDisconnected(profileId)) {
+            metadata_->clearManuallyDisconnected(profileId);
+            refreshConnectionStates();
+        }
+    });
     connect(navigation_, &NavigationPane::closeGroupConnectionsRequested, this, [this](const QString &groupId) {
         QTimer::singleShot(0, this, [this, groupId] { closeGroupConnections(groupId); });
     });
@@ -493,7 +500,7 @@ void MainWindow::attachCloseAllConnectionsMenuAction(QMenu *connectionsMenu) {
         return;
     disconnectAllAction_ = quesail::ui::addIconAction(
         *connectionsMenu, quesail::ui::QuickActionIcon::Disconnect,
-        QStringLiteral("关闭全部连接"), this, &MainWindow::closeAllConnections);
+        QStringLiteral("断开全部会话"), this, &MainWindow::closeAllConnections);
     disconnectAllAction_->setObjectName(QStringLiteral("menuCloseAllConnections"));
     disconnectAllAction_->setEnabled(false);
 }
@@ -552,25 +559,25 @@ int MainWindow::closeConnections(const QStringList &profileIds,
     if (targets.isEmpty())
         return 0;
     if (dbCount > 0 && service_.busy()) {
-        status_->setText(quesail::trText(QStringLiteral("当前有数据库操作正在执行，请稍后关闭连接")));
+        status_->setText(quesail::trText(QStringLiteral("当前有数据库操作正在执行，请稍后断开会话")));
         return 0;
     }
     if (confirm && dbCount > 0) {
         navigation_->setDialogOpen(true);
         const auto dialogClosed = qScopeGuard([this] { navigation_->setDialogOpen(false); });
         const QString promptText = scopeLabel.trimmed().isEmpty()
-            ? quesail::trText(QStringLiteral("关闭全部 %1 个已打开连接？未提交的 SQL 事务会回滚，查询文本和本地编辑草稿会保留。"))
+            ? quesail::trText(QStringLiteral("断开全部 %1 个活跃连接会话？未提交的 SQL 事务会回滚，查询文本、目录缓存和本地编辑草稿会保留。"))
                   .arg(int(targets.size()))
-            : quesail::trText(QStringLiteral("关闭分组「%1」中的 %2 个已打开连接？未提交的 SQL 事务会回滚，查询文本和本地编辑草稿会保留。"))
+            : quesail::trText(QStringLiteral("断开分组「%1」中的 %2 个活跃连接会话？未提交的 SQL 事务会回滚，查询文本、目录缓存和本地编辑草稿会保留。"))
                   .arg(scopeLabel)
                   .arg(int(targets.size()));
         if (quesail::ui::MessageDialog::question(
-                this, quesail::trText(QStringLiteral("关闭连接")), promptText,
+                this, quesail::trText(QStringLiteral("断开会话")), promptText,
                 QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) {
             return 0;
         }
         if (service_.busy()) {
-            status_->setText(quesail::trText(QStringLiteral("当前有数据库操作正在执行，请稍后关闭连接")));
+            status_->setText(quesail::trText(QStringLiteral("当前有数据库操作正在执行，请稍后断开会话")));
             return 0;
         }
     }
@@ -605,12 +612,16 @@ int MainWindow::closeConnections(const QStringList &profileIds,
                 }
             }
         }
+        const bool isSshProfile = std::any_of(profiles_.cbegin(), profiles_.cend(),
+            [&](const auto &p) { return p.id == id && p.driver == quesail::DatabaseKind::Ssh; });
         if (service_.isConnected(id)) {
             querySessions_->disconnectProfile(id);
             touched = true;
         }
+        if (!isSshProfile && metadata_)
+            metadata_->markManuallyDisconnected(id);
         if (auto *item = navigation_->connectionItem(id)) {
-            navigation_->clearConnectionCatalog(item);
+            navigation_->collapseConnectionKeepingCache(item);
             touched = true;
         }
         if (touched)
@@ -620,7 +631,7 @@ int MainWindow::closeConnections(const QStringList &profileIds,
         refreshObjectsPanes();
         navigation_->refreshGroupConnectionCounts();
         refreshWorkspaceActivity();
-        status_->setText(quesail::trText(QStringLiteral("已关闭 %1 个连接")).arg(closedCount));
+        status_->setText(quesail::trText(QStringLiteral("已断开 %1 个连接会话")).arg(closedCount));
     }
     return closedCount;
 }

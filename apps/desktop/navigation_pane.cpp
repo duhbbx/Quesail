@@ -875,7 +875,9 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
                 profile->driver == quesail::DatabaseKind::OceanBaseOracle)
                 rows.push_back({"租户兼容模式", profile->driver == quesail::DatabaseKind::OceanBaseOracle
                     ? "Oracle 兼容" : "MySQL 兼容"});
-            rows.push_back({"状态", service_.isConnected(id) ? "已打开" : "已关闭"});
+            const bool isActive = service_.isConnected(id);
+            const bool isManuallyDisc = !isActive && isManuallyDisconnected_ && isManuallyDisconnected_(id);
+            rows.push_back({"状态", isActive ? quesail::trText(QStringLiteral("活跃中")) : (isManuallyDisc ? quesail::trText(QStringLiteral("已断开")) : quesail::trText(QStringLiteral("待机（按需自动连接）")))});
             const bool file = quesail::isFileDatabase(profile->driver) || profile->h2File;
             if (!file && !profile->host.isEmpty()) {
                 rows.push_back({"主机", profile->host});
@@ -1338,14 +1340,14 @@ void NavigationPane::appendGroupAction(QMenu &menu, quesail::NodeAction action,
     using quesail::ui::addIconAction;
     using quesail::ui::addIconMenu;
     if (action == A::NewGroup) { menu.addAction("新建分组", this, &NavigationPane::addConnectionGroup)->setEnabled(enabled); menu.addAction("新建本地数据库", this, [this] { emit newLocalDatabaseRequested(); })->setEnabled(enabled); return; }
-    if (action == A::DisconnectAll) { auto *act = menu.addAction("关闭全部连接", this, [this] { emit closeAllConnectionsRequested(); }); act->setObjectName("contextCloseAllConnections"); act->setEnabled(enabled && !openConnectionIds().isEmpty()); return; }
+    if (action == A::DisconnectAll) { auto *act = menu.addAction("断开全部会话", this, [this] { emit closeAllConnectionsRequested(); }); act->setObjectName("contextCloseAllConnections"); act->setEnabled(enabled && !openConnectionIds().isEmpty()); return; }
     if (!item) return;
 
     const auto id = item->data(0, ProfileRole).toString();
     const auto groupId = item->data(0, GroupRole).toString();
     const auto node = item->data(0, CatalogRole).value<quesail::CatalogNode>();
     switch (action) {
-    case A::DisconnectGroup: { auto *act = menu.addAction("关闭组内连接", this, [this, groupId] { emit closeGroupConnectionsRequested(groupId); }); act->setObjectName("contextCloseGroupConnections"); act->setEnabled(enabled && !openConnectionIdsInGroup(groupId).isEmpty()); break; }
+    case A::DisconnectGroup: { auto *act = menu.addAction("断开组内会话", this, [this, groupId] { emit closeGroupConnectionsRequested(groupId); }); act->setObjectName("contextCloseGroupConnections"); act->setEnabled(enabled && !openConnectionIdsInGroup(groupId).isEmpty()); break; }
     case A::RenameGroup:
         menu.addAction("重命名分组", this,
                        [this, groupId] { renameConnectionGroup(groupId); })
@@ -1783,15 +1785,19 @@ bool NavigationPane::namespaceOpen(QTreeWidgetItem *item) const {
 
 void NavigationPane::updateConnectionTooltip(
     const quesail::ConnectionProfile &profile) {
-    if (auto *item = connectionItem(profile.id))
+    if (auto *item = connectionItem(profile.id)) {
+        const bool connected = connectionOpen(profile.id);
+        const bool manuallyDisc = !connected && isManuallyDisconnected_ && isManuallyDisconnected_(profile.id);
+        const QString stateText = connected ? quesail::trText(QStringLiteral("活跃中")) : (manuallyDisc ? quesail::trText(QStringLiteral("已断开")) : quesail::trText(QStringLiteral("待机")));
         item->setToolTip(
             0, profile.name + " · " +
                    quesail::databaseKindName(profile.driver) + " · " +
-                   (connectionOpen(profile.id) ? "已打开" : "已关闭") +
+                   stateText +
                    "\n" + profile.serverVersion + "\n" +
                    (profile.driver == quesail::DatabaseKind::SQLite
                         ? profile.database
                         : profile.host + ":" + QString::number(profile.port)));
+    }
 }
 
 void NavigationPane::invalidateTable(const QString &id, const quesail::CatalogNode &table, bool refreshExpanded) {
@@ -1940,6 +1946,14 @@ void NavigationPane::clearConnectionCatalog(QTreeWidgetItem *item) {
         if (it->startsWith(id + QChar(0x1f))) it = openedDatabases_.erase(it); else ++it;
     refreshGroupConnectionCounts();
 }
+void NavigationPane::collapseConnectionKeepingCache(QTreeWidgetItem *item) {
+    if (!item) return;
+    const auto id = item->data(0, ProfileRole).toString();
+    if (cachedLocation_ && cachedLocation_->profileId == id) cachedLocation_.reset();
+    if (countPrefetch_ && countPrefetch_->parent.data(ProfileRole).toString() == id) countPrefetch_->stop->store(true);
+    const QSignalBlocker blocker(tree_);
+    item->setExpanded(false);
+}
 int NavigationPane::refreshConnectionStates(
     const QString &disconnectingProfile) {
     int opened = 0;
@@ -1948,12 +1962,9 @@ int NavigationPane::refreshConnectionStates(
         if (connected)
             ++opened;
         if (auto *item = connectionItem(p.id)) {
-            if (!connected && item->data(0, ConnectedRole).toBool() &&
-                item->data(0, LoadedRole).toBool() &&
-                disconnectingProfile != p.id)
-                clearConnectionCatalog(item);
+            const bool manuallyDisc = !connected && isManuallyDisconnected_ && isManuallyDisconnected_(p.id);
             item->setData(0, ConnectedRole, connected);
-            item->setData(0, MutedIconRole, !connected);
+            item->setData(0, MutedIconRole, !connected && manuallyDisc);
             auto font = item->font(0);
             font.setBold(connected);
             item->setFont(0, font);
@@ -1971,9 +1982,10 @@ int NavigationPane::refreshConnectionStates(
                 : quesail::isObjectStorage(p.driver)
                     ? QStringLiteral("%1%2").arg(p.host, p.objectStorage.bucket.isEmpty() ? QString{} : QStringLiteral("/") + p.objectStorage.bucket)
                 : p.host + ":" + QString::number(p.port);
+            const QString stateText = connected ? quesail::trText(QStringLiteral("活跃中")) : (manuallyDisc ? quesail::trText(QStringLiteral("已断开")) : quesail::trText(QStringLiteral("待机")));
             item->setToolTip(
                 0, p.name + " · " + quesail::databaseKindName(p.driver) +
-                       " · " + (connected ? "已打开" : "已关闭") +
+                       " · " + stateText +
                        (endpointText.isEmpty() ? QString{} : "\n" + endpointText) +
                        (!p.serverVersion.isEmpty() ? "\n" + p.serverVersion
                                                    : QString{}));
@@ -2036,7 +2048,7 @@ int NavigationPane::refreshGroupConnectionCounts() {
     const int total = quesail::ui::refreshAllGroupConnectionCounts(tree_, [this](const QString &id) { return connectionOpen(id); });
     if (closeAllConnectionsBtn_) {
         closeAllConnectionsBtn_->setEnabled(total > 0);
-        closeAllConnectionsBtn_->setToolTip(total > 0 ? quesail::trText(QStringLiteral("关闭全部 %1 个已打开连接")).arg(total) : quesail::trText(QStringLiteral("关闭全部连接")));
+        closeAllConnectionsBtn_->setToolTip(total > 0 ? quesail::trText(QStringLiteral("断开全部 %1 个活跃连接会话")).arg(total) : quesail::trText(QStringLiteral("断开全部会话")));
     }
     return total;
 }
@@ -2322,6 +2334,8 @@ void NavigationPane::requestLoad(QTreeWidgetItem *item) {
     if (!item || !item->data(0, CatalogRole).isValid() ||
         !item->data(0, CatalogRole).value<quesail::CatalogNode>().expandable)
         return;
+    if (item->data(0, CatalogRole).value<quesail::CatalogNode>().kind == QLatin1String("connection"))
+        emit connectionExpanded(item->data(0, ProfileRole).toString());
     if (item->data(0, LoadedRole).toBool()) {
         queueCountPrefetch(item);
         return;

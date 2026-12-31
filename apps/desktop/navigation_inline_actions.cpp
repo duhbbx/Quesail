@@ -67,7 +67,7 @@ GroupConnectionSummary summarizeGroupConnections(
                             .arg(summary.openCount)
                             .arg(summary.totalCount);
     if (summary.openCount > 0) {
-        summary.tooltip = quesail::trText(QStringLiteral("已打开 %1 / 共 %2 个连接"))
+        summary.tooltip = quesail::trText(QStringLiteral("活跃 %1 / 共 %2 个连接"))
                               .arg(summary.openCount)
                               .arg(summary.totalCount);
         if (!openNames.isEmpty()) {
@@ -80,7 +80,7 @@ GroupConnectionSummary summarizeGroupConnections(
             summary.tooltip += QLatin1Char('\n') + detail;
         }
     } else {
-        summary.tooltip = quesail::trText(QStringLiteral("共 %1 个连接（均未打开）"))
+        summary.tooltip = quesail::trText(QStringLiteral("共 %1 个连接（待机）"))
                               .arg(summary.totalCount);
     }
     return summary;
@@ -357,8 +357,8 @@ bool NavigationInlineCloseController::eventFilter(QObject *watched, QEvent *even
         const QModelIndex idx = tree_->indexAt(pos);
         if (idx.isValid() && buttonRectForIndex(idx).contains(pos)) {
             const QString tip = idx.data(GroupRole).isValid()
-                ? quesail::trText(QStringLiteral("关闭组内连接"))
-                : quesail::trText(QStringLiteral("关闭连接"));
+                ? quesail::trText(QStringLiteral("断开组内会话"))
+                : quesail::trText(QStringLiteral("断开会话"));
             QToolTip::showText(he->globalPos(), tip, tree_->viewport());
             return true;
         }

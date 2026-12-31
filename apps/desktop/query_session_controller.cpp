@@ -708,13 +708,13 @@ void QuerySessionController::checkLiveSafety() {
         pane->executing || safetyReviews_.contains(pane) || !pane->scriptReady() ||
         pane->hasActiveTransaction() || pane->sessionContextChanged ||
         pane->transactionState == quesail::TransactionState::Unknown || pane->editor->largeDocument() ||
-        pane->editor->document()->characterCount() > 64 * 1024 || !service_.isConnected(pane->profileId)) return;
+        pane->editor->document()->characterCount() > 64 * 1024) return;
+    if (workspace_.isManuallyDisconnected && workspace_.isManuallyDisconnected(pane->profileId)) return;
     const auto *profile = profileFor(pane->profileId);
     if (!profile) return;
     auto target = *profile; // Only reuse available credentials; never prompt during typing.
-    if (target.driver != quesail::DatabaseKind::SQLite && target.password.isEmpty() &&
-        target.credentialSource != quesail::CredentialSource::Passwordless &&
-        !quesail::usesExternalDatabaseAuth(target)) return;
+    if (target.ssh.enabled && !target.ssh.jumpIds.isEmpty()) return;
+    if (!connections_.prepareSilentCredentials(target)) return;
     const auto database = pane->database;
     const auto schema = pane->schema;
     if (!database.isEmpty() && !quesail::isFileDatabase(target.driver) && !quesail::usesOracleSql(target.driver))
