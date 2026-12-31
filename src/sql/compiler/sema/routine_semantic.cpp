@@ -1,3 +1,4 @@
+#include "routine_dameng_types.hpp"
 #include "routine_internal.hpp"
 #include "quesail/sql/compiler/dialect_semantic_traits.hpp"
 
@@ -10,11 +11,8 @@ void lower(RoutineCompilation &out, const std::string &source,
            std::vector<std::shared_ptr<const SqlServerBatchAnalysis>> *sqlServerLeafResults) {
   if (!completionAt && !out.model.origin.end)
     return;
-  auto report = [&](Diagnostic diagnostic) {
-    recordDiagnostic(out, opts.limits.diagnostics, std::move(diagnostic));
-  };
-  const bool postgresSql = dialectSemanticTraits(out.model.dialect).isPostgres &&
-                           out.model.decl.isSqlBody;
+  auto report = [&](Diagnostic diagnostic) { recordDiagnostic(out, opts.limits.diagnostics, std::move(diagnostic)); };
+  const bool postgresSql = dialectSemanticTraits(out.model.dialect).isPostgres && out.model.decl.isSqlBody;
   auto postgresLocalPolicy = names.postgresRoutineNamePolicy;
   for (const auto &directive : out.model.postgresDirectives)
     if (const auto *policy = std::get_if<LocalNamePolicy>(&directive.option))
@@ -546,8 +544,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       type = std::move(resolved.first);
       record = std::move(resolved.second);
     } else {
-      const bool nativeTypes = out.model.decl.extension == SqlExtension::MariaDbOracle ||
-          out.model.decl.extension == SqlExtension::EdbAdvancedServer;
+      const bool nativeTypes = dameng || out.model.decl.extension == SqlExtension::MariaDbOracle || out.model.decl.extension == SqlExtension::EdbAdvancedServer;
       const auto profile = DialectProfile{out.model.dialect, nativeTypes ? out.model.decl.extension : SqlExtension::None};
       const auto resolved = resolveDeclaredType(syntax, profile,
           symbol.kind == SymbolKind::Parameter ? TypeUse::Signature : TypeUse::Declaration);
@@ -636,6 +633,7 @@ void lower(RoutineCompilation &out, const std::string &source,
     collectionSignatures.at(id).oracleResultCollection = owner;
   };
   for (OracleCollectionTypeId id = 1; id < out.model.oracleCollectionTypes.size(); ++id) bindCollection(id);
+  if (dameng) validateDamengRoutineDeclaredTypes(out, catalog, names, completionAt.has_value(), report);
   const auto collectionBinding = [&](const ProceduralSymbol &symbol) -> std::shared_ptr<const OracleCollectionBinding> {
     if (symbol.oracleCollectionType) return collectionTypes.at(symbol.oracleCollectionType);
     if (!dialectSemanticTraits({out.model.dialect, out.model.decl.extension}).isNativeOracle) return {};
