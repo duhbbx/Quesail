@@ -13,6 +13,7 @@ This directory documents durable engineering and architecture decisions for Ques
 | [0007](0007-command-registry-and-task-scope.md) | Unified `CommandRegistry` & `TaskScope` Structured Concurrency | Accepted |
 | [0008](0008-unified-semantic-graph.md) | Unified Semantic Graph (`SemanticGraph` Layer 1–4) | Accepted |
 | [0009](0009-verifiable-change-plan-pipeline.md) | Verifiable `ChangePlan` Pipeline & Deterministic Self-Correction Loop | Accepted |
+| [0010](0010-schema-first-rpc-contracts.md) | Schema-First RPC Contracts & Legacy Monolith Ratchet | Accepted |
 
 ## Strategic Blueprint
 

@@ -1,0 +1,87 @@
+{
+  "schemaVersion": 1,
+  "module": "change_plan",
+  "doc": "Schema-first RPC contract for verifiable ChangePlan preflight checks.",
+  "types": [
+    {
+      "name": "ChangePlanDiagnosticDto",
+      "doc": "Structured diagnostic emitted by a ChangePlan verification stage.",
+      "fields": [
+        { "name": "stage", "type": "string" },
+        { "name": "severity", "type": "string", "doc": "Severity level: info, warning, or error." },
+        { "name": "statementIndex", "type": "int32", "default": 0 },
+        { "name": "byteOffset", "type": "int32", "default": 0 },
+        { "name": "message", "type": "string" }
+      ]
+    },
+    {
+      "name": "ChangePlanImpactSummaryDto",
+      "doc": "Aggregated downstream dependency impact computed from SemanticGraph.",
+      "fields": [
+        { "name": "totalAffected", "type": "int32", "default": 0 },
+        { "name": "foreignKeyCount", "type": "int32", "default": 0 },
+        { "name": "viewCount", "type": "int32", "default": 0 },
+        { "name": "routineCount", "type": "int32", "default": 0 },
+        { "name": "scriptCount", "type": "int32", "default": 0 },
+        { "name": "truncated", "type": "bool", "default": false },
+        { "name": "affectedNames", "type": "string[]", "optional": true }
+      ]
+    },
+    {
+      "name": "VerifyChangePlanRequest",
+      "doc": "Request payload for worker.verify_change_plan.",
+      "fields": [
+        { "name": "tenantUserId", "type": "string", "optional": true, "goName": "TenantUserID" },
+        { "name": "profileId", "type": "string", "goName": "ProfileID" },
+        { "name": "driver", "type": "string" },
+        { "name": "database", "type": "string", "optional": true },
+        { "name": "schema", "type": "string", "optional": true },
+        { "name": "sql", "type": "string", "goName": "SQL" },
+        { "name": "permission", "type": "string" },
+        { "name": "isProduction", "type": "bool", "optional": true, "default": false },
+        { "name": "requireWriteConfirmation", "type": "bool", "optional": true, "default": true }
+      ]
+    },
+    {
+      "name": "VerifyChangePlanResponse",
+      "doc": "Verified ChangePlan artifact returned by worker.verify_change_plan.",
+      "fields": [
+        { "name": "sql", "type": "string", "goName": "SQL" },
+        { "name": "driver", "type": "string" },
+        { "name": "statementCount", "type": "int32", "default": 0 },
+        { "name": "compilerPassed", "type": "bool", "default": false },
+        { "name": "semanticPassed", "type": "bool", "default": false },
+        { "name": "policyAllowed", "type": "bool", "default": false },
+        { "name": "requiresApproval", "type": "bool", "default": false },
+        { "name": "riskTier", "type": "string" },
+        { "name": "verdict", "type": "string" },
+        { "name": "policyReason", "type": "string", "optional": true },
+        { "name": "errorCount", "type": "int32", "default": 0 },
+        { "name": "warningCount", "type": "int32", "default": 0 },
+        { "name": "diagnostics", "type": "ChangePlanDiagnosticDto[]", "optional": true },
+        { "name": "targetObjects", "type": "string[]", "optional": true },
+        { "name": "impact", "type": "ChangePlanImpactSummaryDto" },
+        { "name": "touchesSensitiveData", "type": "bool", "default": false },
+        { "name": "highestPiiRisk", "type": "string", "goName": "HighestPIIRisk" },
+        { "name": "maxTouchedTableBytes", "type": "int64", "default": -1 },
+        { "name": "maxTouchedTableRows", "type": "int64", "default": -1 },
+        { "name": "largeTableLockRisk", "type": "bool", "default": false },
+        { "name": "rollbackReversible", "type": "bool", "default": false },
+        { "name": "rollbackSql", "type": "string", "optional": true, "goName": "RollbackSQL" },
+        { "name": "rollbackNote", "type": "string", "optional": true }
+      ]
+    }
+  ],
+  "methods": [
+    {
+      "rpcMethod": "worker.verify_change_plan",
+      "name": "VerifyChangePlan",
+      "tsName": "verifyChangePlan",
+      "lane": "fast",
+      "httpPath": "/api/v1/workbench/{assetId}/change-plan/verify",
+      "requestType": "VerifyChangePlanRequest",
+      "responseType": "VerifyChangePlanResponse",
+      "doc": "Runs the 4-stage verifiable ChangePlan pipeline against SQL/DDL proposals."
+    }
+  ]
+}

@@ -1,0 +1,86 @@
+{
+  "schemaVersion": 1,
+  "module": "database_storage_usage",
+  "doc": "Schema-first RPC contract for remote database storage and memory usage snapshots.",
+  "types": [
+    {
+      "name": "StorageUsageItemDto",
+      "doc": "Single database, schema, table, tablespace, log, or memory breakdown item.",
+      "fields": [
+        { "name": "kind", "type": "string", "doc": "Breakdown category: database, schema, table, tablespace, log, or memory." },
+        { "name": "database", "type": "string", "optional": true },
+        { "name": "schema", "type": "string", "optional": true },
+        { "name": "name", "type": "string" },
+        { "name": "dataBytes", "type": "int64", "default": 0 },
+        { "name": "indexBytes", "type": "int64", "default": 0 },
+        { "name": "totalBytes", "type": "int64", "default": 0 },
+        { "name": "freeBytes", "type": "int64", "default": 0 },
+        { "name": "limitBytes", "type": "int64", "default": -1 },
+        { "name": "estimatedRows", "type": "int64", "default": -1 },
+        { "name": "usagePercent", "type": "float64", "default": -1.0 },
+        { "name": "detail", "type": "string", "optional": true }
+      ]
+    },
+    {
+      "name": "DatabaseStorageSnapshotRequest",
+      "doc": "Request payload for worker.database_storage_snapshot.",
+      "fields": [
+        { "name": "tenantUserId", "type": "string", "optional": true, "goName": "TenantUserID" },
+        { "name": "profileId", "type": "string", "goName": "ProfileID" },
+        { "name": "driver", "type": "string" },
+        { "name": "database", "type": "string", "optional": true },
+        { "name": "schema", "type": "string", "optional": true },
+        { "name": "summaryOnly", "type": "bool", "optional": true, "default": false }
+      ]
+    },
+    {
+      "name": "DatabaseStorageSnapshotResponse",
+      "doc": "Storage and memory usage snapshot returned by worker.database_storage_snapshot.",
+      "fields": [
+        { "name": "profileId", "type": "string", "goName": "ProfileID" },
+        { "name": "profileName", "type": "string" },
+        { "name": "driver", "type": "string" },
+        { "name": "databaseScope", "type": "string", "optional": true },
+        { "name": "schemaScope", "type": "string", "optional": true },
+        { "name": "summaryOnly", "type": "bool", "default": false },
+        { "name": "capturedAtMs", "type": "int64", "default": 0 },
+        { "name": "totalBytes", "type": "int64", "default": 0 },
+        { "name": "dataBytes", "type": "int64", "default": 0 },
+        { "name": "indexBytes", "type": "int64", "default": 0 },
+        { "name": "freeBytes", "type": "int64", "default": 0 },
+        { "name": "logBytes", "type": "int64", "default": 0 },
+        { "name": "maxLimitBytes", "type": "int64", "default": -1 },
+        { "name": "maxUsagePercent", "type": "float64", "default": -1.0 },
+        { "name": "maxUsageLabel", "type": "string", "optional": true },
+        { "name": "memoryUsedBytes", "type": "int64", "default": -1 },
+        { "name": "memoryLimitBytes", "type": "int64", "default": -1 },
+        { "name": "memoryUsagePercent", "type": "float64", "default": -1.0 },
+        { "name": "memoryLabel", "type": "string", "optional": true },
+        { "name": "previousCapturedAtMs", "type": "int64", "default": 0 },
+        { "name": "deltaBytes", "type": "int64", "default": 0 },
+        { "name": "deltaPercent", "type": "float64", "default": 0.0 },
+        { "name": "databases", "type": "StorageUsageItemDto[]", "optional": true },
+        { "name": "tables", "type": "StorageUsageItemDto[]", "optional": true },
+        { "name": "tablespaces", "type": "StorageUsageItemDto[]", "optional": true },
+        { "name": "logs", "type": "StorageUsageItemDto[]", "optional": true },
+        { "name": "memoryItems", "type": "StorageUsageItemDto[]", "optional": true },
+        { "name": "warnings", "type": "string[]", "optional": true },
+        { "name": "error", "type": "string", "optional": true },
+        { "name": "cancelled", "type": "bool", "default": false },
+        { "name": "partial", "type": "bool", "default": false }
+      ]
+    }
+  ],
+  "methods": [
+    {
+      "rpcMethod": "worker.database_storage_snapshot",
+      "name": "DatabaseStorageSnapshot",
+      "tsName": "databaseStorageSnapshot",
+      "lane": "query",
+      "httpPath": "/api/v1/workbench/{assetId}/storage-usage",
+      "requestType": "DatabaseStorageSnapshotRequest",
+      "responseType": "DatabaseStorageSnapshotResponse",
+      "doc": "Collects a bounded remote database storage and memory usage snapshot."
+    }
+  ]
+}
