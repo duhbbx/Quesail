@@ -7,6 +7,7 @@
 #include "workspace_pane.hpp"
 
 #include <QVector>
+#include <functional>
 
 class QEvent;
 class QFrame;
@@ -20,6 +21,7 @@ class CheckBox;
 class NumberInput;
 class ObjectGrid;
 class PushButton;
+class ScopeCascadeController;
 class Select;
 class TextInput;
 } // namespace quesail::ui
@@ -42,6 +44,7 @@ public:
 
     QJsonObject sessionState() const override;
     void setBusy(bool busy) override;
+    void setCachedNamespacesProvider(std::function<QVector<quesail::CatalogNode>(const QString &)> fn);
 
 signals:
     void openSqlInEditor(const QString &sql,
@@ -83,11 +86,13 @@ private:
 
     QVector<quesail::ConnectionProfile> profiles_;
     QString initialSchema_;
+    std::function<QVector<quesail::CatalogNode>(const QString &)> cachedNamespaces_;
+    quesail::ui::ScopeCascadeController *scopeCascade_ = nullptr;
 
     QFrame *configCard_ = nullptr;
     quesail::ui::Select *connSelect_ = nullptr;
-    quesail::ui::TextInput *dbInput_ = nullptr;
-    quesail::ui::TextInput *schemaInput_ = nullptr;
+    quesail::ui::Select *dbInput_ = nullptr;
+    quesail::ui::Select *schemaInput_ = nullptr;
     quesail::ui::NumberInput *sampleRowsSpin_ = nullptr;
     quesail::ui::NumberInput *maxTablesSpin_ = nullptr;
     quesail::ui::CheckBox *scanPiiCheck_ = nullptr;

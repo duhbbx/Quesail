@@ -38,6 +38,9 @@ public:
 
     void setExecutor(Executor executor);
     void setAllowExecuteSignal(bool allow);
+    void setSchemaChoices(const QStringList &schemas);
+    void bindProfileForAutoSchemas(const quesail::ConnectionProfile &profile,
+                                   const QString &database = {});
 
     quesail::SaveResultTableOptions currentOptions() const;
     quesail::SaveResultTablePlan currentPlan() const { return currentPlan_; }
@@ -72,8 +75,9 @@ private:
     QVector<QFrame *> cards_;
     QLabel *summaryBadge_ = nullptr;
     QLabel *schemaSummaryLabel_ = nullptr;
-    TextInput *schemaEdit_ = nullptr;
+    Select *schemaEdit_ = nullptr;
     TextInput *tableEdit_ = nullptr;
+    QString boundProfileId_;
     Select *modeSelect_ = nullptr;
     NumberInput *maxRowsSpin_ = nullptr;
     CheckBox *includeDataCheck_ = nullptr;

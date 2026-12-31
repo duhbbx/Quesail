@@ -5,6 +5,7 @@
 #include "background_job.hpp"
 #include "components.hpp"
 #include "message_dialog.hpp"
+#include "scope_cascade_controller.hpp"
 #include "quesail/database.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
@@ -231,8 +232,8 @@ QJsonObject PiiCompliancePane::sessionState() const {
     return QJsonObject{
         {QStringLiteral("kind"), QStringLiteral("pii_compliance")},
         {QStringLiteral("profileId"), connSelect_ ? connSelect_->currentData().toString() : profileId},
-        {QStringLiteral("database"), dbInput_ ? dbInput_->text().trimmed() : database},
-        {QStringLiteral("schema"), schemaInput_ ? schemaInput_->text().trimmed() : initialSchema_},
+        {QStringLiteral("database"), dbInput_ ? dbInput_->currentText().trimmed() : database},
+        {QStringLiteral("schema"), schemaInput_ ? schemaInput_->currentText().trimmed() : initialSchema_},
         {QStringLiteral("sampleRowsPerTable"), opts.sampleRowsPerTable},
         {QStringLiteral("maxTables"), opts.maxTables},
         {QStringLiteral("scanPii"), opts.scanPii},
@@ -245,7 +246,16 @@ QJsonObject PiiCompliancePane::sessionState() const {
 
 void PiiCompliancePane::setBusy(bool busy) {
     externalBusy_ = busy;
+    if (scopeCascade_)
+        scopeCascade_->setLocked(busy);
     updateActionStates();
+}
+
+void PiiCompliancePane::setCachedNamespacesProvider(
+    std::function<QVector<quesail::CatalogNode>(const QString &)> fn) {
+    cachedNamespaces_ = std::move(fn);
+    if (scopeCascade_)
+        scopeCascade_->onConnectionChanged({}, {}, {}, true);
 }
 
 void PiiCompliancePane::changeEvent(QEvent *event) {
@@ -302,18 +312,32 @@ void PiiCompliancePane::buildUi(const QString &initialProfileId,
     populateConnections(initialProfileId);
 
     auto *dbLabel = new QLabel(quesail::trText(QStringLiteral("数据库")), configCard_);
-    dbInput_ = new quesail::ui::TextInput(configCard_);
+    dbInput_ = new quesail::ui::Select(configCard_);
     dbInput_->setObjectName(QStringLiteral("piiComplianceDbInput"));
-    dbInput_->setPlaceholderText(quesail::trText(QStringLiteral("可选，留空用默认")));
-    dbInput_->setText(initialDatabase);
-    dbInput_->setMaximumWidth(150);
+    dbInput_->setEditable(true);
+    dbInput_->enableTextFilter();
+    dbInput_->setSearchMode(quesail::ui::Select::SearchMode::Always);
+    if (auto *le = dbInput_->lineEdit()) {
+        le->setPlaceholderText(quesail::trText(QStringLiteral("可选，留空用默认")));
+        le->setClearButtonEnabled(true);
+        le->setText(initialDatabase);
+    }
+    dbInput_->setMinimumWidth(140);
+    dbInput_->setMaximumWidth(180);
 
     auto *schemaLabel = new QLabel(quesail::trText(QStringLiteral("模式")), configCard_);
-    schemaInput_ = new quesail::ui::TextInput(configCard_);
+    schemaInput_ = new quesail::ui::Select(configCard_);
     schemaInput_->setObjectName(QStringLiteral("piiComplianceSchemaInput"));
-    schemaInput_->setPlaceholderText(quesail::trText(QStringLiteral("可选 Schema")));
-    schemaInput_->setText(initialSchema);
-    schemaInput_->setMaximumWidth(130);
+    schemaInput_->setEditable(true);
+    schemaInput_->enableTextFilter();
+    schemaInput_->setSearchMode(quesail::ui::Select::SearchMode::Always);
+    if (auto *le = schemaInput_->lineEdit()) {
+        le->setPlaceholderText(quesail::trText(QStringLiteral("可选 Schema")));
+        le->setClearButtonEnabled(true);
+        le->setText(initialSchema);
+    }
+    schemaInput_->setMinimumWidth(130);
+    schemaInput_->setMaximumWidth(170);
 
     auto *sampleLabel = new QLabel(quesail::trText(QStringLiteral("每表抽样")), configCard_);
     sampleRowsSpin_ = new quesail::ui::NumberInput(configCard_);
@@ -498,16 +522,31 @@ void PiiCompliancePane::buildUi(const QString &initialProfileId,
                 updateSqlPreview();
                 updateActionStates();
             });
-    connect(connSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged),
-            this, [this](int) {
-                if (const quesail::ConnectionProfile *p = selectedProfile()) {
-                    profileId = p->id;
-                    if (dbInput_ && dbInput_->text().trimmed().isEmpty() && !p->database.isEmpty())
-                        dbInput_->setText(p->database);
-                }
-                updateSqlPreview();
-                updateActionStates();
-            });
+    quesail::ui::ScopeCascadeBindings bindings;
+    bindings.connection = connSelect_;
+    bindings.database = dbInput_;
+    bindings.databaseLabel = dbLabel;
+    bindings.schema = schemaInput_;
+    bindings.schemaLabel = schemaLabel;
+    bindings.allDatabasesLabel = quesail::trText(QStringLiteral("可选，留空用默认"));
+    bindings.allSchemasLabel = quesail::trText(QStringLiteral("可选 Schema"));
+    bindings.profileLookup = [this](const QString &pid) -> std::optional<quesail::ConnectionProfile> {
+        for (int i = 0; i < int(profiles_.size()); ++i) {
+            if (profiles_.at(i).id == pid)
+                return profiles_.at(i);
+        }
+        return std::nullopt;
+    };
+    bindings.cachedNamespaces = [this](const QString &pid) {
+        return cachedNamespaces_ ? cachedNamespaces_(pid) : QVector<quesail::CatalogNode>{};
+    };
+    bindings.onScopeChanged = [this] {
+        if (const quesail::ConnectionProfile *p = selectedProfile())
+            profileId = p->id;
+        updateSqlPreview();
+        updateActionStates();
+    };
+    scopeCascade_ = new quesail::ui::ScopeCascadeController(std::move(bindings), this);
 }
 
 void PiiCompliancePane::populateConnections(const QString &initialProfileId) {
@@ -671,13 +710,13 @@ void PiiCompliancePane::startScan() {
     }
 
     quesail::ConnectionProfile profile = *srcProfile;
-    const QString dbOverride = dbInput_ ? dbInput_->text().trimmed() : QString();
+    const QString dbOverride = dbInput_ ? dbInput_->currentText().trimmed() : QString();
     if (!dbOverride.isEmpty())
         profile.database = dbOverride;
     database = profile.database;
     profileId = profile.id;
 
-    const QString schemaFilter = schemaInput_ ? schemaInput_->text().trimmed() : QString();
+    const QString schemaFilter = schemaInput_ ? schemaInput_->currentText().trimmed() : QString();
     const quesail::ComplianceScanOptions options = collectScanOptions();
 
     if (scanCancel_)
@@ -819,6 +858,6 @@ void PiiCompliancePane::openSelectedSqlInEditor() {
         return;
     emit openSqlInEditor(sql,
                          connSelect_ ? connSelect_->currentData().toString() : profileId,
-                         dbInput_ ? dbInput_->text().trimmed() : database,
-                         schemaInput_ ? schemaInput_->text().trimmed() : initialSchema_);
+                         dbInput_ ? dbInput_->currentText().trimmed() : database,
+                         schemaInput_ ? schemaInput_->currentText().trimmed() : initialSchema_);
 }

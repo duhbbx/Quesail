@@ -2769,6 +2769,7 @@
     "连接配置已修改，请重新读取表结构。": "La configuration de connexion a été modifiée, veuillez relire le schéma de table.",
     "连接配置（密钥与 STS 令牌仅在当前会话使用，不落盘保存）": "Connexion (clés et jetons STS conservés en mémoire uniquement)",
     "连接配置（密钥仅在当前会话使用，不落盘保存）": "Configuration de connexion (les clés sont utilisées uniquement pour la session en cours et ne sont pas enregistrées sur disque)",
+    "连接需要验证后自动读取表列表": "La liste des tables se chargera automatiquement après authentification",
     "连接默认": "Défaut de la connexion",
     "连续采样失败 3 次，已自动暂停刷新：%1": "3 échecs d'échantillonnage consécutifs ; actualisation automatique suspendue : %1",
     "连通": "Accessible",

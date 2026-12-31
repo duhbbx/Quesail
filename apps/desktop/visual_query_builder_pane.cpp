@@ -5,8 +5,10 @@
 #include "editor.hpp"
 #include "object_list_filter.hpp"
 #include "search_highlights.hpp"
+#include "scope_catalog_service.hpp"
 #include "message_dialog.hpp"
 #include "quesail/catalog.hpp"
+#include "quesail/credentials.hpp"
 #include "quesail/database.hpp"
 
 #include <QAbstractTableModel>
@@ -54,16 +56,11 @@ constexpr int kMaxCatalogTables = 500;
 
 QString joinKindLabel(quesail::VisualJoinKind kind) {
     switch (kind) {
-    case quesail::VisualJoinKind::Inner:
-        return QStringLiteral("INNER");
-    case quesail::VisualJoinKind::Left:
-        return QStringLiteral("LEFT");
-    case quesail::VisualJoinKind::Right:
-        return QStringLiteral("RIGHT");
-    case quesail::VisualJoinKind::Full:
-        return QStringLiteral("FULL");
-    case quesail::VisualJoinKind::Cross:
-        return QStringLiteral("CROSS");
+    case quesail::VisualJoinKind::Inner: return QStringLiteral("INNER");
+    case quesail::VisualJoinKind::Left: return QStringLiteral("LEFT");
+    case quesail::VisualJoinKind::Right: return QStringLiteral("RIGHT");
+    case quesail::VisualJoinKind::Full: return QStringLiteral("FULL");
+    case quesail::VisualJoinKind::Cross: return QStringLiteral("CROSS");
     }
     return QStringLiteral("INNER");
 }
@@ -854,8 +851,6 @@ void VisualQueryBuilderPane::setupUi() {
     schemaSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
     toolbarRow->addWidget(schemaSelect_);
 
-    loadTablesButton_ = new quesail::ui::Button(QStringLiteral("加载表列表"), QStringLiteral("vqLoadTables"),
-                                                quesail::ui::QuickActionIcon::Refresh, toolbar);
     inferJoinsButton_ = new quesail::ui::Button(QStringLiteral("自动推导关联"), QStringLiteral("vqInferJoins"),
                                                 quesail::ui::QuickActionIcon::Link, toolbar);
     generateSqlButton_ = new quesail::ui::Button(QStringLiteral("生成 SQL"), QStringLiteral("vqGenerateSql"),
@@ -866,7 +861,6 @@ void VisualQueryBuilderPane::setupUi() {
     clearCanvasButton_ = new quesail::ui::Button(QStringLiteral("清空画布"), QStringLiteral("vqClearCanvas"),
                                                  quesail::ui::QuickActionIcon::Erase, toolbar);
 
-    toolbarRow->addWidget(loadTablesButton_);
     toolbarRow->addWidget(inferJoinsButton_);
     toolbarRow->addWidget(generateSqlButton_);
     toolbarRow->addWidget(runInQueryButton_);
@@ -1141,7 +1135,9 @@ void VisualQueryBuilderPane::setupUi() {
             this, [this](int) { onConnectionChanged(); });
     connect(schemaSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, [this](int) { onSchemaChanged(); });
-    connect(loadTablesButton_, &QToolButton::clicked, this, [this] { onConnectionChanged(); });
+    connect(&quesail::ui::ScopeCatalogService::instance(), &quesail::ui::ScopeCatalogService::profileAuthenticated, this, [this](const QString &pid) {
+        if (!pid.isEmpty() && pid == needsAuthProfileId_ && pid == currentProfile_.id) { needsAuthProfileId_.clear(); startLoadSchemasAndTables(currentProfile_, currentSchema_); }
+    });
     connect(inferJoinsButton_, &QToolButton::clicked, this, &VisualQueryBuilderPane::inferJoins);
     connect(generateSqlButton_, &QToolButton::clicked, this, [this] {
         rebuildSqlPreview();
@@ -1291,13 +1287,13 @@ void VisualQueryBuilderPane::launchBackgroundTask(std::function<void(const quesa
 
 void VisualQueryBuilderPane::startLoadSchemasAndTables(const quesail::ConnectionProfile &profile,
                                                        const QString &preferredSchema) {
-    if (profile.id.isEmpty() && profile.database.isEmpty() && profile.host.isEmpty())
-        return;
-
+    if (profile.id.isEmpty() && profile.database.isEmpty() && profile.host.isEmpty()) return;
+    quesail::ConnectionProfile work = profile;
+    if (!quesail::tryPrepareSilentCredentials(work)) { needsAuthProfileId_ = profile.id; statusLabel_->setText(quesail::trText(QStringLiteral("连接需要验证后自动读取表列表"))); return; }
+    needsAuthProfileId_.clear();
     statusLabel_->setText(QStringLiteral("正在加载 Schema 与表列表"));
     QPointer<VisualQueryBuilderPane> self(this);
-
-    launchBackgroundTask([self, profile, preferredSchema](const quesail::Cancellation &cancel) {
+    launchBackgroundTask([self, profile = work, preferredSchema](const quesail::Cancellation &cancel) {
         QStringList schemas;
         QVector<quesail::CatalogNode> tables;
         QString selectedSchema = preferredSchema.trimmed();
@@ -1442,10 +1438,12 @@ void VisualQueryBuilderPane::startLoadSchemasAndTables(const quesail::Connection
 
 void VisualQueryBuilderPane::startLoadTablesForSchema(const quesail::ConnectionProfile &profile,
                                                       const QString &schema) {
+    quesail::ConnectionProfile work = profile;
+    if (!quesail::tryPrepareSilentCredentials(work)) { needsAuthProfileId_ = profile.id; statusLabel_->setText(quesail::trText(QStringLiteral("连接需要验证后自动读取表列表"))); return; }
+    needsAuthProfileId_.clear();
     statusLabel_->setText(quesail::trText(QStringLiteral("正在加载 %1 中的表")).arg(schema));
     QPointer<VisualQueryBuilderPane> self(this);
-
-    launchBackgroundTask([self, profile, schema](const quesail::Cancellation &cancel) {
+    launchBackgroundTask([self, profile = work, schema](const quesail::Cancellation &cancel) {
         QVector<quesail::CatalogNode> tables;
         QString error;
         try {
@@ -1902,7 +1900,6 @@ void VisualQueryBuilderPane::updateActionStates() {
     const bool hasTables = !model_.tables.isEmpty();
     connectionSelect_->setEnabled(!disabled);
     schemaSelect_->setEnabled(!disabled);
-    loadTablesButton_->setEnabled(!disabled && !currentProfile_.id.isEmpty());
     addTableButton_->setEnabled(!disabled && tablePalette_->count() > 0);
     inferJoinsButton_->setEnabled(!disabled && model_.tables.size() >= 2);
     generateSqlButton_->setEnabled(!disabled);

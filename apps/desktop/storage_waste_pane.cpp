@@ -5,6 +5,7 @@
 #include "background_job.hpp"
 #include "components.hpp"
 #include "message_dialog.hpp"
+#include "scope_cascade_controller.hpp"
 #include "quesail/database.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
@@ -250,10 +251,10 @@ StorageWastePane::StorageWastePane(const QVector<quesail::ConnectionProfile> &pr
 
     buildUi();
     populateProfiles(initialProfileId);
-    if (!initialDatabase.isEmpty())
-        dbInput_->setText(initialDatabase);
-    if (!initialSchema.isEmpty())
-        schemaInput_->setText(initialSchema);
+    if (!initialDatabase.isEmpty() && dbInput_->lineEdit())
+        dbInput_->lineEdit()->setText(initialDatabase);
+    if (!initialSchema.isEmpty() && schemaInput_->lineEdit())
+        schemaInput_->lineEdit()->setText(initialSchema);
 
     applyThemeStyling();
     quesail::ui::bindThemeRefresh(this, [this] { applyThemeStyling(); });
@@ -294,16 +295,36 @@ void StorageWastePane::buildUi() {
     connSelect_->setMinimumWidth(190);
     row1->addWidget(connSelect_);
 
-    row1->addWidget(new QLabel(quesail::trText(QStringLiteral("数据库")), topCard_));
-    dbInput_ = new quesail::ui::TextInput(topCard_);
-    dbInput_->setPlaceholderText(quesail::trText(QStringLiteral("默认数据库")));
-    dbInput_->setMaximumWidth(150);
+    auto *dbLabel = new QLabel(quesail::trText(QStringLiteral("数据库")), topCard_);
+    dbLabel->setObjectName(QStringLiteral("storageWasteDbLabel"));
+    row1->addWidget(dbLabel);
+    dbInput_ = new quesail::ui::Select(topCard_);
+    dbInput_->setObjectName(QStringLiteral("storageWasteDbInput"));
+    dbInput_->setEditable(true);
+    dbInput_->enableTextFilter();
+    dbInput_->setSearchMode(quesail::ui::Select::SearchMode::Always);
+    if (auto *le = dbInput_->lineEdit()) {
+        le->setPlaceholderText(quesail::trText(QStringLiteral("默认数据库")));
+        le->setClearButtonEnabled(true);
+    }
+    dbInput_->setMinimumWidth(140);
+    dbInput_->setMaximumWidth(180);
     row1->addWidget(dbInput_);
 
-    row1->addWidget(new QLabel(quesail::trText(QStringLiteral("模式")), topCard_));
-    schemaInput_ = new quesail::ui::TextInput(topCard_);
-    schemaInput_->setPlaceholderText(quesail::trText(QStringLiteral("留空扫描全部")));
-    schemaInput_->setMaximumWidth(150);
+    auto *schemaLabel = new QLabel(quesail::trText(QStringLiteral("模式")), topCard_);
+    schemaLabel->setObjectName(QStringLiteral("storageWasteSchemaLabel"));
+    row1->addWidget(schemaLabel);
+    schemaInput_ = new quesail::ui::Select(topCard_);
+    schemaInput_->setObjectName(QStringLiteral("storageWasteSchemaInput"));
+    schemaInput_->setEditable(true);
+    schemaInput_->enableTextFilter();
+    schemaInput_->setSearchMode(quesail::ui::Select::SearchMode::Always);
+    if (auto *le = schemaInput_->lineEdit()) {
+        le->setPlaceholderText(quesail::trText(QStringLiteral("留空扫描全部")));
+        le->setClearButtonEnabled(true);
+    }
+    schemaInput_->setMinimumWidth(140);
+    schemaInput_->setMaximumWidth(180);
     row1->addWidget(schemaInput_);
 
     row1->addStretch(1);
@@ -462,13 +483,29 @@ void StorageWastePane::buildUi() {
     connect(categoryFilter_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] {
         applyCategoryFilter();
     });
-    connect(connSelect_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] {
-        const quesail::ConnectionProfile p = currentProfile();
-        profileId = p.id;
-        if (dbInput_->text().trimmed().isEmpty() && !p.database.isEmpty())
-            dbInput_->setText(p.database);
+    quesail::ui::ScopeCascadeBindings bindings;
+    bindings.connection = connSelect_;
+    bindings.database = dbInput_;
+    bindings.databaseLabel = topCard_->findChild<QLabel *>(QStringLiteral("storageWasteDbLabel"));
+    bindings.schema = schemaInput_;
+    bindings.schemaLabel = topCard_->findChild<QLabel *>(QStringLiteral("storageWasteSchemaLabel"));
+    bindings.allDatabasesLabel = quesail::trText(QStringLiteral("默认数据库"));
+    bindings.allSchemasLabel = quesail::trText(QStringLiteral("留空扫描全部"));
+    bindings.profileLookup = [this](const QString &pid) -> std::optional<quesail::ConnectionProfile> {
+        for (int i = 0; i < int(profiles_.size()); ++i) {
+            if (profiles_.at(i).id == pid)
+                return profiles_.at(i);
+        }
+        return std::nullopt;
+    };
+    bindings.cachedNamespaces = [this](const QString &pid) {
+        return cachedNamespaces_ ? cachedNamespaces_(pid) : QVector<quesail::CatalogNode>{};
+    };
+    bindings.onScopeChanged = [this] {
+        profileId = currentProfile().id;
         updateActionStates();
-    });
+    };
+    scopeCascade_ = new quesail::ui::ScopeCascadeController(std::move(bindings), this);
     connect(findingsTable_->selectionModel(), &QItemSelectionModel::currentRowChanged, this, [this] {
         updateSelectionPreview();
     });
@@ -541,7 +578,7 @@ void StorageWastePane::startScan() {
         return;
     }
 
-    const QString dbOverride = dbInput_->text().trimmed();
+    const QString dbOverride = dbInput_->currentText().trimmed();
     if (!dbOverride.isEmpty())
         profile.database = dbOverride;
     database = profile.database;
@@ -555,7 +592,7 @@ void StorageWastePane::startScan() {
     opts.checkColdPartitions = chkColdPart_->isChecked();
     opts.coldPartitionDays = coldDaysSpin_->value();
 
-    const QString schemaFilter = schemaInput_->text().trimmed();
+    const QString schemaFilter = schemaInput_->currentText().trimmed();
 
     waitForWorkerCleanup();
     scanning_ = true;
@@ -746,12 +783,21 @@ void StorageWastePane::emitOpenSelectedSql() {
     const QString sql = buildCheckedOrSelectedSql();
     if (sql.trimmed().isEmpty())
         return;
-    emit openSqlInEditor(sql, profileId, dbInput_->text().trimmed(), schemaInput_->text().trimmed());
+    emit openSqlInEditor(sql, profileId, dbInput_->currentText().trimmed(), schemaInput_->currentText().trimmed());
 }
 
 void StorageWastePane::setBusy(bool busy) {
     externalBusy_ = busy;
+    if (scopeCascade_)
+        scopeCascade_->setLocked(busy);
     updateActionStates();
+}
+
+void StorageWastePane::setCachedNamespacesProvider(
+    std::function<QVector<quesail::CatalogNode>(const QString &)> fn) {
+    cachedNamespaces_ = std::move(fn);
+    if (scopeCascade_)
+        scopeCascade_->onConnectionChanged({}, {}, {}, true);
 }
 
 void StorageWastePane::changeEvent(QEvent *event) {
@@ -764,8 +810,8 @@ QJsonObject StorageWastePane::sessionState() const {
     QJsonObject obj;
     obj.insert(QStringLiteral("pane"), QStringLiteral("storage_waste_advisor"));
     obj.insert(QStringLiteral("profileId"), profileId);
-    obj.insert(QStringLiteral("database"), dbInput_ ? dbInput_->text().trimmed() : database);
-    obj.insert(QStringLiteral("schema"), schemaInput_ ? schemaInput_->text().trimmed() : initialSchema_);
+    obj.insert(QStringLiteral("database"), dbInput_ ? dbInput_->currentText().trimmed() : database);
+    obj.insert(QStringLiteral("schema"), schemaInput_ ? schemaInput_->currentText().trimmed() : initialSchema_);
     obj.insert(QStringLiteral("checkUnusedIndexes"), chkUnused_ && chkUnused_->isChecked());
     obj.insert(QStringLiteral("checkRedundantIndexes"), chkRedundant_ && chkRedundant_->isChecked());
     obj.insert(QStringLiteral("checkTableBloat"), chkBloat_ && chkBloat_->isChecked());

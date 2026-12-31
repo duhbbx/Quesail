@@ -21,6 +21,7 @@ namespace quesail::ui {
 class Button;
 class CheckBox;
 class NumberInput;
+class ScopeCascadeController;
 class Select;
 class TextInput;
 } // namespace quesail::ui
@@ -39,6 +40,7 @@ public:
     ~ReferentialSubsetPane() override;
 
     QJsonObject sessionState() const override;
+    void setCachedNamespacesProvider(std::function<QVector<quesail::CatalogNode>(const QString &)> fn);
 
 signals:
     void openSqlInEditor(const QString &sql,
@@ -61,7 +63,7 @@ private:
                           const QString &initialTable);
     void onSourceProfileChanged();
     void onOutputModeChanged();
-    void loadSchemaAsync();
+    void loadSchemaAsync(bool silent = false);
     void generatePlan();
     void populatePlanTable();
     void populateMaskRulesTable();
@@ -92,6 +94,9 @@ private:
     bool busy_ = false;
     bool updatingMaskTable_ = false;
     QString pendingInitialTable_;
+    std::function<QVector<quesail::CatalogNode>(const QString &)> cachedNamespaces_;
+    quesail::ui::ScopeCascadeController *scopeCascade_ = nullptr;
+    QString lastAutoSchemaKey_;
 
     QFrame *configCard_ = nullptr;
     QFrame *planCard_ = nullptr;
@@ -100,9 +105,8 @@ private:
     QSplitter *middleSplitter_ = nullptr;
 
     quesail::ui::Select *sourceProfileSelect_ = nullptr;
-    quesail::ui::TextInput *databaseInput_ = nullptr;
-    quesail::ui::TextInput *schemaInput_ = nullptr;
-    quesail::ui::Button *loadSchemaBtn_ = nullptr;
+    quesail::ui::Select *databaseInput_ = nullptr;
+    quesail::ui::Select *schemaInput_ = nullptr;
     quesail::ui::Select *seedTableSelect_ = nullptr;
     quesail::ui::TextInput *whereInput_ = nullptr;
     quesail::ui::NumberInput *maxSeedRowsSpin_ = nullptr;

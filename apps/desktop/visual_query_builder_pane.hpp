@@ -99,6 +99,7 @@ private:
     bool externalBusy_ = false;
     bool loading_ = false;
     bool syncingUi_ = false;
+    QString needsAuthProfileId_;
     quesail::Cancellation activeCancel_;
 
     struct BackgroundWorker {
@@ -110,7 +111,6 @@ private:
     // Toolbar controls
     quesail::ui::Select *connectionSelect_ = nullptr;
     quesail::ui::Select *schemaSelect_ = nullptr;
-    quesail::ui::Button *loadTablesButton_ = nullptr;
     quesail::ui::Button *inferJoinsButton_ = nullptr;
     quesail::ui::Button *generateSqlButton_ = nullptr;
     quesail::ui::Button *runInQueryButton_ = nullptr;

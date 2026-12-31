@@ -6,8 +6,10 @@
 #include "chrome_buttons.hpp"
 #include "editor.hpp"
 #include "message_dialog.hpp"
+#include "scope_cascade_controller.hpp"
 #include "select.hpp"
 #include "theme_style.hpp"
+#include "quesail/credentials.hpp"
 #include "quesail/database.hpp"
 #include "quesail/er_model.hpp"
 #include "quesail/i18n.hpp"
@@ -144,8 +146,8 @@ QJsonObject ReferentialSubsetPane::sessionState() const {
     state.insert(QStringLiteral("profileId"), sourceProfileSelect_
                                                   ? sourceProfileSelect_->currentData().toString()
                                                   : profileId);
-    state.insert(QStringLiteral("database"), databaseInput_ ? databaseInput_->text().trimmed() : database);
-    state.insert(QStringLiteral("schema"), schemaInput_ ? schemaInput_->text().trimmed() : QString());
+    state.insert(QStringLiteral("database"), databaseInput_ ? databaseInput_->currentText().trimmed() : database);
+    state.insert(QStringLiteral("schema"), schemaInput_ ? schemaInput_->currentText().trimmed() : QString());
     state.insert(QStringLiteral("seedTable"), seedTableSelect_ ? seedTableSelect_->currentText().trimmed() : QString());
     state.insert(QStringLiteral("seedWhere"), whereInput_ ? whereInput_->text().trimmed() : QString());
     state.insert(QStringLiteral("maxSeedRows"), maxSeedRowsSpin_ ? maxSeedRowsSpin_->value() : 1000);
@@ -174,24 +176,40 @@ void ReferentialSubsetPane::buildUi() {
     cfgLayout->setVerticalSpacing(6);
 
     sourceProfileSelect_ = new quesail::ui::Select(configCard_);
-    databaseInput_ = new quesail::ui::TextInput(configCard_);
-    databaseInput_->setPlaceholderText(quesail::trText(QStringLiteral("数据库名或路径")));
-    schemaInput_ = new quesail::ui::TextInput(configCard_);
-    schemaInput_->setPlaceholderText(quesail::trText(QStringLiteral("Schema（可空）")));
-    loadSchemaBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("读取表结构")), QString(), configCard_);
+    databaseInput_ = new quesail::ui::Select(configCard_);
+    databaseInput_->setObjectName(QStringLiteral("referentialSubsetDbInput"));
+    databaseInput_->setEditable(true);
+    databaseInput_->enableTextFilter();
+    databaseInput_->setSearchMode(quesail::ui::Select::SearchMode::Always);
+    if (auto *le = databaseInput_->lineEdit()) {
+        le->setPlaceholderText(quesail::trText(QStringLiteral("数据库名或路径")));
+        le->setClearButtonEnabled(true);
+    }
+    schemaInput_ = new quesail::ui::Select(configCard_);
+    schemaInput_->setObjectName(QStringLiteral("referentialSubsetSchemaInput"));
+    schemaInput_->setEditable(true);
+    schemaInput_->enableTextFilter();
+    schemaInput_->setSearchMode(quesail::ui::Select::SearchMode::Always);
+    if (auto *le = schemaInput_->lineEdit()) {
+        le->setPlaceholderText(quesail::trText(QStringLiteral("Schema（可空）")));
+        le->setClearButtonEnabled(true);
+    }
     seedTableSelect_ = new quesail::ui::Select(configCard_);
     seedTableSelect_->setEditable(false);
     seedTableSelect_->setMinimumWidth(160);
 
+    auto *dbLabel = new QLabel(quesail::trText(QStringLiteral("数据库")), configCard_);
+    auto *schemaLabel = new QLabel(quesail::trText(QStringLiteral("Schema")), configCard_);
+    dbLabel->setObjectName(QStringLiteral("referentialSubsetDbLabel"));
+    schemaLabel->setObjectName(QStringLiteral("referentialSubsetSchemaLabel"));
     cfgLayout->addWidget(new QLabel(quesail::trText(QStringLiteral("源连接")), configCard_), 0, 0);
     cfgLayout->addWidget(sourceProfileSelect_, 0, 1);
-    cfgLayout->addWidget(new QLabel(quesail::trText(QStringLiteral("数据库")), configCard_), 0, 2);
+    cfgLayout->addWidget(dbLabel, 0, 2);
     cfgLayout->addWidget(databaseInput_, 0, 3);
-    cfgLayout->addWidget(new QLabel(quesail::trText(QStringLiteral("Schema")), configCard_), 0, 4);
+    cfgLayout->addWidget(schemaLabel, 0, 4);
     cfgLayout->addWidget(schemaInput_, 0, 5);
-    cfgLayout->addWidget(loadSchemaBtn_, 0, 6);
-    cfgLayout->addWidget(new QLabel(quesail::trText(QStringLiteral("种子表")), configCard_), 0, 7);
-    cfgLayout->addWidget(seedTableSelect_, 0, 8);
+    cfgLayout->addWidget(new QLabel(quesail::trText(QStringLiteral("种子表")), configCard_), 0, 6);
+    cfgLayout->addWidget(seedTableSelect_, 0, 7);
 
     whereInput_ = new quesail::ui::TextInput(configCard_);
     whereInput_->setPlaceholderText(quesail::trText(QStringLiteral("例如 id = 1 或 created_at >= '2026-01-01'")));
@@ -370,13 +388,53 @@ void ReferentialSubsetPane::buildUi() {
     root->addWidget(outputCard_, 2);
 
     // Connections
-    connect(sourceProfileSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged),
-            this, [this](int) { onSourceProfileChanged(); });
     connect(outputModeSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, [this](int) { onOutputModeChanged(); });
-    connect(loadSchemaBtn_, &QToolButton::clicked, this, [this] { loadSchemaAsync(); });
     connect(randomSaltBtn_, &QToolButton::clicked, this, [this] { regenerateSalt(); });
-    connect(generatePlanBtn_, &QToolButton::clicked, this, [this] { generatePlan(); });
+    connect(generatePlanBtn_, &QToolButton::clicked, this, [this] {
+        if (loadedTables_.isEmpty())
+            loadSchemaAsync(false);
+        else
+            generatePlan();
+    });
+    quesail::ui::ScopeCascadeBindings scopeBindings;
+    scopeBindings.connection = sourceProfileSelect_;
+    scopeBindings.database = databaseInput_;
+    scopeBindings.databaseLabel = dbLabel;
+    scopeBindings.schema = schemaInput_;
+    scopeBindings.schemaLabel = schemaLabel;
+    scopeBindings.table = seedTableSelect_;
+    scopeBindings.allSchemasLabel = quesail::trText(QStringLiteral("Schema（可空）"));
+    scopeBindings.autoLoadTables = true;
+    scopeBindings.profileLookup = [this](const QString &pid) -> std::optional<quesail::ConnectionProfile> {
+        bool found = false;
+        auto p = findProfileById(pid, &found);
+        return found ? std::optional<quesail::ConnectionProfile>(p) : std::nullopt;
+    };
+    scopeBindings.cachedNamespaces = [this](const QString &pid) {
+        return cachedNamespaces_ ? cachedNamespaces_(pid) : QVector<quesail::CatalogNode>{};
+    };
+    scopeBindings.onStateChanged = [this](const quesail::ui::ScopeCascadeState &st) {
+        if (!schemaStatusLabel_)
+            return;
+        if (!st.error.isEmpty())
+            schemaStatusLabel_->setText(st.error);
+        else if (st.needsCredentials)
+            schemaStatusLabel_->setText(quesail::trText(QStringLiteral("连接需要验证后自动读取表结构")));
+        else if (st.loading && !st.stageLabel.isEmpty())
+            schemaStatusLabel_->setText(st.stageLabel);
+    };
+    scopeBindings.onScopeChanged = [this] { onSourceProfileChanged(); };
+    scopeBindings.onTablesLoaded = [this](const QVector<quesail::CatalogNode> &) {
+        const QString key = sourceProfileSelect_->currentData().toString() + QLatin1Char('|') +
+                            databaseInput_->currentText().trimmed() + QLatin1Char('|') +
+                            schemaInput_->currentText().trimmed();
+        if (!busy_ && key != lastAutoSchemaKey_) {
+            lastAutoSchemaKey_ = key;
+            loadSchemaAsync(true);
+        }
+    };
+    scopeCascade_ = new quesail::ui::ScopeCascadeController(std::move(scopeBindings), this);
     connect(browseOutputBtn_, &QToolButton::clicked, this, [this] { chooseOutputPath(); });
     connect(runBtn_, &QToolButton::clicked, this, [this] { startExtraction(); });
     connect(cancelBtn_, &QToolButton::clicked, this, [this] { cancelOperation(); });
@@ -442,14 +500,23 @@ void ReferentialSubsetPane::populateProfiles(const QString &initialProfileId,
         sourceProfileSelect_->setCurrentIndex(0);
 
     onSourceProfileChanged();
-    if (!initialDatabase.isEmpty())
-        databaseInput_->setText(initialDatabase);
-    if (!initialSchema.isEmpty())
-        schemaInput_->setText(initialSchema);
+    if (!initialDatabase.isEmpty() && databaseInput_->lineEdit())
+        databaseInput_->lineEdit()->setText(initialDatabase);
+    if (!initialSchema.isEmpty() && schemaInput_->lineEdit())
+        schemaInput_->lineEdit()->setText(initialSchema);
     if (!initialTable.isEmpty()) {
         seedTableSelect_->addItem(initialTable);
         seedTableSelect_->setCurrentText(initialTable);
     }
+    if (scopeCascade_)
+        scopeCascade_->onConnectionChanged(initialDatabase, initialSchema, initialTable, false);
+}
+
+void ReferentialSubsetPane::setCachedNamespacesProvider(
+    std::function<QVector<quesail::CatalogNode>(const QString &)> fn) {
+    cachedNamespaces_ = std::move(fn);
+    if (scopeCascade_)
+        scopeCascade_->onConnectionChanged({}, {}, {}, true);
 }
 
 void ReferentialSubsetPane::onSourceProfileChanged() {
@@ -457,16 +524,15 @@ void ReferentialSubsetPane::onSourceProfileChanged() {
     const auto p = findProfileById(sourceProfileSelect_->currentData().toString(), &found);
     if (found) {
         profileId = p.id;
-        database = p.database;
-        databaseInput_->setText(p.database);
+        database = databaseInput_->currentText().trimmed().isEmpty() ? p.database : databaseInput_->currentText().trimmed();
     }
     loadedTables_.clear();
     currentPlan_ = {};
     currentMaskRules_.clear();
-    seedTableSelect_->clear();
     planTable_->setRowCount(0);
     maskTable_->setRowCount(0);
-    schemaStatusLabel_->setText(quesail::trText(QStringLiteral("请先读取表结构")));
+    lastAutoSchemaKey_.clear();
+    schemaStatusLabel_->setText(quesail::trText(QStringLiteral("正在准备表结构")));
     updateActionStates();
 }
 
@@ -485,22 +551,30 @@ void ReferentialSubsetPane::onOutputModeChanged() {
         outputPathInput_->setPlaceholderText(quesail::trText(QStringLiteral("输出 SQL 脚本文件路径（.sql）")));
 }
 
-void ReferentialSubsetPane::loadSchemaAsync() {
+void ReferentialSubsetPane::loadSchemaAsync(bool silent) {
     bool found = false;
     quesail::ConnectionProfile scoped = findProfileById(sourceProfileSelect_->currentData().toString(), &found);
     if (!found) {
-        quesail::ui::MessageDialog::warning(this, quesail::trText(QStringLiteral("读取表结构")),
-                                            quesail::trText(QStringLiteral("请选择有效的源连接")));
+        if (!silent)
+            quesail::ui::MessageDialog::warning(this, quesail::trText(QStringLiteral("读取表结构")),
+                                                quesail::trText(QStringLiteral("请选择有效的源连接")));
         return;
     }
-    const QString dbName = databaseInput_->text().trimmed();
+    if (silent && !quesail::tryPrepareSilentCredentials(scoped)) {
+        schemaStatusLabel_->setText(quesail::trText(QStringLiteral("连接需要验证后自动读取表结构")));
+        return;
+    }
+    const QString dbName = databaseInput_->currentText().trimmed();
     if (!dbName.isEmpty())
         scoped.database = dbName;
-    const QString schemaName = schemaInput_->text().trimmed();
+    const QString schemaName = schemaInput_->currentText().trimmed();
 
     if (!quesail::er::supportsReverse(scoped.driver)) {
-        quesail::ui::MessageDialog::warning(this, quesail::trText(QStringLiteral("读取表结构")),
-                                            quesail::trText(QStringLiteral("当前数据库驱动不支持反向读取表结构")));
+        if (!silent)
+            quesail::ui::MessageDialog::warning(this, quesail::trText(QStringLiteral("读取表结构")),
+                                                quesail::trText(QStringLiteral("当前数据库驱动不支持反向读取表结构")));
+        else
+            schemaStatusLabel_->setText(quesail::trText(QStringLiteral("当前数据库驱动不支持反向读取表结构")));
         return;
     }
 
@@ -566,12 +640,13 @@ void ReferentialSubsetPane::loadSchemaAsync() {
                 guard->updateActionStates();
             });
         },
-        [guard](const QString &error) {
-            quesail::ui::postToGui(guard, [guard, error]() {
+        [guard, silent](const QString &error) {
+            quesail::ui::postToGui(guard, [guard, silent, error]() {
                 guard->setBusyState(false);
                 guard->progressLabel_->setText(quesail::trText(QStringLiteral("读取表结构失败")));
                 guard->warningsView_->setPlainText(error);
-                quesail::ui::MessageDialog::warning(guard, quesail::trText(QStringLiteral("读取表结构失败")), error);
+                if (!silent)
+                    quesail::ui::MessageDialog::warning(guard, quesail::trText(QStringLiteral("读取表结构失败")), error);
             });
         });
     QObject::connect(thread, &QThread::finished, thread, &QObject::deleteLater);
@@ -723,7 +798,7 @@ void ReferentialSubsetPane::startExtraction() {
                                             quesail::trText(QStringLiteral("请选择有效的源连接")));
         return;
     }
-    const QString dbName = databaseInput_->text().trimmed();
+    const QString dbName = databaseInput_->currentText().trimmed();
     if (!dbName.isEmpty())
         sourceProfile.database = dbName;
 
@@ -811,8 +886,8 @@ void ReferentialSubsetPane::openExportedSqlInEditor() {
         return;
     emit openSqlInEditor(lastReport_.exportedSql,
                          sourceProfileSelect_->currentData().toString(),
-                         databaseInput_->text().trimmed(),
-                         schemaInput_->text().trimmed());
+                         databaseInput_->currentText().trimmed(),
+                         schemaInput_->currentText().trimmed());
 }
 
 void ReferentialSubsetPane::applyExecutionReport(const quesail::SubsetExecutionReport &report) {
@@ -861,7 +936,8 @@ void ReferentialSubsetPane::setBusyState(bool busy) {
 }
 
 void ReferentialSubsetPane::updateActionStates() {
-    loadSchemaBtn_->setEnabled(!busy_ && sourceProfileSelect_->count() > 0);
+    if (scopeCascade_)
+        scopeCascade_->setLocked(busy_);
     generatePlanBtn_->setEnabled(!busy_ && !loadedTables_.isEmpty());
     runBtn_->setEnabled(!busy_ && !loadedTables_.isEmpty() && seedTableSelect_->count() > 0);
     cancelBtn_->setEnabled(busy_);
@@ -910,7 +986,7 @@ quesail::SubsetExtractionConfig ReferentialSubsetPane::buildConfigFromUi() const
         cfg.seedSchema = seedMeta.at(0);
         cfg.seedTable = seedMeta.at(1);
     } else {
-        cfg.seedSchema = schemaInput_->text().trimmed();
+        cfg.seedSchema = schemaInput_->currentText().trimmed();
         cfg.seedTable = seedTableSelect_->currentText().trimmed();
     }
     cfg.seedWhere = whereInput_->text().trimmed();

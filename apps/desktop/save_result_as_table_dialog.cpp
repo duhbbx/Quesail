@@ -3,6 +3,7 @@
 #include "save_result_as_table_dialog.hpp"
 
 #include "quesail/i18n.hpp"
+#include "scope_catalog_service.hpp"
 #include "select.hpp"
 #include "theme_style.hpp"
 
@@ -55,7 +56,7 @@ SaveResultAsTableDialog::SaveResultAsTableDialog(quesail::DatabaseKind kind,
     setMinimumSize(720, 520);
 
     buildUi();
-    schemaEdit_->setText(defaultSchema.trimmed());
+    schemaEdit_->setCurrentText(defaultSchema.trimmed());
     tableEdit_->setText(defaultSuggestedTableName(defaultTableName));
 
     applyTheme(this);
@@ -80,6 +81,44 @@ void SaveResultAsTableDialog::setAllowExecuteSignal(bool allow) {
     updateExecuteButtonState();
 }
 
+void SaveResultAsTableDialog::setSchemaChoices(const QStringList &schemas) {
+    if (!schemaEdit_)
+        return;
+    const QString cur = schemaEdit_->currentText().trimmed();
+    const QSignalBlocker b(schemaEdit_);
+    schemaEdit_->clear();
+    schemaEdit_->addItem(QString{});
+    for (int i = 0; i < int(schemas.size()); ++i)
+        schemaEdit_->addItem(schemas.at(i), schemas.at(i));
+    schemaEdit_->setCurrentText(cur);
+}
+
+void SaveResultAsTableDialog::bindProfileForAutoSchemas(const quesail::ConnectionProfile &profile,
+                                                        const QString &database) {
+    boundProfileId_ = profile.id;
+    const QString dbName = database.trimmed().isEmpty() ? profile.database.trimmed() : database.trimmed();
+    const QStringList cached = ScopeCatalogService::instance().cachedSchemas(profile.id, dbName);
+    if (!cached.isEmpty())
+        setSchemaChoices(cached);
+    QPointer<SaveResultAsTableDialog> self(this);
+    auto requestSchemas = [self, profile, dbName]() {
+        if (!self)
+            return;
+        ScopeCatalogService::instance().fetchSchemas(
+            profile, dbName, true, self.data(),
+            [self](const ScopeListResult &res) {
+                if (self && !res.cancelled && res.error.isEmpty() && !res.needsCredentials)
+                    self->setSchemaChoices(res.items);
+            });
+    };
+    connect(&ScopeCatalogService::instance(), &ScopeCatalogService::profileAuthenticated,
+            this, [this, requestSchemas](const QString &pid) {
+                if (!pid.isEmpty() && pid == boundProfileId_)
+                    requestSchemas();
+            });
+    requestSchemas();
+}
+
 quesail::SaveResultTableOptions SaveResultAsTableDialog::currentOptions() const {
     quesail::SaveResultTableOptions opts;
     if (modeSelect_) {
@@ -88,7 +127,7 @@ quesail::SaveResultTableOptions SaveResultAsTableDialog::currentOptions() const 
                         ? quesail::SaveResultTableMode::CreateTableAsSelect
                         : quesail::SaveResultTableMode::CreateAndInsertCached;
     }
-    opts.schema = schemaEdit_ ? schemaEdit_->text().trimmed() : QString();
+    opts.schema = schemaEdit_ ? schemaEdit_->currentText().trimmed() : QString();
     opts.tableName = tableEdit_ ? tableEdit_->text().trimmed() : QString();
     opts.includeData = includeDataCheck_ ? includeDataCheck_->isChecked() : true;
     opts.maxInsertRows = maxRowsSpin_ ? maxRowsSpin_->value() : kDefaultMaxInsertRows;
@@ -171,8 +210,14 @@ void SaveResultAsTableDialog::buildUi() {
     targetRowLayout->setContentsMargins(0, 0, 0, 0);
     targetRowLayout->setSpacing(8);
 
-    schemaEdit_ = new TextInput(targetRow);
-    schemaEdit_->setPlaceholderText(quesail::trText(QStringLiteral("可选 Schema")));
+    schemaEdit_ = new Select(targetRow);
+    schemaEdit_->setEditable(true);
+    schemaEdit_->enableTextFilter();
+    schemaEdit_->setSearchMode(Select::SearchMode::Always);
+    if (auto *le = schemaEdit_->lineEdit()) {
+        le->setPlaceholderText(quesail::trText(QStringLiteral("可选 Schema")));
+        le->setClearButtonEnabled(true);
+    }
     schemaEdit_->setMinimumWidth(160);
     schemaEdit_->setMaximumWidth(220);
 
@@ -313,7 +358,7 @@ void SaveResultAsTableDialog::buildUi() {
     root->addLayout(footer);
 
     // Signals
-    connect(schemaEdit_, &QLineEdit::textChanged, this, [this]() { updatePlanAndPreview(); });
+    connect(schemaEdit_, &QComboBox::currentTextChanged, this, [this]() { updatePlanAndPreview(); });
     connect(tableEdit_, &QLineEdit::textChanged, this, [this]() { updatePlanAndPreview(); });
     connect(modeSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this]() { updatePlanAndPreview(); });

@@ -390,6 +390,9 @@ void openReferentialSubsetPane(MainWindow *window) {
     if (!window)
         return;
     auto *pane = new ReferentialSubsetPane(window->profiles_, {}, {}, {}, {}, window);
+    pane->setCachedNamespacesProvider([window](const QString &pid) {
+        return window->navigation_ ? window->navigation_->namespaces(pid) : QVector<quesail::CatalogNode>{};
+    });
     QObject::connect(pane, &ReferentialSubsetPane::openSqlInEditor, window,
                      [window](const QString &sql, const QString &pid, const QString &db, const QString &schema) {
                          window->newQuery(sql, pid, db, quesail::WorkspaceTabKind::Query, schema);
@@ -402,6 +405,9 @@ void openStorageWastePane(MainWindow *window) {
     if (!window)
         return;
     auto *pane = new StorageWastePane(window->profiles_, {}, {}, {}, window);
+    pane->setCachedNamespacesProvider([window](const QString &pid) {
+        return window->navigation_ ? window->navigation_->namespaces(pid) : QVector<quesail::CatalogNode>{};
+    });
     QObject::connect(pane, &StorageWastePane::openSqlInEditor, window,
                      [window](const QString &sql, const QString &pid, const QString &db, const QString &schema) {
                          window->newQuery(sql, pid, db, quesail::WorkspaceTabKind::Query, schema);
@@ -414,6 +420,9 @@ void openPiiCompliancePane(MainWindow *window) {
     if (!window)
         return;
     auto *pane = new PiiCompliancePane(window->profiles_, {}, {}, {}, window);
+    pane->setCachedNamespacesProvider([window](const QString &pid) {
+        return window->navigation_ ? window->navigation_->namespaces(pid) : QVector<quesail::CatalogNode>{};
+    });
     QObject::connect(pane, &PiiCompliancePane::openSqlInEditor, window,
                      [window](const QString &sql, const QString &pid, const QString &db, const QString &schema) {
                          window->newQuery(sql, pid, db, quesail::WorkspaceTabKind::Query, schema);

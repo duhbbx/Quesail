@@ -5,6 +5,7 @@
 #include "object_list_filter.hpp"
 #include "search_highlights.hpp"
 #include "dictionary_document.hpp"
+#include "scope_catalog_service.hpp"
 #include "dictionary_web_html.hpp"
 #include "report_export.hpp"
 #include "export_paths.hpp"
@@ -296,9 +297,16 @@ public:
         previewTimer_.setSingleShot(true);
         previewTimer_.setInterval(80);
         connect(&previewTimer_,&QTimer::timeout,this,[this] { updatePaper(); });
+        connect(&ScopeCatalogService::instance(),&ScopeCatalogService::profileAuthenticated,this,[this](const QString& pid) {
+            if (step_ != Scope) return;
+            if (auto* root = profileRoots_.value(pid); root && !root->data(0,Fetched).toBool() && (root->isExpanded() || scopeTree_->currentItem() == root))
+                fetchScope(root);
+        });
         rebuildScopes(profile);
         loadLayout();
         showStep(Scope);
+        if (auto* cur = scopeTree_->currentItem(); cur && rowType(cur) == Row::Profile)
+            QTimer::singleShot(0,this,[this,cur] { if (step_ == Scope && !cur->data(0,Fetched).toBool()) fetchScope(cur); });
     }
     ~DictionaryWizard() override { if (cancel_) cancel_->store(true); }
     void reject() override {
@@ -378,25 +386,6 @@ private:
         tree->setItemDelegate(new HighlightedIconDelegate(tree));
         layout->addWidget(tree,1);
         auto* bar = new QHBoxLayout;
-        if (!reorder) {
-            auto* refresh = new Button("读取目录","dictionaryReadCatalog");
-            refresh->setEnabled(false);
-            bar->addWidget(refresh);
-            connect(tree,&QTreeWidget::currentItemChanged,this,[this,refresh](QTreeWidgetItem* item) {
-                const auto driver = item ? profiles_.value(item->data(0,Connection).toString()).driver : K::Unknown;
-                refresh->setEnabled(driver != K::Unknown && driver != K::SQLite);
-            });
-            connect(refresh,&Button::clicked,this,[this,tree] {
-                auto* selected = tree->currentItem();
-                if (!selected) return;
-                if (rowType(selected) == Row::Namespace && nodeFor(selected).kind == "schema") selected = selected->parent();
-                if (rowType(selected) == Row::Namespace && !separateSchemas(profiles_.value(selected->data(0,Connection).toString()).driver))
-                    selected = selected->parent();
-                selected->setData(0,Fetched,false);
-                selected->setExpanded(true);
-                fetchScope(selected);
-            });
-        }
         if (reorder) for (const int delta : {-1,1}) {
             auto* move = new Button(delta < 0 ? "↑" : "↓",delta < 0 ? "dictionaryMoveUp" : "dictionaryMoveDown");
             move->setAccessibleName(delta < 0 ? "上移所选项" : "下移所选项");
