@@ -2056,7 +2056,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         added = menu.addAction("编辑定义", this, [this, id, node] { openExtendedObjectEditor(id, node); });
         added->setObjectName("contextEditExtendedObject"); added->setEnabled(idle && sourceWritable);
       } else {
-        added = menu.addAction(quesail::isPackageMember(node)?"编辑所属包体":kind=="sequence"?"编辑定义":kind=="materializedView" && quesail::supportsMaterializedViewRevision(driver)?"打开定义 / 另存新版":"设计 / 编辑定义", this, [this, item] { openSource(item, true); });
+        added = menu.addAction(quesail::isPackageMember(node)?"编辑所属包体":kind=="sequence"?"编辑定义":kind=="materializedView" && quesail::supportsMaterializedViewRevision(driver)?"打开定义 / 另存新版":"设计 / 编辑定义", this, [this, id, node] { openSource(id, node, true); });
       } break;
     case A::DropSource:
       added = menu.addAction(quesail::isCqlFamily(driver) && kind == "view"
@@ -2287,7 +2287,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::RefreshIndexStatistics:
       added=menu.addAction("刷新索引统计信息",this,[this,id,node]{changeObject(id,node,quesail::CatalogObjectChange::RefreshIndexStatistics);}); added->setObjectName("contextRefreshIndexStatistics"); added->setEnabled(idle && sourceWritable); added=nullptr; break;
     case A::CompileObject: {
-      const auto label=driver==quesail::DatabaseKind::SQLServer ? quesail::trText(QStringLiteral("下次运行时重新编译")) :
+      const auto label=driver==quesail::DatabaseKind::SQLServer ? quesail::trText(QStringLiteral("刷新并验证%1")).arg(quesail::trText(quesail::catalogObjectTypeName(kind))) :
         driver==quesail::DatabaseKind::Db2 ? (kind=="packageBody" ? quesail::trText(QStringLiteral("重新编译包体")) :
             quesail::isPackageObject(kind) || quesail::isPackageMember(node) ?
             quesail::trText(QStringLiteral("重新验证整个包")) : quesail::trText(QStringLiteral("重新验证%1")).arg(quesail::trText(quesail::catalogObjectTypeName(kind)))) :
@@ -2307,6 +2307,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::BatchCompileInvalid: {
+      if (kind == "connection") { added = addIconAction(menu, Icon::Run, "全库编译", this, [this, id] { quesail::CatalogNode s; s.kind = QStringLiteral("connection"); openBatchCompile(id, s); }); added->setObjectName("contextFullDatabaseCompile"); added->setEnabled(idle); added = nullptr; break; }
       auto *compileMenu = addIconMenu(menu, Icon::Run, "批量编译");
       compileMenu->setObjectName("contextBatchCompileMenu");
       compileMenu->setEnabled(idle && sourceWritable);
@@ -2407,21 +2408,13 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         });
       };
 
-      auto *invalidAct = addIconAction(*compileMenu, Icon::Run, "编译无效对象", this,
-          [runFolderCompile] { runFolderCompile(true); });
-      invalidAct->setObjectName("contextBatchCompileInvalid");
-      invalidAct->setEnabled(idle && sourceWritable);
-
-      auto *allAct = addIconAction(*compileMenu, Icon::Run, "编译全部对象", this,
-          [runFolderCompile] { runFolderCompile(false); });
-      allAct->setObjectName("contextBatchCompileAll");
-      allAct->setEnabled(idle && sourceWritable);
-
+      auto *invalidAct = addIconAction(*compileMenu, Icon::Run, "编译无效对象", this, [runFolderCompile] { runFolderCompile(true); });
+      invalidAct->setObjectName("contextBatchCompileInvalid"); invalidAct->setEnabled(idle && sourceWritable);
+      auto *allAct = addIconAction(*compileMenu, Icon::Run, "编译全部对象", this, [runFolderCompile] { runFolderCompile(false); });
+      allAct->setObjectName("contextBatchCompileAll"); allAct->setEnabled(idle && sourceWritable);
       compileMenu->addSeparator();
-      auto *openToolAct = addIconAction(*compileMenu, Icon::Repair, "打开批量编译工具", this,
-          [this, id, node] { openBatchCompile(id, node); });
-      openToolAct->setObjectName("contextOpenBatchCompileTool");
-      openToolAct->setEnabled(idle);
+      auto *openToolAct = addIconAction(*compileMenu, Icon::Repair, "打开批量编译工具", this, [this, id, node] { openBatchCompile(id, node); });
+      openToolAct->setObjectName("contextOpenBatchCompileTool"); openToolAct->setEnabled(idle);
 
       added = nullptr;
       break;

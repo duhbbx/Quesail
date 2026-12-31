@@ -7277,6 +7277,7 @@
     "检测到实例耗时倾斜比 %1x": "Ratio d'asymétrie de durée d'instance de %1x détecté",
     "检测到弱加密协议版本 %1，建议升级服务端并使用 TLSv1.2 或 TLSv1.3。": "Version de protocole de chiffrement faible (%1) détectée ; il est recommandé de mettre à niveau le serveur vers TLSv1.2 ou TLSv1.3.",
     "检测到循环/互换，将通过临时名 %1 中转": "Cycle/échange détecté ; transit via le nom temporaire %1",
+    "检测到循环依赖（与 %1 相互引用），多轮重编译后仍无法自动收敛，请通过包头解耦或调整相互引用关系后重试。": "Dépendance circulaire détectée (référence mutuelle avec %1). Impossible de converger après plusieurs passes de recompilation ; découplez via les spécifications de package ou ajustez les références mutuelles puis réessayez.",
     "检测到循环依赖，无法生成有顺序保证的 Databricks 结构脚本。": "Dépendance circulaire détectée ; impossible de générer un script de schéma Databricks avec ordre garanti.",
     "检测到循环外键。": "Clé étrangère circulaire détectée.",
     "检测到循环外键依赖（%1），导入目标库时需临时关闭外键约束检查": "Dépendance circulaire de clés étrangères détectée (%1) ; désactivez temporairement la vérification FK lors de l'import dans la base cible",

@@ -285,7 +285,9 @@ if(QUESAIL_ENABLE_PCH)
 endif()
 
 set(quesail_desktop_design_sources
+    apps/desktop/batch_compile_controls.cpp
     apps/desktop/batch_compile_pane.cpp
+    apps/desktop/compile_error_locator.cpp
     apps/desktop/cql_view_dialog.cpp
     apps/desktop/db_monitor_pane.cpp
     apps/desktop/server_dashboard_pane.cpp

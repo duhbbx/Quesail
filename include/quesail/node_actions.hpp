@@ -171,7 +171,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if(supportsGraphWorkbench(driver))a<<A::OpenGraphWorkbench;
         if(supportsOlapTsWorkbench(driver))a<<A::OpenOlapTsWorkbench;
         if(isEtcd(driver)||driver==DatabaseKind::ZooKeeper||driver==DatabaseKind::Consul||driver==DatabaseKind::Nacos||driver==DatabaseKind::Apollo)a<<A::OpenKvBrowser;
-        if(accountEngine(driver)!=AccountEngine::None)a<<A::ServerAccounts;if(supportsServerDashboard(driver))a<<A::ServerDashboard;a<<A::DbaTools;
+        if(accountEngine(driver)!=AccountEngine::None)a<<A::ServerAccounts;if(supportsServerDashboard(driver))a<<A::ServerDashboard;a<<A::DbaTools;if(supportsBatchCompile(driver))a<<A::BatchCompileInvalid;
         if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq && driver!=DatabaseKind::Kafka && driver!=DatabaseKind::RocketMq && driver!=DatabaseKind::ZooKeeper && !isEtcd(driver) && !isGraphDatabase(driver) && !isHttpMetadataService(driver) && driver!=DatabaseKind::Mqtt && driver!=DatabaseKind::Nats && !isStreamingSql(driver) && (!isManualJdbc(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala || driver==DatabaseKind::Kylin || driver==DatabaseKind::SapHana || usesTranswarpWarehouse(driver) || usesSchemaOnlyJdbc(driver) || driver == DatabaseKind::MogDb || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) && !isTrinoFamily(driver) && (!isHiveThrift(driver) || driver==DatabaseKind::Hive || driver==DatabaseKind::SparkSql) && driver != DatabaseKind::Databend && driver!=DatabaseKind::Tdengine && driver!=DatabaseKind::Ignite2 && driver!=DatabaseKind::Ignite3)a<<A::SearchDatabase;
         return a<<A::Separator<<A::MoveConnection<<A::Separator<<A::Refresh;
     }

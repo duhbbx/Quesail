@@ -1,5 +1,6 @@
 #include "main_window_internal.hpp"
 #include "command_registry.hpp"
+#include "compile_error_locator.hpp"
 #include "main_window_wave2_tools.hpp"
 #include "quesail/kyuubi_backend.hpp"
 #include "quesail/node_actions.hpp"
@@ -73,11 +74,11 @@ BatchCompilePane *MainWindow::openBatchCompile(const QString &profileId,
                 return;
             quesail::ui::ContextMenu menu(this);
             menu.setObjectName(QStringLiteral("batchCompileContextMenu"));
+            QTreeWidgetItem syntheticItem;
             if (nodes.size() == 1) {
-                QTreeWidgetItem item;
-                item.setData(0, Qt::UserRole, pid);
-                item.setData(0, Qt::UserRole + 2, QVariant::fromValue(nodes.front()));
-                populateCatalogMenu(&menu, &item, refresh);
+                syntheticItem.setData(0, Qt::UserRole, pid);
+                syntheticItem.setData(0, Qt::UserRole + 2, QVariant::fromValue(nodes.front()));
+                populateCatalogMenu(&menu, &syntheticItem, refresh);
             } else {
                 populateBatchObjectMenu(&menu, pid, nodes);
             }
@@ -103,6 +104,12 @@ BatchCompilePane *MainWindow::openBatchCompile(const QString &profileId,
         tabs_);
     if (!effectiveId.isEmpty() || !effectiveContext.kind.isEmpty())
         pane->configureScope(effectiveId, effectiveContext, !effectiveId.isEmpty());
+    pane->setOpenObjectAtLocation([this](const QString &pid, const quesail::CatalogNode &node, int line, int col) {
+        if (pid.isEmpty()) return;
+        openSource(pid, node, true);
+        if (auto *sp = findSourceEditor(pid, node, node.kind == QLatin1String("packageBody")))
+            quesail::ui::scheduleSourcePaneLocationJump(sp, line, col);
+    });
     const int index = addTranslatedWorkspaceTab(pane, QStringLiteral("批量编译对象"));
     tabs_->setCurrentIndex(index);
     return pane;

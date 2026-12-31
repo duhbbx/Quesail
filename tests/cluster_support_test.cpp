@@ -2,9 +2,12 @@
 // Copyright (c) 2026 Quesail Contributors
 #include <QtTest>
 
+#include "batch_compile_controls.hpp"
+#include "batch_compile_pane.hpp"
 #include "cluster_broadcast_page.hpp"
 #include "cluster_monitor_page.hpp"
 #include "cluster_probe_dialog.hpp"
+#include "compile_error_locator.hpp"
 #include "connection_options_editor.hpp"
 #include "data_generator_pane.hpp"
 #include "dba_cluster_attach.hpp"
@@ -26,6 +29,9 @@
 #include "quesail/connection_options.hpp"
 #include "quesail/connection_uri_format.hpp"
 #include "quesail/database.hpp"
+#include "quesail/node_actions.hpp"
+#include "quesail/object_management.hpp"
+#include "quesail/source_design.hpp"
 #include "quesail/trigger_design.hpp"
 #include "quesail/types.hpp"
 
@@ -35,13 +41,17 @@
 #include <QGridLayout>
 #include <QHeaderView>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMenu>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QTableWidget>
 #include <QTabWidget>
 #include <QTemporaryDir>
+#include <QTextBlock>
+#include <QTextCursor>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <stdexcept>
@@ -1200,6 +1210,511 @@ private slots:
                 threw = true;
             }
             QVERIFY(threw);
+        }
+    }
+
+    void parseCompileErrorLocationsAndJumpSourcePane() {
+        // 1. Dameng Chinese error message
+        const QString dmErr = QStringLiteral("第23 行附近出现错误:\n非法的基类名[T_EMP_IDS]");
+        const auto dmLocs = quesail::ui::parseCompileErrorLocations(dmErr);
+        QCOMPARE(dmLocs.size(), 1);
+        QCOMPARE(dmLocs.first().line, 23);
+        QCOMPARE(dmLocs.first().column, 0);
+        QCOMPARE(dmLocs.first().blockIndex, 0);
+
+        // 2. Oracle / YashanDB line:col format
+        const QString oraErr = QStringLiteral("12:8 PLS-00103: Encountered the symbol");
+        const auto oraLocs = quesail::ui::parseCompileErrorLocations(oraErr);
+        QCOMPARE(oraLocs.size(), 1);
+        QCOMPARE(oraLocs.first().line, 12);
+        QCOMPARE(oraLocs.first().column, 8);
+
+        // 3. PostgreSQL / openGauss LINE format
+        const QString pgErr = QStringLiteral("ERROR: relation does not exist\nLINE 7: SELECT * FROM nope;");
+        const auto pgLocs = quesail::ui::parseCompileErrorLocations(pgErr);
+        QCOMPARE(pgLocs.size(), 1);
+        QCOMPARE(pgLocs.first().line, 7);
+        QCOMPARE(pgLocs.first().blockIndex, 1);
+
+        // 4. DatabaseErrorDialog line-based jump + stale link reset
+        int jumpedLine = -1;
+        int jumpedCol = -1;
+        quesail::ui::DatabaseErrorDialog dlg(nullptr);
+        auto targets = quesail::ui::buildCompileErrorJumpTargets(
+            dmErr, [&](int line, int col) { jumpedLine = line; jumpedCol = col; });
+        QCOMPARE(targets.size(), 1);
+        QCOMPARE(targets.first().lineNumber, 23);
+        dlg.setError(QStringLiteral("编译失败"), dmErr, targets);
+        auto *details = dlg.findChild<QPlainTextEdit *>(QStringLiteral("databaseErrorDetails"));
+        QVERIFY(details);
+        QTextCursor firstLineCur(details->document()->begin());
+        QVERIFY(firstLineCur.charFormat().fontUnderline());
+        auto *locateBtn = dlg.findChild<QPushButton *>(QStringLiteral("databaseErrorLocate"));
+        if (!locateBtn) {
+            for (auto *btn : dlg.findChildren<QPushButton *>()) {
+                if (btn->text() == QStringLiteral("打开并定位")) {
+                    locateBtn = btn;
+                    break;
+                }
+            }
+        }
+        QVERIFY(locateBtn);
+        QVERIFY(!locateBtn->isHidden());
+        locateBtn->click();
+        QCOMPARE(jumpedLine, 23);
+        QCOMPARE(jumpedCol, 0);
+
+        // Reusing dialog with non-jump error clears stale underline format
+        dlg.setError(QStringLiteral("普通错误"), QStringLiteral("连接已断开"));
+        QTextCursor plainCur(details->document()->begin());
+        plainCur.movePosition(QTextCursor::EndOfBlock);
+        QVERIFY(!plainCur.charFormat().fontUnderline());
+
+        // 5. SourcePane deferred jump on acceptDefinition and immediate jump when loaded
+        ConnectionProfile dm;
+        dm.id = QStringLiteral("dm-jump-1");
+        dm.name = QStringLiteral("DM");
+        dm.driver = DatabaseKind::Dameng;
+        dm.user = QStringLiteral("DEMO001");
+        CatalogNode fn;
+        fn.kind = QStringLiteral("function");
+        fn.schema = QStringLiteral("DEMO001");
+        fn.object = fn.name = QStringLiteral("F_BROKEN");
+
+        SourcePane pane(dm, fn, true);
+        QVERIFY(!pane.loaded);
+        quesail::ui::scheduleSourcePaneLocationJump(&pane, 23, 3);
+        SourceDefinition def;
+        def.node = fn;
+        def.exists = true;
+        QStringList sqlLines;
+        for (int i = 1; i <= 30; ++i)
+            sqlLines << QStringLiteral("-- line %1").arg(i);
+        def.sql = sqlLines.join(QLatin1Char('\n'));
+        pane.acceptDefinition(def);
+        QTRY_COMPARE_WITH_TIMEOUT(pane.editor->textCursor().blockNumber() + 1, 23, 1000);
+        QCOMPARE(pane.editor->textCursor().positionInBlock() + 1, 3);
+
+        quesail::ui::scheduleSourcePaneLocationJump(&pane, 5, 1);
+        QCOMPARE(pane.editor->textCursor().blockNumber() + 1, 5);
+    }
+
+    void batchCompileMultiSelectClearableAndPreserveScope() {
+        // 1. MultiSelectComboBox multi-select, inline clear button, and preserveSelection
+        quesail::ui::MultiSelectComboBox combo;
+        combo.resize(220, 32);
+        combo.setPlaceholderLabel(QStringLiteral("全部 Schema"));
+        combo.setOptions(QStringList{QStringLiteral("APP"), QStringLiteral("DEMO001"), QStringLiteral("REPORT")}, false);
+        QVERIFY(combo.selectedValues().isEmpty());
+        QVERIFY(!combo.clearButtonRect().isValid());
+
+        combo.setSelectedValues(QStringList{QStringLiteral("APP"), QStringLiteral("DEMO001")});
+        QCOMPARE(combo.selectedValues(), (QStringList{QStringLiteral("APP"), QStringLiteral("DEMO001")}));
+        QVERIFY(combo.clearButtonRect().isValid());
+
+        // preserveSelection retains valid selections
+        combo.setOptions(QStringList{QStringLiteral("DEMO001"), QStringLiteral("REPORT"), QStringLiteral("NEW_SCH")}, true);
+        QCOMPARE(combo.selectedValues(), (QStringList{QStringLiteral("DEMO001")}));
+
+        // Clicking inline clear button empties selection
+        combo.show();
+        QCoreApplication::processEvents();
+        QTest::mouseClick(&combo, Qt::LeftButton, Qt::NoModifier, combo.clearButtonRect().center());
+        QCoreApplication::processEvents();
+        QVERIFY(combo.selectedValues().isEmpty());
+
+        // preserveSelection keeps empty selection empty
+        combo.setOptions(QStringList{QStringLiteral("APP"), QStringLiteral("DEMO001")}, true);
+        QVERIFY(combo.selectedValues().isEmpty());
+
+        // 2. BatchCompilePane clearable Database, multi-select Schema, and error location jump
+        ConnectionProfile pg;
+        pg.id = QStringLiteral("pg-bc-1");
+        pg.name = QStringLiteral("PG");
+        pg.driver = DatabaseKind::PostgreSQL;
+        pg.database = QStringLiteral("appdb");
+        QVector<ConnectionProfile> profiles{pg};
+
+        int locatedLine = -1;
+        int locatedCol = -1;
+        CatalogNode locatedNode;
+        BatchCompilePane pane(
+            &profiles,
+            [&](const QString &) -> std::optional<ConnectionProfile> { return pg; },
+            {},
+            {},
+            {},
+            {},
+            [&](const QString &) {
+                QVector<CatalogNode> ns;
+                CatalogNode db;
+                db.kind = QStringLiteral("database");
+                db.name = db.database = QStringLiteral("appdb");
+                ns.push_back(db);
+                for (const QString &s : {QStringLiteral("public"), QStringLiteral("demo001")}) {
+                    CatalogNode sch;
+                    sch.kind = QStringLiteral("schema");
+                    sch.database = QStringLiteral("appdb");
+                    sch.name = sch.schema = s;
+                    ns.push_back(sch);
+                }
+                return ns;
+            });
+        pane.setOpenObjectAtLocation([&](const QString &, const CatalogNode &n, int line, int col) {
+            locatedNode = n;
+            locatedLine = line;
+            locatedCol = col;
+        });
+
+        auto *dbSelect = pane.findChild<QComboBox *>(QStringLiteral("batchCompileDatabase"));
+        auto *clearDbBtn = pane.findChild<QToolButton *>(QStringLiteral("batchCompileClearDatabase"));
+        auto *schemaSelect = pane.findChild<quesail::ui::MultiSelectComboBox *>(QStringLiteral("batchCompileSchema"));
+        auto *locateBtn = pane.findChild<QToolButton *>(QStringLiteral("batchCompileLocateError"));
+        auto *table = pane.findChild<QTableView *>(QStringLiteral("batchCompileTable"));
+        auto *diagText = pane.findChild<QPlainTextEdit *>(QStringLiteral("batchCompileDiagnostics"));
+        QVERIFY(dbSelect && clearDbBtn && schemaSelect && locateBtn && table && diagText);
+        QCOMPARE(dbSelect->itemData(0).toString(), QString{});
+
+        // Clear database resets to index 0 ("全部数据库")
+        dbSelect->setCurrentIndex(dbSelect->findData(QStringLiteral("appdb")));
+        QVERIFY(clearDbBtn->isEnabled());
+        clearDbBtn->click();
+        QCOMPARE(dbSelect->currentIndex(), 0);
+        QVERIFY(dbSelect->currentData().toString().isEmpty());
+
+        // Multi-select schema and clear
+        schemaSelect->setSelectedValues(QStringList{QStringLiteral("public"), QStringLiteral("demo001")});
+        QCOMPARE(schemaSelect->selectedValues().size(), 2);
+        schemaSelect->clearSelection();
+        QVERIFY(schemaSelect->selectedValues().isEmpty());
+
+        // Load a row, simulate compile error in detail, double-click & locate button
+        CatalogNode fn;
+        fn.kind = QStringLiteral("function");
+        fn.database = QStringLiteral("appdb");
+        fn.schema = QStringLiteral("demo001");
+        fn.object = fn.name = QStringLiteral("f_broken");
+        fn.tableProperties.insert(QStringLiteral("objectStatus"), QStringLiteral("INVALID"));
+        pane.setLoadedObjects(pg.id, {{fn, QStringLiteral("INVALID"), QStringLiteral("FUNCTION")}});
+        table->setCurrentIndex(table->model()->index(0, 0));
+        QCoreApplication::processEvents();
+        QVERIFY(locateBtn->isEnabled());
+        locateBtn->click();
+        QCOMPARE(locatedNode.object, QStringLiteral("f_broken"));
+        QCOMPARE(locatedLine, 0);
+        QCOMPARE(locatedCol, 0);
+
+        // Two-line Dameng error: both header and immediate continuation line are clickable links.
+        locatedLine = -1;
+        locatedCol = -1;
+        diagText->setPlainText(QStringLiteral(
+            "[错误信息]\n第22 行附近出现错误:\n无效的变量名[SYNC_FLAG]\n\n[编译器诊断]\n无"));
+        quesail::ui::refreshClickableCompileErrorLinks(diagText);
+        pane.resize(800, 600);
+        pane.show();
+        QCoreApplication::processEvents();
+        const QTextBlock hdrBlock = diagText->document()->findBlockByNumber(1);
+        const QTextBlock contBlock = diagText->document()->findBlockByNumber(2);
+        const QTextBlock sectionBlock = diagText->document()->findBlockByNumber(4);
+        QVERIFY(hdrBlock.isValid() && contBlock.isValid() && sectionBlock.isValid());
+        QTextCursor c1(hdrBlock);
+        c1.movePosition(QTextCursor::EndOfBlock);
+        QVERIFY(c1.charFormat().fontUnderline());
+        QTextCursor c2(contBlock);
+        c2.movePosition(QTextCursor::EndOfBlock);
+        QVERIFY(c2.charFormat().fontUnderline());
+        QTextCursor c3(sectionBlock);
+        c3.movePosition(QTextCursor::EndOfBlock);
+        QVERIFY(!c3.charFormat().fontUnderline());
+
+        // Clicking continuation line triggers openObjectAtLocation(line=22, col=0).
+        const QRect contRect = diagText->cursorRect(QTextCursor(contBlock));
+        QTest::mouseClick(diagText->viewport(), Qt::LeftButton, Qt::NoModifier,
+                          QPoint(contRect.left() + 8, contRect.center().y()));
+        QCoreApplication::processEvents();
+        QCOMPARE(locatedLine, 22);
+        QCOMPARE(locatedCol, 0);
+    }
+
+    void connectionContextMenuFullDatabaseCompile() {
+        CatalogNode connNode;
+        connNode.kind = QStringLiteral("connection");
+        connNode.name = QStringLiteral("srv");
+        for (const auto k : {DatabaseKind::Dameng, DatabaseKind::Oracle, DatabaseKind::PostgreSQL,
+                             DatabaseKind::OpenGauss, DatabaseKind::SQLServer, DatabaseKind::Db2}) {
+            QVERIFY2(quesail::nodeActions(connNode, true, k).contains(NodeAction::BatchCompileInvalid),
+                     qPrintable(quesail::databaseKindName(k)));
+        }
+        for (const auto k : {DatabaseKind::SQLite, DatabaseKind::Redis, DatabaseKind::MongoDb}) {
+            QVERIFY2(!quesail::nodeActions(connNode, true, k).contains(NodeAction::BatchCompileInvalid),
+                     qPrintable(quesail::databaseKindName(k)));
+        }
+
+        ConnectionProfile pg;
+        pg.id = QStringLiteral("pg-full-compile");
+        pg.name = QStringLiteral("PG Full");
+        pg.driver = DatabaseKind::PostgreSQL;
+        pg.database = QStringLiteral("appdb");
+        QVector<ConnectionProfile> profiles{pg};
+        BatchCompilePane pane(
+            &profiles,
+            [&](const QString &) -> std::optional<ConnectionProfile> { return pg; },
+            {}, {}, {}, {},
+            [&](const QString &) {
+                QVector<CatalogNode> ns;
+                CatalogNode db;
+                db.kind = QStringLiteral("database");
+                db.name = db.database = QStringLiteral("appdb");
+                ns.push_back(db);
+                CatalogNode sch;
+                sch.kind = QStringLiteral("schema");
+                sch.database = QStringLiteral("appdb");
+                sch.name = sch.schema = QStringLiteral("public");
+                ns.push_back(sch);
+                return ns;
+            });
+
+        auto *dbSelect = pane.findChild<QComboBox *>(QStringLiteral("batchCompileDatabase"));
+        auto *schemaSelect = pane.findChild<quesail::ui::MultiSelectComboBox *>(QStringLiteral("batchCompileSchema"));
+        auto *includeSys = pane.findChild<QCheckBox *>(QStringLiteral("batchCompileIncludeSystem"));
+        auto *statusFilter = pane.findChild<QComboBox *>(QStringLiteral("batchCompileStatusFilter"));
+        auto *typeFilter = pane.findChild<QComboBox *>(QStringLiteral("batchCompileTypeFilter"));
+        QVERIFY(dbSelect && schemaSelect && includeSys && statusFilter && typeFilter);
+
+        includeSys->setChecked(true);
+        statusFilter->setCurrentIndex(1);
+        typeFilter->setCurrentIndex(1);
+        pane.configureScope(pg.id, connNode, false);
+
+        QCOMPARE(dbSelect->currentIndex(), 0);
+        QVERIFY(dbSelect->currentData().toString().isEmpty());
+        QVERIFY(schemaSelect->selectedValues().isEmpty());
+        QVERIFY(!includeSys->isChecked());
+        QCOMPARE(statusFilter->currentIndex(), 0);
+        QVERIFY(typeFilter->currentData().toString().isEmpty());
+    }
+
+    void batchCompileTopologicalOrderChain() {
+        auto mk = [](const QString &kind, const QString &schema, const QString &name) {
+            CatalogNode n;
+            n.kind = kind;
+            n.schema = schema;
+            n.object = name;
+            n.name = name;
+            return n;
+        };
+        QVector<CatalogNode> nodes{
+            mk(QStringLiteral("trigger"), QStringLiteral("demo"), QStringLiteral("TRG_D")),
+            mk(QStringLiteral("procedure"), QStringLiteral("demo"), QStringLiteral("SP_C")),
+            mk(QStringLiteral("function"), QStringLiteral("demo"), QStringLiteral("FN_B")),
+            mk(QStringLiteral("view"), QStringLiteral("demo"), QStringLiteral("V_A")),
+            mk(QStringLiteral("view"), QStringLiteral("demo"), QStringLiteral("V_Z_BASE")),
+            mk(QStringLiteral("view"), QStringLiteral("demo"), QStringLiteral("V_M_MID")),
+            mk(QStringLiteral("view"), QStringLiteral("demo"), QStringLiteral("V_B_TOP")),
+        };
+        auto edge = [](const QString &dSch, const QString &dName, const QString &dKind,
+                       const QString &rSch, const QString &rName, const QString &rKind) {
+            BatchCompileDependencyEdge e;
+            e.dependentSchema = dSch;
+            e.dependentName = dName;
+            e.dependentKind = dKind;
+            e.referencedSchema = rSch;
+            e.referencedName = rName;
+            e.referencedKind = rKind;
+            return e;
+        };
+        QVector<BatchCompileDependencyEdge> edges{
+            // Reverse-alphabetical 4-level view chain: V_B_TOP -> V_M_MID -> V_A -> V_Z_BASE
+            edge(QStringLiteral("demo"), QStringLiteral("V_A"), QStringLiteral("view"),
+                 QStringLiteral("demo"), QStringLiteral("V_Z_BASE"), QStringLiteral("view")),
+            edge(QStringLiteral("demo"), QStringLiteral("V_M_MID"), QStringLiteral("view"),
+                 QStringLiteral("demo"), QStringLiteral("V_A"), QStringLiteral("view")),
+            edge(QStringLiteral("demo"), QStringLiteral("V_B_TOP"), QStringLiteral("view"),
+                 QStringLiteral("demo"), QStringLiteral("V_M_MID"), QStringLiteral("view")),
+            // Cross-kind chain: TRG_D -> SP_C -> FN_B -> V_B_TOP
+            edge(QStringLiteral("demo"), QStringLiteral("FN_B"), QStringLiteral("function"),
+                 QStringLiteral("demo"), QStringLiteral("V_B_TOP"), QStringLiteral("view")),
+            edge(QStringLiteral("demo"), QStringLiteral("SP_C"), QStringLiteral("procedure"),
+                 QStringLiteral("demo"), QStringLiteral("FN_B"), QStringLiteral("function")),
+            edge(QStringLiteral("demo"), QStringLiteral("TRG_D"), QStringLiteral("trigger"),
+                 QStringLiteral("demo"), QStringLiteral("SP_C"), QStringLiteral("procedure")),
+        };
+
+        const auto plan = planBatchCompileOrder(nodes, edges);
+        QVERIFY(plan.cyclePeers.isEmpty());
+        QCOMPARE(int(plan.orderedIndices.size()), int(nodes.size()));
+        QStringList orderedNames;
+        for (int idx : plan.orderedIndices)
+            orderedNames.push_back(nodes.at(idx).object);
+        const QStringList expected{
+            QStringLiteral("V_Z_BASE"),
+            QStringLiteral("V_A"),
+            QStringLiteral("V_M_MID"),
+            QStringLiteral("V_B_TOP"),
+            QStringLiteral("FN_B"),
+            QStringLiteral("SP_C"),
+            QStringLiteral("TRG_D"),
+        };
+        QCOMPARE(orderedNames, expected);
+    }
+
+    void batchCompileCycleDetectionAndDownstream() {
+        auto mk = [](const QString &kind, const QString &name) {
+            CatalogNode n;
+            n.kind = kind;
+            n.schema = QStringLiteral("app");
+            n.object = name;
+            n.name = name;
+            return n;
+        };
+        QVector<CatalogNode> nodes{
+            mk(QStringLiteral("function"), QStringLiteral("F_A")),
+            mk(QStringLiteral("function"), QStringLiteral("F_B")),
+            mk(QStringLiteral("view"), QStringLiteral("V_BASE")),
+            mk(QStringLiteral("procedure"), QStringLiteral("P_AFTER")),
+        };
+        auto edge = [](const QString &dName, const QString &dKind,
+                       const QString &rName, const QString &rKind) {
+            BatchCompileDependencyEdge e;
+            e.dependentSchema = QStringLiteral("app");
+            e.dependentName = dName;
+            e.dependentKind = dKind;
+            e.referencedSchema = QStringLiteral("app");
+            e.referencedName = rName;
+            e.referencedKind = rKind;
+            return e;
+        };
+        QVector<BatchCompileDependencyEdge> edges{
+            edge(QStringLiteral("F_A"), QStringLiteral("function"), QStringLiteral("V_BASE"), QStringLiteral("view")),
+            edge(QStringLiteral("F_A"), QStringLiteral("function"), QStringLiteral("F_B"), QStringLiteral("function")),
+            edge(QStringLiteral("F_B"), QStringLiteral("function"), QStringLiteral("F_A"), QStringLiteral("function")),
+            edge(QStringLiteral("P_AFTER"), QStringLiteral("procedure"), QStringLiteral("F_B"), QStringLiteral("function")),
+        };
+
+        const auto plan = planBatchCompileOrder(nodes, edges);
+        QCOMPARE(int(plan.orderedIndices.size()), 4);
+        const int posBase = plan.orderedIndices.indexOf(2);
+        const int posFA = plan.orderedIndices.indexOf(0);
+        const int posFB = plan.orderedIndices.indexOf(1);
+        const int posAfter = plan.orderedIndices.indexOf(3);
+        QVERIFY(posBase < posFA && posBase < posFB);
+        QVERIFY(posFA < posAfter && posFB < posAfter);
+        QVERIFY(plan.cyclePeers.contains(0));
+        QVERIFY(plan.cyclePeers.contains(1));
+        QCOMPARE(plan.cyclePeers.value(0), QStringList{QStringLiteral("F_B")});
+        QCOMPARE(plan.cyclePeers.value(1), QStringList{QStringLiteral("F_A")});
+        QVERIFY(!plan.cyclePeers.contains(2));
+        QVERIFY(!plan.cyclePeers.contains(3));
+    }
+
+    void batchCompilePackageSpecBreaksMutualBodyCycle() {
+        auto mk = [](const QString &kind, const QString &name) {
+            CatalogNode n;
+            n.kind = kind;
+            n.schema = QStringLiteral("APP");
+            n.object = name;
+            n.name = kind == QLatin1String("packageBody") ? name + QStringLiteral(" (BODY)") : name;
+            return n;
+        };
+        QVector<CatalogNode> nodes{
+            mk(QStringLiteral("packageBody"), QStringLiteral("PKG_A")),
+            mk(QStringLiteral("packageBody"), QStringLiteral("PKG_B")),
+            mk(QStringLiteral("package"), QStringLiteral("PKG_A")),
+            mk(QStringLiteral("package"), QStringLiteral("PKG_B")),
+        };
+        auto edge = [](const QString &dName, const QString &dKind,
+                       const QString &rName, const QString &rKind) {
+            BatchCompileDependencyEdge e;
+            e.dependentSchema = QStringLiteral("APP");
+            e.dependentName = dName;
+            e.dependentKind = dKind;
+            e.referencedSchema = QStringLiteral("APP");
+            e.referencedName = rName;
+            e.referencedKind = rKind;
+            return e;
+        };
+        QVector<BatchCompileDependencyEdge> edges{
+            edge(QStringLiteral("PKG_A"), QStringLiteral("packageBody"), QStringLiteral("PKG_B"), QStringLiteral("package")),
+            edge(QStringLiteral("PKG_B"), QStringLiteral("packageBody"), QStringLiteral("PKG_A"), QStringLiteral("package")),
+        };
+
+        const auto plan = planBatchCompileOrder(nodes, edges);
+        QVERIFY(plan.cyclePeers.isEmpty());
+        QCOMPARE(int(plan.orderedIndices.size()), 4);
+        const int posBodyA = plan.orderedIndices.indexOf(0);
+        const int posBodyB = plan.orderedIndices.indexOf(1);
+        const int posSpecA = plan.orderedIndices.indexOf(2);
+        const int posSpecB = plan.orderedIndices.indexOf(3);
+        QVERIFY(posSpecA < posBodyA && posSpecA < posBodyB);
+        QVERIFY(posSpecB < posBodyA && posSpecB < posBodyB);
+    }
+
+    void batchCompileFixedPointConvergence() {
+        // Reverse-order 3-level chain (2 -> 1 -> 0) converging in exactly 3 passes.
+        QVector<bool> compiled(3, false);
+        const int passes3 = runBatchCompileFixedPoint(
+            3, 6,
+            [&](const QVector<int> &indices, int) -> QVector<int> {
+                QVector<int> failed;
+                for (int idx : indices) {
+                    if (idx == 2 || (idx == 1 && compiled[2]) || (idx == 0 && compiled[1]))
+                        compiled[idx] = true;
+                    else
+                        failed.push_back(idx);
+                }
+                return failed;
+            });
+        QCOMPARE(passes3, 3);
+        QVERIFY(compiled[0] && compiled[1] && compiled[2]);
+
+        // Unresolvable failure stops immediately on zero-progress pass (pass 2).
+        int calls = 0;
+        const int passesStop = runBatchCompileFixedPoint(
+            3, 6,
+            [&](const QVector<int> &indices, int pass) -> QVector<int> {
+                ++calls;
+                QVector<int> failed;
+                for (int idx : indices) {
+                    if (pass == 0 && idx == 0)
+                        continue;
+                    failed.push_back(idx);
+                }
+                return failed;
+            });
+        QCOMPARE(passesStop, 2);
+        QCOMPARE(calls, 2);
+
+        // Cancellation stops immediately.
+        auto cancel = cancellation();
+        int cancelCalls = 0;
+        const int passesCancel = runBatchCompileFixedPoint(
+            2, 6,
+            [&](const QVector<int> &indices, int) -> QVector<int> {
+                ++cancelCalls;
+                cancel->store(true);
+                return indices;
+            },
+            cancel);
+        QCOMPARE(passesCancel, 1);
+        QCOMPARE(cancelCalls, 1);
+    }
+
+    void sqlServerCompileUsesRefreshSqlModuleAndSupportsView() {
+        ConnectionProfile ss;
+        ss.driver = DatabaseKind::SQLServer;
+        ss.database = QStringLiteral("sales");
+        for (const QString &kind : {QStringLiteral("view"), QStringLiteral("function"),
+                                    QStringLiteral("procedure"), QStringLiteral("trigger")}) {
+            QVERIFY2(supportsObjectCompile(ss.driver, kind), qPrintable(kind));
+            CatalogNode node;
+            node.kind = kind;
+            node.database = QStringLiteral("sales");
+            node.schema = QStringLiteral("dbo");
+            node.object = QStringLiteral("obj_") + kind;
+            node.name = node.object;
+            const QString sql = catalogObjectChangeSql(ss, node, CatalogObjectChange::Compile);
+            const QString expected = QStringLiteral("EXEC sys.sp_refreshsqlmodule @name=N'[dbo].[obj_%1]'").arg(kind);
+            QCOMPARE(sql, expected);
         }
     }
 };

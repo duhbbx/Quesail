@@ -7277,6 +7277,7 @@
     "检测到实例耗时倾斜比 %1x": "Instanz-Laufzeit-Skew von %1x erkannt",
     "检测到弱加密协议版本 %1，建议升级服务端并使用 TLSv1.2 或 TLSv1.3。": "Schwache Verschlüsselungsprotokollversion %1 erkannt; es wird empfohlen, den Server zu aktualisieren und TLSv1.2 oder TLSv1.3 zu verwenden.",
     "检测到循环/互换，将通过临时名 %1 中转": "Zyklus/Tausch erkannt; Zwischenname %1 wird verwendet",
+    "检测到循环依赖（与 %1 相互引用），多轮重编译后仍无法自动收敛，请通过包头解耦或调整相互引用关系后重试。": "Zyklische Abhängigkeit erkannt (gegenseitige Referenz mit %1). Konnte nach mehreren Neukompilierungsdurchläufen nicht konvergieren; über Paketspezifikationen entkoppeln oder gegenseitige Referenzen anpassen und erneut versuchen.",
     "检测到循环依赖，无法生成有顺序保证的 Databricks 结构脚本。": "Zyklische Abhängigkeit erkannt; es kann kein Databricks-Schemaskript mit garantierter Reihenfolge generiert werden.",
     "检测到循环外键。": "Zyklischer Fremdschlüssel erkannt.",
     "检测到循环外键依赖（%1），导入目标库时需临时关闭外键约束检查": "Zyklische Fremdschlüsselabhängigkeit erkannt (%1); FK-Prüfung beim Import in die Zieldatenbank vorübergehend deaktivieren",

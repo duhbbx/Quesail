@@ -27,6 +27,7 @@
 #include "data_pane.hpp"
 #include "table_pane.hpp"
 #include "editor.hpp"
+#include "compile_error_locator.hpp"
 #include "components.hpp"
 #include "object_dialogs.hpp"
 #include "navigation_pane.hpp"
@@ -744,19 +745,22 @@ void MainWindow::changeObject(const QString& id, const quesail::CatalogNode& nod
                         for(int i=0;i<tabs_->count();++i)if(auto* data=qobject_cast<DataPane*>(tabs_->widget(i));data && data->matchesTable(id,node))data->invalidateTable();
                     if (result.cancelled) status_->setText("操作已停止，正在刷新目录核对");
                     else if (!result.error.isEmpty()) {
-                        status_->setText(change==Change::RefreshIndexStatistics ? "刷新索引统计信息失败" : change==Change::RefreshMaterializedView ? "刷新数据失败" : change==Change::Compile ? "编译失败" : change==Change::Rename ? "重命名失败" : change==Change::EnableTrigger || change==Change::DisableTrigger ? "触发器状态修改失败" : "删除失败");
-                        if (!finished) showError(status_->text(), result.error +
-                                  (result.diagnostics.isEmpty() ? QString{} : "\n" + result.diagnostics));
+                        const QString title = change==Change::RefreshIndexStatistics ? "刷新索引统计信息失败" : change==Change::RefreshMaterializedView ? "刷新数据失败" : change==Change::Compile ? "编译失败" : change==Change::Rename ? "重命名失败" : change==Change::EnableTrigger || change==Change::DisableTrigger ? "触发器状态修改失败" : "删除失败";
+                        const QString detail = result.error + (result.diagnostics.isEmpty() ? QString{} : "\n" + result.diagnostics);
+                        status_->setText(title);
+                        const bool canLocate = change == Change::Compile && (quesail::supportsSourceDesign(driver, node) || ((driver == quesail::DatabaseKind::OpenGauss || driver == quesail::DatabaseKind::GaussDb) && quesail::isRoutineObject(node.kind)));
+                        if (!finished) { if (canLocate) showErrorWithJumps(title, detail, quesail::ui::buildCompileErrorJumpTargets(detail, [this, id, node](int line, int col) { openSource(id, node, true); if (auto *p = findSourceEditor(id, node, node.kind == QLatin1String("packageBody"))) quesail::ui::scheduleSourcePaneLocationJump(p, line, col); })); else showError(title, detail); }
                     } else if (change == Change::Compile) {
-                        status_->setText(driver==quesail::DatabaseKind::SQLServer
-                            ? "已标记，下次运行时重新编译" :
+                        status_->setText(driver==quesail::DatabaseKind::SQLServer ? "已通过服务器模块刷新验证" :
                             driver==quesail::DatabaseKind::Db2 ? (node.kind=="packageBody" ? "Db2 包体已重新编译" : "Db2 对象已通过重验证") :
-                            (quesail::usesUpstreamPostgres(driver) || driver==quesail::DatabaseKind::YugabyteDb) ?
-                                "服务器已验证例程定义" :
+                            (quesail::usesUpstreamPostgres(driver) || driver==quesail::DatabaseKind::YugabyteDb) ? "服务器已验证例程定义" :
                             (driver==quesail::DatabaseKind::IvorySql || driver==quesail::DatabaseKind::OpenGauss) ? "服务器已验证定义" :
-                            driver==quesail::DatabaseKind::PolarDbPostgres && !quesail::isPackageObject(node.kind) &&
-                                !quesail::isPackageMember(node) ? "服务器已处理例程定义" : "服务器已编译对象");
-                        if (!result.diagnostics.isEmpty()) showError("服务器编译信息", result.diagnostics);
+                            driver==quesail::DatabaseKind::PolarDbPostgres && !quesail::isPackageObject(node.kind) && !quesail::isPackageMember(node) ? "服务器已处理例程定义" : "服务器已编译对象");
+                        if (!result.diagnostics.isEmpty()) {
+                            if (quesail::supportsSourceDesign(driver, node) || ((driver == quesail::DatabaseKind::OpenGauss || driver == quesail::DatabaseKind::GaussDb) && quesail::isRoutineObject(node.kind)))
+                                showErrorWithJumps("服务器编译信息", result.diagnostics, quesail::ui::buildCompileErrorJumpTargets(result.diagnostics, [this, id, node](int line, int col) { openSource(id, node, true); if (auto *p = findSourceEditor(id, node, node.kind == QLatin1String("packageBody"))) quesail::ui::scheduleSourcePaneLocationJump(p, line, col); }));
+                            else showError("服务器编译信息", result.diagnostics);
+                        }
                     } else if(result.applied && (change==Change::EnableTrigger || change==Change::DisableTrigger)){status_->setText(change==Change::EnableTrigger?"触发器已启用":"触发器已禁用");
                     } else if(result.applied && change==Change::RefreshIndexStatistics){ status_->setText("索引统计信息已刷新"); } else if(result.applied && change==Change::RefreshMaterializedView){
                         status_->setText(quesail::trText(QStringLiteral("物化视图 %1 数据已刷新（耗时 %2 秒），数据页请重新读取")).arg(node.name).arg(QString::number(refreshTimer ? refreshTimer->elapsed() / 1000.0 : 0.0, 'f', 1)));

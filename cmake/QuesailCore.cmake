@@ -219,6 +219,7 @@ set(quesail_core_sources
     src/core/sequence_value_sql.cpp
     src/core/source_design.cpp
     src/core/batch_compile_fast.cpp
+    src/core/batch_compile_scheduler.cpp
     src/core/duckdb_analytics.cpp
     src/core/duckdb_catalog.cpp
     src/core/duckdb_connection_options.cpp

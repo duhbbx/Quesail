@@ -7277,6 +7277,7 @@
     "检测到实例耗时倾斜比 %1x": "Detected instance duration skew ratio %1x",
     "检测到弱加密协议版本 %1，建议升级服务端并使用 TLSv1.2 或 TLSv1.3。": "Weak encryption protocol version %1 detected; upgrading the server and using TLSv1.2 or TLSv1.3 is recommended.",
     "检测到循环/互换，将通过临时名 %1 中转": "Cycle/swap detected; will hop via temporary name %1",
+    "检测到循环依赖（与 %1 相互引用），多轮重编译后仍无法自动收敛，请通过包头解耦或调整相互引用关系后重试。": "Cyclic dependency detected (mutually referencing %1). Could not converge after multiple recompilation passes; decouple via package specifications or adjust mutual references and retry.",
     "检测到循环依赖，无法生成有顺序保证的 Databricks 结构脚本。": "Circular dependency detected; unable to generate an order-guaranteed Databricks schema script.",
     "检测到循环外键。": "Circular foreign key detected.",
     "检测到循环外键依赖（%1），导入目标库时需临时关闭外键约束检查": "Circular foreign key dependency detected (%1); temporarily disable FK checks when importing into the target database",

@@ -1021,7 +1021,8 @@ bool supportsObjectCompile(K driver, const QString& kind) {
     if (driver == K::Db2) return routine(kind) || kind == "trigger" || kind == "view" || isPackageObject(kind);
     if (driver==K::Doltgres) return routine(kind) || kind=="trigger";
     if (driver==K::IvorySql && kind=="view") return true;
-    if ((driver == K::SQLServer || driver==K::YugabyteDb || usesPostgresJdbcBindings(driver) || usesPostgresCatalogDdl(driver)) && (routine(kind) || kind=="trigger")) return true;
+    if (driver == K::SQLServer) return routine(kind) || kind == "trigger" || kind == "view";
+    if ((driver==K::YugabyteDb || usesPostgresJdbcBindings(driver) || usesPostgresCatalogDdl(driver)) && (routine(kind) || kind=="trigger")) return true;
     if (driver==K::XuguDb) return routine(kind) || kind=="trigger" || kind=="view" || isPackageObject(kind);
     if(driver==K::Oscar && kind=="trigger")return false;
     if (driver == K::GoldenDb && (routine(kind) || kind=="trigger")) return true;
@@ -1447,9 +1448,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
         if (original.driver==K::IvorySql && node.kind=="view")
             return "ALTER VIEW "+viewQualifiedName(original,node)+" COMPILE";
         if (usesPostgresCatalogDdl(original.driver) || original.driver==K::YugabyteDb || original.driver==K::Doltgres || usesPostgresJdbcBindings(original.driver)) return postgresRoutineValidationPreview(original,node);
-        if (original.driver == K::SQLServer)
-            return "EXEC sys.sp_recompile @objname=" + literal(
-                quoteIdentifier(node.schema,K::SQLServer) + "." + quoteIdentifier(node.object,K::SQLServer),K::SQLServer);
+        if (original.driver == K::SQLServer) return "EXEC sys.sp_refreshsqlmodule @name=" + literal(quoteIdentifier(node.schema,K::SQLServer) + "." + quoteIdentifier(node.object,K::SQLServer),K::SQLServer);
         if (original.driver == K::GoldenDb && (routine(node.kind) || node.kind=="trigger")) {
             const auto owner = node.schema.isEmpty() ? node.database : node.schema;
             if (owner.isEmpty() || owner.contains(QChar(0)))
@@ -2882,8 +2881,8 @@ CatalogObjectChangeResult renameOceanBaseSequence(const ConnectionProfile& profi
     return result;
 }
 
-CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, const CatalogNode& node,
-                                              Change change, const Cancellation& cancel, const QString& newName) {
+CatalogObjectChangeResult changeCatalogObjectWithSession(Database* sharedDb, const ConnectionProfile& profile, const CatalogNode& node, Change change, const Cancellation& cancel, const QString& newName) {
+    auto acquireDb = [&](const ConnectionProfile& p, std::unique_ptr<Database>& owned) -> Database* { if (sharedDb) return sharedDb; owned = connectDatabase(p); return owned.get(); };
     const auto rename = change == Change::Rename ? objectRename(profile.driver, node.kind).method : RenameMethod::Unsupported;
     if (rename == RenameMethod::SqliteView) return renameSqliteView(profile, node, newName, cancel);
     if (rename == RenameMethod::SqlServerView) return renameSqlServerView(profile, node, newName, cancel);
@@ -2936,12 +2935,9 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             return result;
         }
         if (profile.driver==K::Trino && node.kind=="function" && change==Change::Compile) {
-            auto target=scopeDatabase(profile,node);
-            target.advanced.initialSql.clear();
-            auto database=connectDatabase(target);
-            validateTrinoRoutine(*database,target,node,cancel);
-            result.applied=true;
-            return result;
+            auto target=scopeDatabase(profile,node); target.advanced.initialSql.clear();
+            std::unique_ptr<Database> owned; Database* database=acquireDb(target,owned);
+            validateTrinoRoutine(*database,target,node,cancel); result.applied=true; return result;
         }
         if (profile.driver==K::GBase8a && node.kind=="materializedView" &&
             (change==Change::RefreshMaterializedView || change==Change::Drop)) {
@@ -2979,12 +2975,9 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             return result;
         }
         if (profile.driver==K::Redshift && routine(node.kind) && change==Change::Compile) {
-            auto target=profile;
-            target.advanced.initialSql.clear();
-            auto database=connectDatabase(target);
-            validateRedshiftRoutine(*database,target,node,cancel);
-            result.applied=true;
-            return result;
+            auto target=profile; target.advanced.initialSql.clear();
+            std::unique_ptr<Database> owned; Database* database=acquireDb(target,owned);
+            validateRedshiftRoutine(*database,target,node,cancel); result.applied=true; return result;
         }
         if (profile.driver==K::Redshift && node.kind=="materializedView" &&
             (change==Change::RefreshMaterializedView || !materializedViewSettingKey(change).isEmpty())) {
@@ -3056,9 +3049,8 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         }
         if (profile.driver == K::Db2 && change == Change::Compile) {
             catalogObjectChangeSql(profile,node,change);
-            auto target = scopeDatabase(profile,node);
-            target.advanced.initialSql.clear();
-            auto db = connectDatabase(target);
+            auto target = scopeDatabase(profile,node); target.advanced.initialSql.clear();
+            std::unique_ptr<Database> owned; Database* db = acquireDb(target,owned);
             if (node.kind=="packageBody") {
                 const auto before = readPackageDefinition(*db,target,node,cancel);
                 const auto refreshed = applyPackageChanges(*db,target,before,before.node,before.sql,false,cancel);
@@ -3189,9 +3181,8 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
                 fail("此对象编译需要可写的 InterSystems 连接。");
             if (profile.driver==K::Cache && profile.interSystemsAtelierPort==0)
                 fail("请在连接的高级设置中填写 Atelier 源码 API 端口。");
-            auto target=scopeDatabase(profile,node);
-            target.advanced.initialSql.clear();
-            auto db=connectDatabase(target);
+            auto target=scopeDatabase(profile,node); target.advanced.initialSql.clear();
+            std::unique_ptr<Database> owned; Database* db=acquireDb(target,owned);
             const auto compiled=compileIrisSource(*db,target,node,cancel);
             result.error=compiled.error;result.cancelled=compiled.cancelled;result.applied=result.error.isEmpty() && !result.cancelled;return result;
         }
@@ -3264,7 +3255,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             if (!node.database.isEmpty()) targetProfile.database=node.database;
             targetProfile.advanced.initialSql.clear();
         }
-        auto db = connectDatabase(targetProfile);
+        std::unique_ptr<Database> ownedDb; Database* db = acquireDb(targetProfile, ownedDb);
         if (profile.driver==K::Materialize && (materializeSourceKind(node.kind) || node.kind=="table" || node.kind=="index") &&
             (change==Change::Drop || change==Change::DropCascade || change==Change::Rename)) {
             const auto identity=read(*db,materializeDefinitionSql(node),cancel,2);
@@ -3277,7 +3268,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         }
         if (profile.driver==K::Exasol && node.kind=="function" && change==Change::Drop) {
             const auto baseline=readSourceDefinition(*db,targetProfile,node,cancel);
-            db.reset();
+            ownedDb.reset();
             const auto outcome=applySourceChanges(targetProfile,baseline,node,{},true,cancel);
             result.applied=outcome.applied;
             result.cancelled=outcome.cancelled;
@@ -3379,23 +3370,14 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             return result;
         }
         if (profile.driver == K::SQLServer && change == Change::Compile) {
-            const auto current = db->executeBound(
-                "SELECT DB_NAME(),SCHEMA_NAME(schema_id),name,type,object_id FROM sys.objects "
-                "WHERE schema_id=SCHEMA_ID(?) AND name=? AND is_ms_shipped=0",
-                {node.schema,node.object},{2,8192,1024},cancel);
+            const auto current = db->executeBound("SELECT DB_NAME(),SCHEMA_NAME(schema_id),name,type,object_id,COALESCE(OBJECTPROPERTY(object_id,'IsSchemaBound'),0),COALESCE(OBJECTPROPERTY(object_id,'IsEncrypted'),0) FROM sys.objects WHERE schema_id=SCHEMA_ID(?) AND name=? AND is_ms_shipped=0", {node.schema,node.object},{2,8192,1024},cancel);
             const auto row = current.rows.value(0);
-            const QStringList types = node.kind=="trigger" ? QStringList{"TR"} :
-                node.kind=="procedure" ? QStringList{"P"} : QStringList{"FN","IF","TF"};
+            const QStringList types = node.kind=="view" ? QStringList{"V"} : node.kind=="trigger" ? QStringList{"TR"} : node.kind=="procedure" ? QStringList{"P"} : QStringList{"FN","IF","TF"};
             if (current.cancelled || cancel->load()) fail("操作已停止。");
             if (!current.error.isEmpty()) fail(current.error);
-            if (current.truncated || current.cellTruncated || current.rows.size()!=1 ||
-                row.value(0).toString()!=targetProfile.database || row.value(1).toString()!=node.schema ||
-                row.value(2).toString()!=node.object || !types.contains(row.value(3).toString().trimmed()) ||
-                (!node.key.isEmpty() && node.kind!="trigger" && row.value(4).toString()!=node.key))
-                fail("无法确认需要重新编译的 T-SQL 对象身份。");
-            read(*db,sql,cancel);
-            result.applied=true;
-            return result;
+            if (current.truncated || current.cellTruncated || current.rows.size()!=1 || row.value(0).toString()!=targetProfile.database || row.value(1).toString()!=node.schema || row.value(2).toString()!=node.object || !types.contains(row.value(3).toString().trimmed()) || (!node.key.isEmpty() && node.kind!="trigger" && row.value(4).toString()!=node.key)) fail("无法确认需要重新编译的 T-SQL 对象身份。");
+            read(*db, (row.value(5).toInt()!=0 || row.value(6).toInt()!=0) ? ("EXEC sys.sp_recompile @objname=" + literal(quoteIdentifier(node.schema,K::SQLServer) + "." + quoteIdentifier(node.object,K::SQLServer),K::SQLServer)) : sql, cancel);
+            result.applied=true; return result;
         }
         if (profile.driver == K::GoldenDb && change == Change::Compile) {
             const auto target = isPackageMember(node) ? packageMemberBody(node) : node;
@@ -3690,6 +3672,8 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
     }
     return result;
 }
+CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, const CatalogNode& node, Change change, const Cancellation& cancel, const QString& newName) { return changeCatalogObjectWithSession(nullptr, profile, node, change, cancel, newName); }
+CatalogObjectChangeResult changeCatalogObject(Database& db, const ConnectionProfile& profile, const CatalogNode& node, Change change, const Cancellation& cancel, const QString& newName) { return changeCatalogObjectWithSession(&db, profile, node, change, cancel, newName); }
 QStringList catalogBatchDropSql(const ConnectionProfile& profile, const QVector<CatalogNode>& nodes, bool cascade) {
     if (!nodes.isEmpty() && isBatchableTableChildKind(nodes.front().kind)) return tableChildBatchDropPreviewSql(profile,nodes);
     checkBatch(nodes);

@@ -17,6 +17,7 @@ class QThread;
 namespace quesail::ui {
 class Button;
 class CheckBox;
+class MultiSelectComboBox;
 class PushButton;
 class Select;
 class TextInput;
@@ -34,6 +35,9 @@ public:
                                                const QPoint &globalPos,
                                                const std::function<void()> &refresh)>;
     using OpenObjectFn = std::function<void(const QString &profileId, const quesail::CatalogNode &node)>;
+    using OpenObjectAtLocationFn = std::function<void(const QString &profileId,
+                                                      const quesail::CatalogNode &node,
+                                                      int line, int column)>;
     using OpenSqlFn = std::function<void(const QString &profileId, const QString &sql,
                                          const QString &database, const QString &schema)>;
     using ObjectsCompiledFn = std::function<void(const QString &profileId, const quesail::CatalogNode &scope)>;
@@ -48,6 +52,8 @@ public:
                      CachedNamespacesFn cachedNamespaces = {},
                      QWidget *parent = nullptr);
     ~BatchCompilePane() override;
+
+    void setOpenObjectAtLocation(OpenObjectAtLocationFn fn) { openObjectAtLocation_ = std::move(fn); }
 
     QJsonObject sessionState() const override { return {}; }
     void setBusy(bool busy) override;
@@ -64,7 +70,7 @@ private:
     void populateConnections();
     void onConnectionChanged();
     void onDatabaseChanged();
-    void loadScopeCatalog(ScopeStage stage);
+    void loadScopeCatalog(ScopeStage stage, bool preserveSelection = false);
     void startLoadObjects();
     void startCompile(bool onlyInvalid);
     void stopOperation();
@@ -74,6 +80,7 @@ private:
     void onRowSelectionChanged();
     void onTableContextMenu(const QPoint &pos);
     void onTableDoubleClicked(const QModelIndex &index);
+    void openCurrentRowAtLocation(int line = 0, int column = 0);
     void copyDiagnostics();
     void openSelectedCompileSql();
     void updateTypeFilterOptions();
@@ -85,13 +92,15 @@ private:
     std::optional<quesail::ConnectionProfile> authenticateProfile(const QString &profileId);
     QString currentProfileId() const;
     QString currentDatabaseName() const;
-    QString currentSchemaName() const;
+    QStringList currentSchemaNames() const;
+    QStringList collectCachedSchemas(const QString &profileId, const QString &activeDb, bool hasDatabase) const;
     QVector<quesail::CatalogNode> selectedTableNodes() const;
 
     const QVector<quesail::ConnectionProfile> *profiles_ = nullptr;
     AuthenticateFn authenticate_;
     ContextMenuFn showContextMenu_;
     OpenObjectFn openObject_;
+    OpenObjectAtLocationFn openObjectAtLocation_;
     OpenSqlFn openSql_;
     ObjectsCompiledFn onObjectsCompiled_;
     CachedNamespacesFn cachedNamespaces_;
@@ -100,8 +109,9 @@ private:
     quesail::ui::Select *connectionSelect_ = nullptr;
     QLabel *dbLabel_ = nullptr;
     quesail::ui::Select *databaseSelect_ = nullptr;
+    quesail::ui::Button *clearDatabaseButton_ = nullptr;
     QLabel *schemaLabel_ = nullptr;
-    quesail::ui::Select *schemaSelect_ = nullptr;
+    quesail::ui::MultiSelectComboBox *schemaSelect_ = nullptr;
     quesail::ui::CheckBox *includeSystemCheck_ = nullptr;
     quesail::ui::Button *refreshScopeButton_ = nullptr;
     quesail::ui::Button *loadButton_ = nullptr;
@@ -123,6 +133,7 @@ private:
     QFrame *diagCard_ = nullptr;
     QLabel *diagHeaderLabel_ = nullptr;
     QLabel *diagObjectLabel_ = nullptr;
+    quesail::ui::Button *openErrorButton_ = nullptr;
     quesail::ui::Button *copyDiagButton_ = nullptr;
     quesail::ui::Button *openSqlButton_ = nullptr;
     QPlainTextEdit *diagText_ = nullptr;
@@ -133,9 +144,10 @@ private:
     bool busy_ = false;
     bool externalBusy_ = false;
     bool autoLoadAfterScope_ = false;
+    bool pendingWholeConnection_ = false;
     QString loadedProfileId_;
     QString loadedDatabase_;
-    QString loadedSchema_;
+    QStringList loadedSchemas_;
     QString pendingDatabase_;
     QString pendingSchema_;
     QString pendingTypeFilter_;

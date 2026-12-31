@@ -7277,6 +7277,7 @@
     "检测到实例耗时倾斜比 %1x": "Se detectó un ratio de sesgo de duración de instancia de %1x",
     "检测到弱加密协议版本 %1，建议升级服务端并使用 TLSv1.2 或 TLSv1.3。": "Se detectó una versión débil del protocolo de cifrado (%1); se recomienda actualizar el servidor y usar TLSv1.2 o TLSv1.3.",
     "检测到循环/互换，将通过临时名 %1 中转": "Ciclo/intercambio detectado; se usará el nombre temporal %1",
+    "检测到循环依赖（与 %1 相互引用），多轮重编译后仍无法自动收敛，请通过包头解耦或调整相互引用关系后重试。": "Se detectó una dependencia cíclica (referencia mutua con %1). No pudo converger tras varias pasadas de recompilación; desacople mediante especificaciones de paquete o ajuste las referencias mutuas y reintente.",
     "检测到循环依赖，无法生成有顺序保证的 Databricks 结构脚本。": "Se detectó una dependencia circular; no se puede generar un script de esquema de Databricks con orden garantizado.",
     "检测到循环外键。": "Se detectó una clave foránea circular.",
     "检测到循环外键依赖（%1），导入目标库时需临时关闭外键约束检查": "Se detectó una dependencia circular de claves foráneas (%1); desactive temporalmente la verificación FK al importar al destino",

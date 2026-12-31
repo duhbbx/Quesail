@@ -7005,7 +7005,7 @@ private slots:
         QVERIFY(call.contains("@nd_return_code AS [RETURN_CODE]"));
         QVERIFY(supportsObjectCompile(profile.driver,"procedure"));
         QVERIFY(supportsObjectCompile(profile.driver,"trigger"));
-        QVERIFY(!supportsObjectCompile(profile.driver,"view"));
+        QVERIFY(supportsObjectCompile(profile.driver,"view"));
     }
     void mysqlCachedRowsRetainNativeValuesAndUseOfflineWhere() {
         QueryResult result;

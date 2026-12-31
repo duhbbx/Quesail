@@ -1,4 +1,5 @@
 #include "quesail/intersystems.hpp"
+#include "batch_compile_scheduler.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/materialize.hpp"
 #include "h2_objects.hpp"
@@ -3200,116 +3201,7 @@ BatchCompileObjectsResult compileCatalogObjects(
     const Cancellation& cancel,
     const std::function<void(int done, int total, const BatchCompileItemResult&)>& onProgress,
     bool retryFailedPass) {
-    BatchCompileObjectsResult out;
-    if (nodes.isEmpty())
-        return out;
-
-    QVector<int> order(nodes.size());
-    for (int i = 0; i < nodes.size(); ++i)
-        order[i] = i;
-    std::stable_sort(order.begin(), order.end(), [&](int ia, int ib) {
-        const int ra = compileOrderRank(nodes[ia].kind);
-        const int rb = compileOrderRank(nodes[ib].kind);
-        if (ra != rb)
-            return ra < rb;
-        return nodes[ia].object.compare(nodes[ib].object, Qt::CaseInsensitive) < 0;
-    });
-
-    out.items.resize(nodes.size());
-    for (int pos = 0; pos < order.size(); ++pos) {
-        const auto& node = nodes[order[pos]];
-        BatchCompileItemResult item;
-        item.node = node;
-        item.statusBefore = statusStringForNode(node);
-        out.items[pos] = item;
-    }
-
-    const auto driver = profile.driver;
-    const bool nativeOracleBatch = usesOracleSql(driver) || driver == K::Dameng || driver == K::YashanDb;
-    std::unique_ptr<Database> sharedDb;
-    QString sharedDbName;
-
-    const auto compileSingle = [&](BatchCompileItemResult& item) {
-        QElapsedTimer timer;
-        timer.start();
-        item.attempted = true;
-        auto scoped = scopeDatabase(profile, item.node);
-        try {
-            if (item.node.kind == QLatin1String("packageBody") && driver == K::Dameng) {
-                item.sql = quesail::trText(QStringLiteral("-- 从目录源码重新应用达梦包体 %1")).arg(item.node.object);
-                const auto single = changeCatalogObject(scoped, item.node, CatalogObjectChange::Compile, cancel);
-                item.elapsedMs = timer.elapsed();
-                if (single.cancelled || (cancel && cancel->load())) { out.cancelled = true; return; }
-                item.diagnostics = single.diagnostics; item.error = single.error;
-                item.succeeded = single.applied && single.error.isEmpty();
-                item.statusAfter = item.succeeded ? QStringLiteral("VALID") : QStringLiteral("INVALID");
-                return;
-            }
-            item.sql = catalogObjectChangeSql(scoped, item.node, CatalogObjectChange::Compile);
-            const auto single = changeCatalogObject(scoped, item.node, CatalogObjectChange::Compile, cancel);
-            item.elapsedMs = timer.elapsed();
-            if (single.cancelled || (cancel && cancel->load())) { out.cancelled = true; return; }
-            item.diagnostics = single.diagnostics; item.error = single.error;
-            item.succeeded = single.applied && single.error.isEmpty();
-            item.statusAfter = item.succeeded ? QStringLiteral("VALID") : QStringLiteral("INVALID");
-        } catch (const std::exception& exc) {
-            item.elapsedMs = timer.elapsed();
-            if (cancel && cancel->load()) { out.cancelled = true; return; }
-            item.error = QString::fromUtf8(exc.what()); item.succeeded = false; item.statusAfter = QStringLiteral("INVALID");
-        }
-    };
-
-    const int total = out.items.size();
-    const auto runPass = [&](const QVector<int>& passIndices, bool retryPass) {
-        if (nativeOracleBatch) {
-            QVector<int> batchIdx, singleIdx;
-            for (int i : passIndices) {
-                if (driver == K::Dameng && out.items[i].node.kind == QLatin1String("materializedView")) singleIdx.push_back(i);
-                else batchIdx.push_back(i);
-            }
-            if (!batchIdx.isEmpty()) {
-                auto scoped0 = scopeDatabase(profile, out.items[batchIdx.front()].node);
-                if (!sharedDb || !sharedDb->healthy() || sharedDbName != scoped0.database) {
-                    sharedDb = connectDatabase(scoped0); sharedDbName = scoped0.database;
-                }
-                compileNativeOracleBatchPass(*sharedDb, profile, out.items, batchIdx, cancel, onProgress, total, retryPass, out.cancelled);
-            }
-            for (int k = 0; k < int(singleIdx.size()) && !out.cancelled; ++k) {
-                compileSingle(out.items[singleIdx[k]]);
-                if (!out.cancelled && onProgress) onProgress(retryPass ? total : int(batchIdx.size()) + k + 1, total, out.items[singleIdx[k]]);
-            }
-            return;
-        }
-        for (int k = 0; k < int(passIndices.size()); ++k) {
-            if (cancel && cancel->load()) { out.cancelled = true; return; }
-            compileSingle(out.items[passIndices[k]]);
-            if (out.cancelled) return;
-            if (onProgress) onProgress(retryPass ? total : (k + 1), total, out.items[passIndices[k]]);
-        }
-    };
-    QVector<int> allIdx; allIdx.reserve(total);
-    for (int i = 0; i < total; ++i) allIdx.push_back(i);
-    runPass(allIdx, false);
-    if (!out.cancelled && retryFailedPass) {
-        bool anyOk = false, anyFail = false;
-        QVector<int> retryIdx;
-        for (int i = 0; i < total; ++i) {
-            anyOk |= out.items[i].succeeded;
-            if (out.items[i].attempted && !out.items[i].succeeded) { anyFail = true; retryIdx.push_back(i); }
-        }
-        if (anyOk && anyFail) runPass(retryIdx, true);
-    }
-
-    for (const auto& item : out.items) {
-        if (!item.attempted)
-            continue;
-        ++out.attempted;
-        if (item.succeeded)
-            ++out.succeeded;
-        else
-            ++out.failed;
-    }
-    return out;
+    return compileCatalogObjectsScheduled(profile, nodes, cancel, onProgress, retryFailedPass);
 }
 
 QString sqlServerRoutineDefinitionSql(const QString &schema, const QString &routineName) {

@@ -20,6 +20,7 @@
 #include "quesail/jdbc_routine_call.hpp"
 #include "quesail/risingwave.hpp"
 #include "quesail/script_document.hpp"
+#include "compile_error_locator.hpp"
 #include "components.hpp"
 #include "database_job.hpp"
 #include "editor.hpp"
@@ -72,7 +73,7 @@ SourcePane::SourcePane(const quesail::ConnectionProfile& p,const quesail::Catalo
     toolbar->addWidget(compile);
     compile->setVisible(quesail::supportsObjectCompile(p.driver,n.kind) &&
         !(p.driver == quesail::DatabaseKind::MogDb && quesail::isPackageMember(n)));
-    compile->setToolTip(p.driver==quesail::DatabaseKind::SQLServer ? "标记服务器上的例程，在下次运行时重新编译" :
+    compile->setToolTip(p.driver==quesail::DatabaseKind::SQLServer ? "通过 sp_refreshsqlmodule 刷新并验证对象元数据与依赖绑定" :
         quesail::isInterSystems(p.driver) ? "编译服务器上保存的整个所属类；请先保存本地修改" :
         "编译服务器上的已保存定义；请先保存本地修改");
     properties=new quesail::ui::Button("属性","sourceProperties",quesail::ui::QuickActionIcon::Info);
@@ -359,7 +360,7 @@ quesail::CatalogNode SourcePane::desiredNode()const{
     }
     return n;
 }
-void SourcePane::acceptDefinition(const quesail::SourceDefinition& d){baseline=d;node=d.node;database=d.node.database;if(d.exists)packageBodyNameEditable_=false;const auto syntaxProfile=effectiveSourceSyntaxProfile(profile,d.node);syntaxDriver_=syntaxProfile.driver;if(connectionContext_)connectionContext_->setText(profile.name+(!d.node.database.isEmpty()?" / "+d.node.database:QString{})+(!d.node.schema.isEmpty() && d.node.schema!=d.node.database?" / "+d.node.schema:QString{}));if(!d.creationContext["editorHint"].toString().isEmpty())message->setText(d.creationContext["editorHint"].toString());if(d.creationContext["readOnlyDefinition"].toBool() && !d.creationContext["readOnlyReason"].toString().isEmpty())message->setText(d.creationContext["readOnlyReason"].toString());parameterMetadataLoaded_=true;if(d.node.kind=="sequence" && !d.creationContext.value("alterSupported").toBool(true))message->setText("此类型的序列仅支持查看定义和删除，不支持修改参数。");if(d.node.kind=="sequence" && d.creationContext["maxValueOnly"].toBool())message->setText("此版本的序列参数修改仅支持 MAXVALUE；默认草稿不会重置序列起点。");{QSignalBlocker block(name);name->setText(d.node.object);name->setReadOnly(d.exists || (d.node.kind=="packageBody" && !packageBodyNameEditable_));}if(triggerHeaderBar_){triggerHeaderBar_->setContext(profile,d,d.exists);QSignalBlocker block(editor);editor->setPlainText(triggerHeaderBar_->isBodyMode()?triggerHeaderBar_->currentBodyText():d.sql);}else{QSignalBlocker block(editor);editor->setPlainText(d.node.kind=="sequence"?quesail::sequenceEditSql(d):d.sql);}editor->setDatabaseContext(syntaxProfile,d.node.database,d.node.schema);if(routineOutlineTimer_)routineOutlineTimer_->stop();if(diffHighlightTimer_)diffHighlightTimer_->stop();refreshRoutineOutline();refreshModifiedLineHighlights();parameters->removeRows(0,parameters->rowCount());for(auto n:d.parameters)parameters->appendRow({new QStandardItem(n.name),new QStandardItem(n.detail)});loaded=true;needsReload=false;if(debugger)debugger->setContext(profile,baseline);if(testWindow_)testWindow_->setContext(profile,baseline);setBusy(serviceBusy_);emit draftChanged();}
+void SourcePane::acceptDefinition(const quesail::SourceDefinition& d){baseline=d;node=d.node;database=d.node.database;if(d.exists)packageBodyNameEditable_=false;const auto syntaxProfile=effectiveSourceSyntaxProfile(profile,d.node);syntaxDriver_=syntaxProfile.driver;if(connectionContext_)connectionContext_->setText(profile.name+(!d.node.database.isEmpty()?" / "+d.node.database:QString{})+(!d.node.schema.isEmpty() && d.node.schema!=d.node.database?" / "+d.node.schema:QString{}));if(!d.creationContext["editorHint"].toString().isEmpty())message->setText(d.creationContext["editorHint"].toString());if(d.creationContext["readOnlyDefinition"].toBool() && !d.creationContext["readOnlyReason"].toString().isEmpty())message->setText(d.creationContext["readOnlyReason"].toString());parameterMetadataLoaded_=true;if(d.node.kind=="sequence" && !d.creationContext.value("alterSupported").toBool(true))message->setText("此类型的序列仅支持查看定义和删除，不支持修改参数。");if(d.node.kind=="sequence" && d.creationContext["maxValueOnly"].toBool())message->setText("此版本的序列参数修改仅支持 MAXVALUE；默认草稿不会重置序列起点。");{QSignalBlocker block(name);name->setText(d.node.object);name->setReadOnly(d.exists || (d.node.kind=="packageBody" && !packageBodyNameEditable_));}if(triggerHeaderBar_){triggerHeaderBar_->setContext(profile,d,d.exists);QSignalBlocker block(editor);editor->setPlainText(triggerHeaderBar_->isBodyMode()?triggerHeaderBar_->currentBodyText():d.sql);}else{QSignalBlocker block(editor);editor->setPlainText(d.node.kind=="sequence"?quesail::sequenceEditSql(d):d.sql);}editor->setDatabaseContext(syntaxProfile,d.node.database,d.node.schema);if(routineOutlineTimer_)routineOutlineTimer_->stop();if(diffHighlightTimer_)diffHighlightTimer_->stop();refreshRoutineOutline();refreshModifiedLineHighlights();parameters->removeRows(0,parameters->rowCount());for(auto n:d.parameters)parameters->appendRow({new QStandardItem(n.name),new QStandardItem(n.detail)});loaded=true;needsReload=false;if(debugger)debugger->setContext(profile,baseline);if(testWindow_)testWindow_->setContext(profile,baseline);setBusy(serviceBusy_);emit draftChanged();quesail::ui::applyPendingSourcePaneJump(this);}
 
 QVector<QPair<int, QColor>> SourcePane::computeModifiedLineHighlights(
     const QString &baselineSql, const QString &currentSql, bool dark) {
@@ -705,6 +706,30 @@ void SourcePane::jumpToRoutineOutline(int index) {
     editor->setFocus();
 }
 
+bool SourcePane::jumpToSourceLocation(int line, int column) {
+    if (!editor || !editor->document() || line <= 0)
+        return false;
+    if (sections_ && editorArea_)
+        sections_->setCurrentWidget(editorArea_);
+    const int maxLine = qMax(0, editor->document()->blockCount() - 1);
+    const int targetLine = qBound(0, line - 1, maxLine);
+    const QTextBlock block = editor->document()->findBlockByLineNumber(targetLine);
+    if (!block.isValid())
+        return false;
+    const int col = column > 0
+        ? qBound(0, column - 1, int(block.text().size()))
+        : 0;
+    editor->centerRangeInViewport(block.position() + col,
+                                  block.position() + int(block.text().size()), false);
+    QTextCursor cursor(block);
+    cursor.setPosition(block.position() + col);
+    editor->setTextCursor(cursor);
+    editor->centerCursor();
+    editor->ensureCursorVisible();
+    editor->setFocus();
+    return true;
+}
+
 void SourcePane::showCompileErrors(const QList<quesail::SourceCompileError> &errors) {
     if (errors.isEmpty())
         return;
@@ -712,24 +737,8 @@ void SourcePane::showCompileErrors(const QList<quesail::SourceCompileError> &err
     if (!formatted.isEmpty() && message)
         message->setText(formatted);
     const auto &first = errors.first();
-    if (editor && editor->document() && first.line > 0) {
-        if (sections_ && editorArea_)
-            sections_->setCurrentWidget(editorArea_);
-        const int maxLine = qMax(0, editor->document()->blockCount() - 1);
-        const int targetLine = qBound(0, first.line - 1, maxLine);
-        const QTextBlock block = editor->document()->findBlockByLineNumber(targetLine);
-        if (block.isValid()) {
-            const int col = first.position > 0
-                ? qBound(0, first.position - 1, block.text().size())
-                : 0;
-            QTextCursor cursor(block);
-            cursor.setPosition(block.position() + col);
-            editor->setTextCursor(cursor);
-            editor->centerCursor();
-            editor->ensureCursorVisible();
-            editor->setFocus();
-        }
-    }
+    if (first.line > 0)
+        jumpToSourceLocation(first.line, first.position);
 }
 
 void SourcePane::toggleTrigger(bool enable) {

@@ -59,6 +59,7 @@ public:
     void setPackageBodyNameEditable(bool);
     quesail::CatalogNode desiredNode()const;
     void acceptDefinition(const quesail::SourceDefinition&);
+    bool jumpToSourceLocation(int line, int column = 0);
     void showCompileErrors(const QList<quesail::SourceCompileError> &errors);
     void recoverPackageDraft(const quesail::SourceDefinition&,bool keepEditor);
     void markPackageCreationUncertain();

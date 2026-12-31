@@ -1,4 +1,5 @@
 #include "chrome_buttons.hpp"
+#include "compile_error_locator.hpp"
 #include "connector_brand_badges.hpp"
 #include "select.hpp"
 
@@ -1007,15 +1008,30 @@ void DatabaseErrorDialog::setError(const QString &title, const QString &detail,
     titleLabel_->setText(translatedTitle);
     copiedHint_->hide();
     details_->setPlainText(translateErrorText(detail));
+    {
+        QTextCursor reset(details_->document());
+        reset.select(QTextCursor::Document);
+        reset.setCharFormat(QTextCharFormat{});
+    }
+    details_->setCurrentCharFormat(QTextCharFormat{});
 
     for (auto &target : jumpTargets) {
         if (target.jump)
             jumpTargets_.append(std::move(target));
     }
     const bool hasJumps = !jumpTargets_.isEmpty();
-    subtitleLabel_->setText(hasJumps
-                                ? quesail::trText(QStringLiteral("点击报错行或下方按钮可直接定位到对应 SQL 语句。"))
-                                : quesail::trText(QStringLiteral("操作未能完成，可查看下方详细信息或复制完整错误。")));
+    const bool allLineBased = hasJumps && std::all_of(
+        jumpTargets_.cbegin(), jumpTargets_.cend(),
+        [](const DatabaseErrorJumpTarget &t) { return t.statementNumber <= 0; });
+    subtitleLabel_->setText(
+        !hasJumps
+            ? quesail::trText(QStringLiteral("操作未能完成，可查看下方详细信息或复制完整错误。"))
+            : allLineBased
+                  ? quesail::trText(QStringLiteral("点击报错行或下方按钮可直接打开对象并定位到对应位置。"))
+                  : quesail::trText(QStringLiteral("点击报错行或下方按钮可直接定位到对应 SQL 语句。")));
+    locateButton_->setText(allLineBased
+                               ? quesail::trText(QStringLiteral("打开并定位"))
+                               : quesail::trText(QStringLiteral("定位到语句")));
     locateButton_->setVisible(hasJumps);
 
     if (jumpTargets_.size() > 1) {
@@ -1142,6 +1158,32 @@ void DatabaseErrorDialog::setError(const QString &title, const QString &detail,
                 }
             }
             block = block.next();
+        }
+        if (blockTargetIndex_.isEmpty() && allLineBased) {
+            const QVector<CompileErrorLocation> locs = parseCompileErrorLocations(details_->toPlainText());
+            QTextDocument *doc = details_->document();
+            for (const auto &loc : locs) {
+                for (int i = 0; i < int(jumpTargets_.size()); ++i) {
+                    if (jumpTargets_.at(i).lineNumber == loc.line) {
+                        blockTargetIndex_.insert(loc.blockIndex, i);
+                        const QTextBlock hdr = doc->findBlockByNumber(loc.blockIndex);
+                        if (hdr.isValid()) {
+                            const QString hdrText = hdr.text().trimmed();
+                            if (hdrText.endsWith(QLatin1Char(':')) || hdrText.endsWith(QChar(0xFF1A))) {
+                                const QTextBlock next = hdr.next();
+                                if (next.isValid() && !blockTargetIndex_.contains(next.blockNumber())) {
+                                    const QString nextText = next.text().trimmed();
+                                    if (!nextText.isEmpty() && !nextText.startsWith(QLatin1Char('[')) &&
+                                        !nextText.startsWith(QChar(0x00D7))) {
+                                        blockTargetIndex_.insert(next.blockNumber(), i);
+                                    }
+                                }
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
         }
         if (blockTargetIndex_.isEmpty() && jumpTargets_.size() == 1 && firstNonEmptyBlock >= 0)
             blockTargetIndex_.insert(firstNonEmptyBlock, 0);

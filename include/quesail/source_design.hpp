@@ -111,6 +111,14 @@ CompilableObjectListResult loadCompilableObjects(Database &db, const ConnectionP
                                                  const QString &folderKind = {}, bool onlyInvalid = false,
                                                  bool includeSystem = false,
                                                  const Cancellation &cancel = cancellation());
+CompilableObjectListResult loadCompilableObjectsInScope(
+    const ConnectionProfile &profile,
+    const QString &database,
+    const QStringList &schemas,
+    const QString &folderKind = {},
+    bool onlyInvalid = false,
+    bool includeSystem = false,
+    const Cancellation &cancel = cancellation());
 struct BatchCompileItemResult {
     CatalogNode node;
     QString sql;
@@ -129,6 +137,26 @@ struct BatchCompileObjectsResult {
     int failed = 0;
     bool cancelled = false;
 };
+struct BatchCompileDependencyEdge {
+    QString dependentSchema;
+    QString dependentName;
+    QString dependentKind;
+    QString referencedSchema;
+    QString referencedName;
+    QString referencedKind;
+};
+struct BatchCompileSchedulePlan {
+    QVector<int> orderedIndices;
+    QHash<int, QStringList> cyclePeers;
+};
+BatchCompileSchedulePlan planBatchCompileOrder(
+    const QVector<CatalogNode> &nodes,
+    const QVector<BatchCompileDependencyEdge> &edges);
+int runBatchCompileFixedPoint(
+    int itemCount,
+    int maxPasses,
+    const std::function<QVector<int>(const QVector<int> &indices, int passIndex)> &compilePass,
+    const Cancellation &cancel = cancellation());
 BatchCompileObjectsResult compileCatalogObjects(
     const ConnectionProfile &profile, const QVector<CatalogNode> &nodes,
     const Cancellation &cancel = cancellation(),

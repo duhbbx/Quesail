@@ -1,6 +1,8 @@
 #include "batch_compile_pane.hpp"
 
 #include "background_job.hpp"
+#include "batch_compile_controls.hpp"
+#include "compile_error_locator.hpp"
 #include "components.hpp"
 #include "object_list_filter.hpp"
 #include "search_highlights.hpp"
@@ -79,55 +81,9 @@ QString firstLineSummary(const CompileRow &row) {
     return row.node.detail;
 }
 
-QString formatDiagnosticsBody(const CompileRow &row) {
-    QStringList sections;
-    sections << quesail::trText(QStringLiteral("对象: %1 (%2)"))
-                    .arg(row.node.name, quesail::trText(quesail::catalogObjectTypeName(row.node.kind)));
-    if (!row.node.database.isEmpty())
-        sections << quesail::trText(QStringLiteral("数据库: %1")).arg(row.node.database);
-    if (!row.node.schema.isEmpty())
-        sections << quesail::trText(QStringLiteral("Schema: %1")).arg(row.node.schema);
-    sections << quesail::trText(QStringLiteral("状态: %1")).arg(statusDisplayText(row));
-    if (!row.sql.isEmpty())
-        sections << quesail::trText(QStringLiteral("\n[编译 SQL]\n%1")).arg(row.sql);
-    if (!row.error.isEmpty())
-        sections << quesail::trText(QStringLiteral("\n[错误信息]\n%1")).arg(row.error);
-    if (!row.diagnostics.isEmpty())
-        sections << quesail::trText(QStringLiteral("\n[编译器诊断]\n%1")).arg(row.diagnostics);
-    if (row.error.isEmpty() && row.diagnostics.isEmpty() && !row.node.detail.isEmpty())
-        sections << quesail::trText(QStringLiteral("\n[对象详情]\n%1")).arg(row.node.detail);
-    return sections.join(QLatin1Char('\n'));
-}
-
-struct NamespaceCaps {
-    bool hasDatabase = false;
-    bool hasSchema = false;
-};
-
-NamespaceCaps namespaceCapsForDriver(quesail::DatabaseKind driver) {
-    using K = quesail::DatabaseKind;
-    if (driver == K::Firebird || driver == K::Access || driver == K::SQLite)
-        return {false, false};
-    if (quesail::isInterSystems(driver))
-        return {true, true};
-    if (quesail::isMySqlFamily(driver) || quesail::isAnalyticalMySql(driver) ||
-        driver == K::GoldenDb || driver == K::TdSql)
-        return {true, false};
-    const bool sparkCatalog = quesail::usesSparkObjectDialect(driver);
-    const bool postgresDbCatalogJdbc =
-        driver == K::GaussDb || driver == K::Kingbase || driver == K::UxDb;
-    const bool schemaAtRoot = driver != K::Kylin && !sparkCatalog &&
-        (quesail::usesSchemaAtConnection(driver) || quesail::isManualJdbc(driver) ||
-         driver == K::DuckDb || driver == K::IvorySql) &&
-        !quesail::hasGaussDatabaseNode(driver) &&
-        driver != K::Snowflake && driver != K::DatabricksSql && !postgresDbCatalogJdbc;
-    if (schemaAtRoot)
-        return {false, true};
-    const bool hasSchema = quesail::isSpanner(driver) || driver == K::KwDb || driver == K::Kylin ||
-        sparkCatalog || quesail::usesNativePostgres(driver) || quesail::isTrinoFamily(driver) ||
-        driver == K::SQLServer || quesail::hasGaussDatabaseNode(driver) || postgresDbCatalogJdbc ||
-        driver == K::Snowflake || driver == K::DatabricksSql || quesail::isGenericJdbc(driver);
-    return {true, hasSchema};
+using NamespaceCaps = quesail::ui::BatchCompileNamespaceCaps;
+inline NamespaceCaps namespaceCapsForDriver(quesail::DatabaseKind driver) {
+    return quesail::ui::batchCompileNamespaceCapsForDriver(driver);
 }
 } // namespace
 
@@ -458,15 +414,19 @@ BatchCompilePane::BatchCompilePane(
     databaseSelect_->setMinimumWidth(140);
     databaseSelect_->enableTextFilter();
     databaseSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
+    clearDatabaseButton_ = new quesail::ui::Button(
+        QStringLiteral("清空数据库"), QStringLiteral("batchCompileClearDatabase"),
+        quesail::ui::QuickActionIcon::Close, topCard_);
+    clearDatabaseButton_->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    clearDatabaseButton_->setProperty("iconOnly", true);
+    clearDatabaseButton_->setToolTip(quesail::trText(QStringLiteral("清空数据库")));
 
     schemaLabel_ = new QLabel(QStringLiteral("Schema"), topCard_);
     schemaLabel_->setStyleSheet(QStringLiteral("font-weight:600;"));
-    schemaSelect_ = new quesail::ui::Select(topCard_);
+    schemaSelect_ = new quesail::ui::MultiSelectComboBox(topCard_);
     schemaSelect_->setObjectName(QStringLiteral("batchCompileSchema"));
-    schemaSelect_->setProperty("elideCurrentText", true);
-    schemaSelect_->setMinimumWidth(140);
-    schemaSelect_->enableTextFilter();
-    schemaSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
+    schemaSelect_->setPlaceholderLabel(quesail::trText(QStringLiteral("全部 Schema")));
+    schemaSelect_->setMinimumWidth(150);
 
     includeSystemCheck_ = new quesail::ui::CheckBox(QStringLiteral("包含系统对象"), topCard_);
     includeSystemCheck_->setObjectName(QStringLiteral("batchCompileIncludeSystem"));
@@ -482,6 +442,7 @@ BatchCompilePane::BatchCompilePane(
     scopeRow->addWidget(connectionSelect_, 2);
     scopeRow->addWidget(dbLabel_);
     scopeRow->addWidget(databaseSelect_, 1);
+    scopeRow->addWidget(clearDatabaseButton_);
     scopeRow->addWidget(schemaLabel_);
     scopeRow->addWidget(schemaSelect_, 1);
     scopeRow->addWidget(includeSystemCheck_);
@@ -576,6 +537,9 @@ BatchCompilePane::BatchCompilePane(
     diagObjectLabel_->setProperty("i18nSkip", true);
     diagObjectLabel_->setTextFormat(Qt::PlainText);
 
+    openErrorButton_ = new quesail::ui::Button(
+        quesail::trText(QStringLiteral("打开并定位错误")), QStringLiteral("batchCompileLocateError"),
+        quesail::ui::QuickActionIcon::Edit, diagCard_);
     copyDiagButton_ = new quesail::ui::Button(
         QStringLiteral("复制诊断信息"), QStringLiteral("batchCompileCopyDiag"),
         quesail::ui::QuickActionIcon::Copy, diagCard_);
@@ -585,6 +549,7 @@ BatchCompilePane::BatchCompilePane(
 
     diagToolbar->addWidget(diagHeaderLabel_);
     diagToolbar->addWidget(diagObjectLabel_, 1);
+    diagToolbar->addWidget(openErrorButton_);
     diagToolbar->addWidget(copyDiagButton_);
     diagToolbar->addWidget(openSqlButton_);
     diagLayout->addLayout(diagToolbar);
@@ -616,8 +581,12 @@ BatchCompilePane::BatchCompilePane(
             [this](int) { onConnectionChanged(); });
     connect(databaseSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this](int) { onDatabaseChanged(); });
-    connect(schemaSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-            [this](int) { updateSummaryAndActions(); });
+    connect(clearDatabaseButton_, &QToolButton::clicked, this, [this] {
+        if (databaseSelect_ && databaseSelect_->currentIndex() != 0)
+            databaseSelect_->setCurrentIndex(0);
+    });
+    connect(schemaSelect_, &quesail::ui::MultiSelectComboBox::selectionChanged, this,
+            [this](const QStringList &) { updateSummaryAndActions(); });
     connect(refreshScopeButton_, &QToolButton::clicked, this, [this] {
         const auto p = findProfile(currentProfileId());
         if (!p)
@@ -626,7 +595,7 @@ BatchCompilePane::BatchCompilePane(
         if (!caps.hasDatabase && !caps.hasSchema)
             return;
         autoLoadAfterScope_ = false;
-        loadScopeCatalog(caps.hasDatabase ? ScopeStage::Databases : ScopeStage::Schemas);
+        loadScopeCatalog(caps.hasDatabase ? ScopeStage::Databases : ScopeStage::Schemas, true);
     });
     connect(loadButton_, &QToolButton::clicked, this, &BatchCompilePane::startLoadObjects);
     connect(includeSystemCheck_, &QCheckBox::toggled, this, [this](bool) {
@@ -645,8 +614,23 @@ BatchCompilePane::BatchCompilePane(
     connect(compileCheckedButton_, &QPushButton::clicked, this, [this] { startCompile(false); });
     connect(compileAllInvalidButton_, &QToolButton::clicked, this, [this] { startCompile(true); });
     connect(stopButton_, &QToolButton::clicked, this, &BatchCompilePane::stopOperation);
+    connect(openErrorButton_, &QToolButton::clicked, this, [this] {
+        const QModelIndex current = objectTable_->currentIndex();
+        const CompileRow *row = current.isValid() ? objectModel_->rowAtVisible(current.row()) : nullptr;
+        if (!row)
+            return;
+        const QString errText = !row->error.isEmpty() ? row->error : row->diagnostics;
+        const auto locs = quesail::ui::parseCompileErrorLocations(errText);
+        if (!locs.isEmpty())
+            openCurrentRowAtLocation(locs.first().line, locs.first().column);
+        else
+            openCurrentRowAtLocation(0, 0);
+    });
     connect(copyDiagButton_, &QToolButton::clicked, this, &BatchCompilePane::copyDiagnostics);
     connect(openSqlButton_, &QToolButton::clicked, this, &BatchCompilePane::openSelectedCompileSql);
+    quesail::ui::installClickableCompileErrorLinks(diagText_, [this](int line, int col) {
+        openCurrentRowAtLocation(line, col);
+    });
 
     connect(objectTable_->selectionModel(), &QItemSelectionModel::selectionChanged, this,
             [this](const QItemSelection &, const QItemSelection &) { onRowSelectionChanged(); });
@@ -684,6 +668,7 @@ void BatchCompilePane::applyThemeStyling() {
         objectModel_->refreshThemeIcons();
     if (objectTable_ && objectTable_->viewport())
         objectTable_->viewport()->update();
+    quesail::ui::refreshClickableCompileErrorLinks(diagText_);
 }
 
 void BatchCompilePane::setBusy(bool busy) {
@@ -696,10 +681,17 @@ void BatchCompilePane::refreshConnections() {
 }
 
 void BatchCompilePane::configureScope(const QString &profileId, const quesail::CatalogNode &scope, bool autoLoad) {
-    pendingDatabase_ = scope.database.trimmed();
-    pendingSchema_ = !scope.schema.trimmed().isEmpty()
-        ? scope.schema.trimmed()
-        : (scope.kind == QLatin1String("schema") ? scope.name.trimmed() : QString{});
+    pendingWholeConnection_ = (scope.kind == QLatin1String("connection"));
+    pendingDatabase_ = pendingWholeConnection_ ? QString{} : scope.database.trimmed();
+    pendingSchema_ = pendingWholeConnection_ ? QString{}
+        : (!scope.schema.trimmed().isEmpty() ? scope.schema.trimmed()
+           : (scope.kind == QLatin1String("schema") ? scope.name.trimmed() : QString{}));
+    if (pendingWholeConnection_) {
+        QSignalBlocker b1(includeSystemCheck_), b2(statusFilterSelect_), b3(typeFilterSelect_);
+        if (includeSystemCheck_) includeSystemCheck_->setChecked(false);
+        if (statusFilterSelect_) statusFilterSelect_->setCurrentIndex(0);
+        if (typeFilterSelect_) typeFilterSelect_->setCurrentIndex(0);
+    }
 
     if (scope.kind == QLatin1String("views") || scope.kind == QLatin1String("view"))
         pendingTypeFilter_ = QStringLiteral("view");
@@ -713,17 +705,11 @@ void BatchCompilePane::configureScope(const QString &profileId, const quesail::C
         pendingTypeFilter_ = QStringLiteral("trigger");
     else if (scope.kind == QLatin1String("packages") || scope.kind == QLatin1String("package"))
         pendingTypeFilter_ = QStringLiteral("package");
-    else if (scope.kind == QLatin1String("packageBody"))
-        pendingTypeFilter_ = QStringLiteral("packageBody");
-    else
-        pendingTypeFilter_.clear();
-
+    else if (scope.kind == QLatin1String("packageBody")) pendingTypeFilter_ = QStringLiteral("packageBody");
+    else pendingTypeFilter_.clear();
     if (typeFilterSelect_) {
         const int typeIdx = typeFilterSelect_->findData(pendingTypeFilter_);
-        if (typeIdx >= 0) {
-            QSignalBlocker b(typeFilterSelect_);
-            typeFilterSelect_->setCurrentIndex(typeIdx);
-        }
+        if (typeIdx >= 0) { QSignalBlocker b(typeFilterSelect_); typeFilterSelect_->setCurrentIndex(typeIdx); }
     }
 
     autoLoadAfterScope_ = autoLoad;
@@ -748,7 +734,7 @@ void BatchCompilePane::setLoadedObjects(const QString &profileId,
                                         const QVector<quesail::CompilableObjectEntry> &entries) {
     loadedProfileId_ = profileId;
     loadedDatabase_ = currentDatabaseName();
-    loadedSchema_ = currentSchemaName();
+    loadedSchemas_ = currentSchemaNames();
     this->profileId = profileId;
     this->database = loadedDatabase_;
     objectModel_->setEntries(entries);
@@ -805,6 +791,8 @@ void BatchCompilePane::populateConnections() {
 }
 
 void BatchCompilePane::onConnectionChanged() {
+    const bool wholeConn = pendingWholeConnection_;
+    pendingWholeConnection_ = false;
     updateTypeFilterOptions();
     if (!pendingTypeFilter_.isEmpty()) {
         const int idx = typeFilterSelect_->findData(pendingTypeFilter_);
@@ -819,11 +807,9 @@ void BatchCompilePane::onConnectionChanged() {
     applyNamespaceVisibility(profileOpt);
     {
         QSignalBlocker dbBlock(databaseSelect_);
-        QSignalBlocker schBlock(schemaSelect_);
         databaseSelect_->clear();
-        schemaSelect_->clear();
-        databaseSelect_->addItem(QStringLiteral("默认"), QString{});
-        schemaSelect_->addItem(QStringLiteral("默认"), QString{});
+        databaseSelect_->addItem(quesail::trText(QStringLiteral("全部数据库")), QString{});
+        schemaSelect_->setOptions({}, false);
     }
 
     if (!profileOpt) {
@@ -836,86 +822,60 @@ void BatchCompilePane::onConnectionChanged() {
     const QVector<quesail::CatalogNode> cached =
         cachedNamespaces_ ? cachedNamespaces_(profileOpt->id) : QVector<quesail::CatalogNode>{};
     QStringList cachedDbs;
-    QStringList cachedSchemas;
     for (const auto &ns : cached) {
         if (caps.hasDatabase && ns.kind == QLatin1String("database") && !ns.name.isEmpty() && !cachedDbs.contains(ns.name))
             cachedDbs << ns.name;
-        else if (caps.hasSchema && ns.kind == QLatin1String("schema") && !ns.schema.isEmpty()) {
-            if (caps.hasDatabase && !currentDatabaseName().isEmpty() && ns.database != currentDatabaseName())
-                continue;
-            if (!cachedSchemas.contains(ns.schema))
-                cachedSchemas << ns.schema;
-        }
     }
 
     if (caps.hasDatabase) {
         QSignalBlocker dbBlock(databaseSelect_);
         databaseSelect_->clear();
+        databaseSelect_->addItem(quesail::trText(QStringLiteral("全部数据库")), QString{});
         for (const QString &dbName : cachedDbs)
             databaseSelect_->addItem(dbName, dbName);
         if (!pendingDatabase_.isEmpty() && databaseSelect_->findData(pendingDatabase_) < 0)
-            databaseSelect_->insertItem(0, pendingDatabase_, pendingDatabase_);
-        if (databaseSelect_->count() == 0 && !profileOpt->database.isEmpty())
+            databaseSelect_->addItem(pendingDatabase_, pendingDatabase_);
+        if (cachedDbs.isEmpty() && !profileOpt->database.isEmpty() &&
+            databaseSelect_->findData(profileOpt->database) < 0)
             databaseSelect_->addItem(profileOpt->database, profileOpt->database);
-        if (databaseSelect_->count() == 0)
-            databaseSelect_->addItem(QStringLiteral("默认"), QString{});
-        const QString preferredDb = !pendingDatabase_.isEmpty() ? pendingDatabase_ : profileOpt->database;
-        const int dbIdx = databaseSelect_->findData(preferredDb);
+        const QString preferredDb = wholeConn ? QString{} : (!pendingDatabase_.isEmpty() ? pendingDatabase_ : profileOpt->database);
+        const int dbIdx = preferredDb.isEmpty() ? 0 : databaseSelect_->findData(preferredDb);
         databaseSelect_->setCurrentIndex(dbIdx >= 0 ? dbIdx : 0);
-        if (!pendingDatabase_.isEmpty())
-            pendingDatabase_.clear();
+        pendingDatabase_.clear();
     } else {
         pendingDatabase_.clear();
     }
 
     if (caps.hasSchema) {
-        QSignalBlocker schBlock(schemaSelect_);
-        schemaSelect_->clear();
         const QString activeDb = currentDatabaseName();
-        for (const auto &ns : cached) {
-            if (ns.kind != QLatin1String("schema") || ns.schema.isEmpty())
-                continue;
-            if (caps.hasDatabase && !activeDb.isEmpty() && ns.database != activeDb)
-                continue;
-            if (schemaSelect_->findData(ns.schema) < 0)
-                schemaSelect_->addItem(ns.schema, ns.schema);
-        }
-        if (!pendingSchema_.isEmpty() && schemaSelect_->findData(pendingSchema_) < 0)
-            schemaSelect_->insertItem(0, pendingSchema_, pendingSchema_);
-        if (schemaSelect_->count() == 0) {
-            const QString fallbackSchema = !caps.hasDatabase ? profileOpt->user : QString{};
-            if (!fallbackSchema.isEmpty())
-                schemaSelect_->addItem(fallbackSchema, fallbackSchema);
-        }
-        if (schemaSelect_->count() == 0)
-            schemaSelect_->addItem(QStringLiteral("默认"), QString{});
+        QStringList cachedSchemas = collectCachedSchemas(profileOpt->id, activeDb, caps.hasDatabase);
+        if (!pendingSchema_.isEmpty() && !cachedSchemas.contains(pendingSchema_))
+            cachedSchemas.prepend(pendingSchema_);
+        if (cachedSchemas.isEmpty() && !caps.hasDatabase && !profileOpt->user.isEmpty())
+            cachedSchemas << profileOpt->user;
+        schemaSelect_->setOptions(cachedSchemas, false);
         const QString preferredSch = !pendingSchema_.isEmpty() ? pendingSchema_
             : !caps.hasDatabase                                ? profileOpt->user
                                                                : QStringLiteral("public");
-        int schIdx = -1;
-        for (int i = 0; i < schemaSelect_->count(); ++i) {
-            if (schemaSelect_->itemData(i).toString().compare(preferredSch, Qt::CaseInsensitive) == 0) {
-                schIdx = i;
-                break;
+        QStringList initialSel;
+        if (!wholeConn) {
+            for (const QString &opt : cachedSchemas) {
+                if (!preferredSch.isEmpty() && opt.compare(preferredSch, Qt::CaseInsensitive) == 0) { initialSel << opt; break; }
             }
         }
-        schemaSelect_->setCurrentIndex(schIdx >= 0 ? schIdx : 0);
-        if (!pendingSchema_.isEmpty())
-            pendingSchema_.clear();
+        schemaSelect_->setSelectedValues(initialSel);
+        pendingSchema_.clear();
     } else {
         pendingSchema_.clear();
     }
 
     updateSummaryAndActions();
     if (autoLoadAfterScope_) {
-        const bool needDb = caps.hasDatabase && currentDatabaseName().isEmpty();
-        const bool needSchema = caps.hasSchema && currentSchemaName().isEmpty();
-        if (cached.isEmpty() && (needDb || needSchema)) {
-            loadScopeCatalog(caps.hasDatabase ? ScopeStage::Databases : ScopeStage::Schemas);
-        } else {
-            autoLoadAfterScope_ = false;
-            startLoadObjects();
-        }
+        const bool needDb = caps.hasDatabase && databaseSelect_->count() <= 1;
+        const bool needSchema = caps.hasSchema && schemaSelect_->options().isEmpty();
+        if (!wholeConn && cached.isEmpty() && (needDb || needSchema)) {
+            loadScopeCatalog(caps.hasDatabase ? ScopeStage::Databases : ScopeStage::Schemas, false);
+        } else { autoLoadAfterScope_ = false; startLoadObjects(); }
     }
 }
 
@@ -931,27 +891,16 @@ void BatchCompilePane::onDatabaseChanged() {
         return;
     }
     const QString activeDb = currentDatabaseName();
-    if (cachedNamespaces_) {
-        const auto cached = cachedNamespaces_(profileOpt->id);
-        QSignalBlocker schBlock(schemaSelect_);
-        schemaSelect_->clear();
-        for (const auto &ns : cached) {
-            if (ns.kind == QLatin1String("schema") && !ns.schema.isEmpty() &&
-                (activeDb.isEmpty() || ns.database == activeDb) &&
-                schemaSelect_->findData(ns.schema) < 0)
-                schemaSelect_->addItem(ns.schema, ns.schema);
-        }
-        if (schemaSelect_->count() == 0)
-            schemaSelect_->addItem(QStringLiteral("默认"), QString{});
-        updateSummaryAndActions();
-        if (schemaSelect_->itemData(0).toString().isEmpty() && !activeDb.isEmpty())
-            loadScopeCatalog(ScopeStage::Schemas);
-        return;
-    }
-    loadScopeCatalog(ScopeStage::Schemas);
+    const QStringList schemas = collectCachedSchemas(profileOpt->id, activeDb, true);
+    schemaSelect_->setOptions(schemas, true);
+    updateSummaryAndActions();
+    if (schemas.isEmpty() && !activeDb.isEmpty() && cachedNamespaces_)
+        loadScopeCatalog(ScopeStage::Schemas, true);
+    else if (!cachedNamespaces_ && !activeDb.isEmpty())
+        loadScopeCatalog(ScopeStage::Schemas, true);
 }
 
-void BatchCompilePane::loadScopeCatalog(ScopeStage stage) {
+void BatchCompilePane::loadScopeCatalog(ScopeStage stage, bool preserveSelection) {
     if (busy_ || externalBusy_)
         return;
     const auto id = currentProfileId();
@@ -963,6 +912,7 @@ void BatchCompilePane::loadScopeCatalog(ScopeStage stage) {
     activeCancel_ = quesail::cancellation();
     const auto cancel = activeCancel_;
     const QString dbName = currentDatabaseName();
+    const QStringList prevSchemas = currentSchemaNames();
     const auto driver = authed->driver;
     const NamespaceCaps caps = namespaceCapsForDriver(driver);
     if (!caps.hasDatabase && !caps.hasSchema)
@@ -1010,7 +960,7 @@ void BatchCompilePane::loadScopeCatalog(ScopeStage stage) {
         [sharedResult](const QString &err) { sharedResult->error = err; });
 
     connect(activeThread_, &QThread::finished, this,
-            [guarded, id, authed = *authed, caps, stage, dbName, sharedResult]() {
+            [guarded, id, authed = *authed, caps, stage, dbName, prevSchemas, preserveSelection, sharedResult]() {
                 if (!guarded)
                     return;
                 guarded->busy_ = false;
@@ -1035,22 +985,34 @@ void BatchCompilePane::loadScopeCatalog(ScopeStage stage) {
                 if (stage == ScopeStage::Databases) {
                     QSignalBlocker dbBlock(guarded->databaseSelect_);
                     guarded->databaseSelect_->clear();
+                    guarded->databaseSelect_->addItem(quesail::trText(QStringLiteral("全部数据库")), QString{});
                     for (const QString &dbItem : sharedResult->databases)
                         guarded->databaseSelect_->addItem(dbItem, dbItem);
-                    if (guarded->databaseSelect_->count() == 0 && !authed.database.isEmpty())
+                    if (sharedResult->databases.isEmpty() && !authed.database.isEmpty() &&
+                        guarded->databaseSelect_->findData(authed.database) < 0)
                         guarded->databaseSelect_->addItem(authed.database, authed.database);
-                    const QString preferredDb = !guarded->pendingDatabase_.isEmpty()
-                        ? guarded->pendingDatabase_
-                        : authed.database;
-                    guarded->pendingDatabase_.clear();
-                    int sel = guarded->databaseSelect_->findData(preferredDb);
-                    if (sel < 0)
-                        sel = 0;
-                    if (guarded->databaseSelect_->count() > 0)
+                    if (preserveSelection) {
+                        if (dbName.isEmpty()) {
+                            guarded->databaseSelect_->setCurrentIndex(0);
+                        } else {
+                            int sel = guarded->databaseSelect_->findData(dbName);
+                            if (sel < 0)
+                                sel = 0;
+                            guarded->databaseSelect_->setCurrentIndex(sel);
+                        }
+                    } else {
+                        const QString preferredDb = !guarded->pendingDatabase_.isEmpty()
+                            ? guarded->pendingDatabase_
+                            : authed.database;
+                        guarded->pendingDatabase_.clear();
+                        int sel = preferredDb.isEmpty() ? 0 : guarded->databaseSelect_->findData(preferredDb);
+                        if (sel < 0)
+                            sel = 0;
                         guarded->databaseSelect_->setCurrentIndex(sel);
+                    }
                     guarded->updateSummaryAndActions();
-                    if (caps.hasSchema && guarded->databaseSelect_->count() > 0) {
-                        guarded->loadScopeCatalog(ScopeStage::Schemas);
+                    if (caps.hasSchema && (!preserveSelection || !guarded->currentDatabaseName().isEmpty())) {
+                        guarded->loadScopeCatalog(ScopeStage::Schemas, preserveSelection);
                         return;
                     }
                     guarded->statusLabel_->setText(quesail::trText(QStringLiteral("范围已就绪，点击“加载对象”检索可编译对象")));
@@ -1061,40 +1023,34 @@ void BatchCompilePane::loadScopeCatalog(ScopeStage stage) {
                         return;
                     }
                 } else {
-                    QSignalBlocker schBlock(guarded->schemaSelect_);
-                    guarded->schemaSelect_->clear();
-                    if (sharedResult->schemas.isEmpty()) {
-                        guarded->schemaSelect_->addItem(QStringLiteral("默认"), QString{});
-                        guarded->schemaSelect_->setEnabled(false);
+                    if (preserveSelection) {
+                        guarded->schemaSelect_->setOptions(sharedResult->schemas, false);
+                        if (!prevSchemas.isEmpty()) {
+                            QStringList keep;
+                            for (const QString &prev : prevSchemas) {
+                                for (const QString &opt : sharedResult->schemas) {
+                                    if (opt.compare(prev, Qt::CaseInsensitive) == 0 && !keep.contains(opt)) {
+                                        keep << opt;
+                                        break;
+                                    }
+                                }
+                            }
+                            guarded->schemaSelect_->setSelectedValues(keep);
+                        }
                     } else {
-                        for (const QString &schItem : sharedResult->schemas)
-                            guarded->schemaSelect_->addItem(schItem, schItem);
-                        guarded->schemaSelect_->setEnabled(true);
+                        guarded->schemaSelect_->setOptions(sharedResult->schemas, false);
                         const QString preferred = !guarded->pendingSchema_.isEmpty() ? guarded->pendingSchema_
                             : !caps.hasDatabase                                      ? authed.user
                                                                                      : QStringLiteral("public");
                         guarded->pendingSchema_.clear();
-                        int sel = -1;
-                        for (int i = 0; i < guarded->schemaSelect_->count(); ++i) {
-                            if (guarded->schemaSelect_->itemData(i).toString().compare(preferred, Qt::CaseInsensitive) == 0) {
-                                sel = i;
+                        QStringList initialSel;
+                        for (const QString &opt : sharedResult->schemas) {
+                            if (!preferred.isEmpty() && opt.compare(preferred, Qt::CaseInsensitive) == 0) {
+                                initialSel << opt;
                                 break;
                             }
                         }
-                        if (sel < 0) {
-                            for (int i = 0; i < guarded->schemaSelect_->count(); ++i) {
-                                quesail::CatalogNode probe;
-                                probe.kind = QStringLiteral("schema");
-                                probe.schema = guarded->schemaSelect_->itemData(i).toString();
-                                if (!quesail::isSystemCatalogNode(authed.driver, probe)) {
-                                    sel = i;
-                                    break;
-                                }
-                            }
-                        }
-                        if (sel < 0)
-                            sel = 0;
-                        guarded->schemaSelect_->setCurrentIndex(sel);
+                        guarded->schemaSelect_->setSelectedValues(initialSel);
                     }
                     guarded->statusLabel_->setText(quesail::trText(QStringLiteral("范围已就绪，点击“加载对象”检索可编译对象")));
                     guarded->updateSummaryAndActions();
@@ -1118,20 +1074,7 @@ void BatchCompilePane::startLoadObjects() {
         return;
 
     const QString dbName = currentDatabaseName();
-    const QString schema = currentSchemaName();
-    const NamespaceCaps caps = namespaceCapsForDriver(authed->driver);
-    if (caps.hasDatabase && dbName.isEmpty() && databaseSelect_->count() == 1 &&
-        databaseSelect_->itemData(0).toString().isEmpty()) {
-        autoLoadAfterScope_ = true;
-        loadScopeCatalog(ScopeStage::Databases);
-        return;
-    }
-    if (caps.hasSchema && schema.isEmpty() && schemaSelect_->count() == 1 &&
-        schemaSelect_->itemData(0).toString().isEmpty()) {
-        autoLoadAfterScope_ = true;
-        loadScopeCatalog(ScopeStage::Schemas);
-        return;
-    }
+    const QStringList schemas = currentSchemaNames();
     const bool includeSystem = includeSystemCheck_->isChecked();
 
     busy_ = true;
@@ -1144,16 +1087,13 @@ void BatchCompilePane::startLoadObjects() {
     const QPointer<BatchCompilePane> guarded(this);
     activeThread_ = quesail::ui::createGuardedThread(
         "batch-compile-load",
-        [profile = *authed, dbName, schema, includeSystem, cancel, resultPtr]() mutable {
-            if (!dbName.isEmpty() && !quesail::usesSchemaAtConnection(profile.driver))
-                profile.database = dbName;
-            auto db = quesail::connectDatabase(profile);
-            *resultPtr = quesail::loadCompilableObjects(
-                *db, profile, dbName, schema, QString{}, false, includeSystem, cancel);
+        [profile = *authed, dbName, schemas, includeSystem, cancel, resultPtr]() mutable {
+            *resultPtr = quesail::loadCompilableObjectsInScope(
+                profile, dbName, schemas, QString{}, false, includeSystem, cancel);
         },
         [resultPtr](const QString &err) { resultPtr->error = err; });
 
-    connect(activeThread_, &QThread::finished, this, [guarded, id, dbName, schema, resultPtr]() {
+    connect(activeThread_, &QThread::finished, this, [guarded, id, dbName, schemas, resultPtr]() {
         if (!guarded)
             return;
         guarded->busy_ = false;
@@ -1172,7 +1112,7 @@ void BatchCompilePane::startLoadObjects() {
         }
         guarded->loadedProfileId_ = id;
         guarded->loadedDatabase_ = dbName;
-        guarded->loadedSchema_ = schema;
+        guarded->loadedSchemas_ = schemas;
         guarded->profileId = id;
         guarded->database = dbName;
         guarded->lastBatchSummary_.clear();
@@ -1217,7 +1157,7 @@ void BatchCompilePane::startCompile(bool onlyInvalid) {
     auto outcome = std::make_shared<quesail::BatchCompileObjectsResult>();
     const QPointer<BatchCompilePane> guarded(this);
     const QString scopeDb = loadedDatabase_;
-    const QString scopeSchema = loadedSchema_;
+    const QStringList scopeSchemas = loadedSchemas_;
 
     activeThread_ = quesail::ui::createGuardedThread(
         "batch-compile-exec",
@@ -1252,7 +1192,7 @@ void BatchCompilePane::startCompile(bool onlyInvalid) {
             ++outcome->failed;
         });
 
-    connect(activeThread_, &QThread::finished, this, [guarded, id, scopeDb, scopeSchema, outcome]() {
+    connect(activeThread_, &QThread::finished, this, [guarded, id, scopeDb, scopeSchemas, outcome]() {
         if (!guarded)
             return;
         guarded->busy_ = false;
@@ -1282,11 +1222,27 @@ void BatchCompilePane::startCompile(bool onlyInvalid) {
                       .arg(outcome->succeeded).arg(outcome->failed));
 
         if (guarded->onObjectsCompiled_) {
-            quesail::CatalogNode scope;
-            scope.kind = QStringLiteral("schema");
-            scope.database = scopeDb;
-            scope.schema = scopeSchema;
-            guarded->onObjectsCompiled_(id, scope);
+            QSet<QString> refreshed;
+            for (const auto &item : outcome->items) {
+                const QString k = item.node.database + QLatin1Char('|') + item.node.schema;
+                if (refreshed.contains(k))
+                    continue;
+                refreshed.insert(k);
+                quesail::CatalogNode scope;
+                scope.kind = QStringLiteral("schema");
+                scope.database = item.node.database.isEmpty() ? scopeDb : item.node.database;
+                scope.schema = item.node.schema;
+                guarded->onObjectsCompiled_(id, scope);
+            }
+            if (refreshed.isEmpty() && !scopeSchemas.isEmpty()) {
+                for (const QString &sch : scopeSchemas) {
+                    quesail::CatalogNode scope;
+                    scope.kind = QStringLiteral("schema");
+                    scope.database = scopeDb;
+                    scope.schema = sch;
+                    guarded->onObjectsCompiled_(id, scope);
+                }
+            }
         }
     });
     connect(activeThread_, &QThread::finished, activeThread_, &QObject::deleteLater);
@@ -1323,6 +1279,9 @@ void BatchCompilePane::onRowSelectionChanged() {
     if (!row) {
         diagObjectLabel_->clear();
         diagText_->setPlainText(lastBatchSummary_);
+        quesail::ui::refreshClickableCompileErrorLinks(diagText_);
+        if (openErrorButton_)
+            openErrorButton_->setEnabled(false);
         openSqlButton_->setEnabled(false);
         copyDiagButton_->setEnabled(!diagText_->toPlainText().trimmed().isEmpty());
         return;
@@ -1330,20 +1289,46 @@ void BatchCompilePane::onRowSelectionChanged() {
     diagObjectLabel_->setText(row->node.schema.isEmpty()
                                   ? row->node.name
                                   : row->node.schema + QLatin1Char('.') + row->node.name);
-    diagText_->setPlainText(formatDiagnosticsBody(*row));
+    diagText_->setPlainText(quesail::ui::formatBatchCompileDiagnosticsBody(
+        row->node, statusDisplayText(*row), row->sql, row->error, row->diagnostics));
+    quesail::ui::refreshClickableCompileErrorLinks(diagText_);
+    if (openErrorButton_)
+        openErrorButton_->setEnabled(!externalBusy_);
     openSqlButton_->setEnabled(!row->sql.isEmpty() && !externalBusy_);
     copyDiagButton_->setEnabled(!diagText_->toPlainText().trimmed().isEmpty());
 }
 
+void BatchCompilePane::openCurrentRowAtLocation(int line, int column) {
+    const QModelIndex current = objectTable_->currentIndex();
+    const CompileRow *row = current.isValid() ? objectModel_->rowAtVisible(current.row()) : nullptr;
+    if (!row)
+        return;
+    const QString id = loadedProfileId_.isEmpty() ? currentProfileId() : loadedProfileId_;
+    if (id.isEmpty())
+        return;
+    if (openObjectAtLocation_)
+        openObjectAtLocation_(id, row->node, line, column);
+    else if (openObject_)
+        openObject_(id, row->node);
+}
+
 void BatchCompilePane::onTableDoubleClicked(const QModelIndex &index) {
-    if (!index.isValid() || !openObject_)
+    if (!index.isValid() || (!openObject_ && !openObjectAtLocation_))
         return;
     const CompileRow *row = objectModel_->rowAtVisible(index.row());
     if (!row)
         return;
     const QString id = loadedProfileId_.isEmpty() ? currentProfileId() : loadedProfileId_;
-    if (!id.isEmpty())
+    if (id.isEmpty())
+        return;
+    const QString errText = !row->error.isEmpty() ? row->error : row->diagnostics;
+    const auto locs = quesail::ui::parseCompileErrorLocations(errText);
+    if (!locs.isEmpty() && openObjectAtLocation_)
+        openObjectAtLocation_(id, row->node, locs.first().line, locs.first().column);
+    else if (openObject_)
         openObject_(id, row->node);
+    else if (openObjectAtLocation_)
+        openObjectAtLocation_(id, row->node, 0, 0);
 }
 
 void BatchCompilePane::onTableContextMenu(const QPoint &pos) {
@@ -1382,16 +1367,12 @@ void BatchCompilePane::openSelectedCompileSql() {
 
 void BatchCompilePane::applyNamespaceVisibility(const std::optional<quesail::ConnectionProfile> &profileOpt) {
     const NamespaceCaps caps = profileOpt ? namespaceCapsForDriver(profileOpt->driver) : NamespaceCaps{true, true};
-    if (dbLabel_)
-        dbLabel_->setVisible(caps.hasDatabase);
-    if (databaseSelect_)
-        databaseSelect_->setVisible(caps.hasDatabase);
-    if (schemaLabel_)
-        schemaLabel_->setVisible(caps.hasSchema);
-    if (schemaSelect_)
-        schemaSelect_->setVisible(caps.hasSchema);
-    if (refreshScopeButton_)
-        refreshScopeButton_->setVisible(caps.hasDatabase || caps.hasSchema);
+    if (dbLabel_) dbLabel_->setVisible(caps.hasDatabase);
+    if (databaseSelect_) databaseSelect_->setVisible(caps.hasDatabase);
+    if (clearDatabaseButton_) clearDatabaseButton_->setVisible(caps.hasDatabase);
+    if (schemaLabel_) schemaLabel_->setVisible(caps.hasSchema);
+    if (schemaSelect_) schemaSelect_->setVisible(caps.hasSchema);
+    if (refreshScopeButton_) refreshScopeButton_->setVisible(caps.hasDatabase || caps.hasSchema);
     if (objectTable_) {
         objectTable_->setColumnHidden(2, !caps.hasDatabase);
         objectTable_->setColumnHidden(3, !caps.hasSchema);
@@ -1412,8 +1393,9 @@ void BatchCompilePane::updateSummaryAndActions() {
 
     connectionSelect_->setEnabled(interactive && anyConn);
     databaseSelect_->setEnabled(interactive && anyConn && caps.hasDatabase && databaseSelect_->count() > 0);
-    schemaSelect_->setEnabled(interactive && anyConn && caps.hasSchema && schemaSelect_->count() > 0 &&
-                              !schemaSelect_->itemData(0).toString().isEmpty());
+    if (clearDatabaseButton_)
+        clearDatabaseButton_->setEnabled(interactive && anyConn && caps.hasDatabase && !currentDatabaseName().isEmpty());
+    schemaSelect_->setEnabled(interactive && anyConn && caps.hasSchema);
     includeSystemCheck_->setEnabled(interactive && anyConn);
     refreshScopeButton_->setEnabled(interactive && anyConn && (caps.hasDatabase || caps.hasSchema));
     loadButton_->setEnabled(interactive && anyConn);
@@ -1467,11 +1449,29 @@ QString BatchCompilePane::currentDatabaseName() const {
     return databaseSelect_ ? databaseSelect_->currentData().toString().trimmed() : QString{};
 }
 
-QString BatchCompilePane::currentSchemaName() const {
+QStringList BatchCompilePane::currentSchemaNames() const {
     const auto p = findProfile(currentProfileId());
     if (p && !namespaceCapsForDriver(p->driver).hasSchema)
         return {};
-    return schemaSelect_ ? schemaSelect_->currentData().toString().trimmed() : QString{};
+    return schemaSelect_ ? schemaSelect_->selectedValues() : QStringList{};
+}
+
+QStringList BatchCompilePane::collectCachedSchemas(const QString &profileId,
+                                                   const QString &activeDb,
+                                                   bool hasDatabase) const {
+    QStringList out;
+    if (!cachedNamespaces_ || profileId.isEmpty())
+        return out;
+    const auto cached = cachedNamespaces_(profileId);
+    for (const auto &ns : cached) {
+        if (ns.kind != QLatin1String("schema") || ns.schema.isEmpty())
+            continue;
+        if (hasDatabase && !activeDb.isEmpty() && ns.database != activeDb)
+            continue;
+        if (!out.contains(ns.schema))
+            out << ns.schema;
+    }
+    return out;
 }
 
 QVector<quesail::CatalogNode> BatchCompilePane::selectedTableNodes() const {
