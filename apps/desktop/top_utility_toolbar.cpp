@@ -13,6 +13,7 @@
 #include <QPixmap>
 #include <QSettings>
 #include <QStyle>
+#include <QStyleOptionToolButton>
 #include <QToolButton>
 #include <cmath>
 
@@ -258,11 +259,14 @@ public:
             return QSize(objectName() == QLatin1String("utilityExpandToggle") ? 24 : 26, 28);
         }
         const int iconW = icon().isNull() ? 0 : iconSize().width();
-        const QFontMetrics fm(font());
+        QFont f = font();
+        if (property("utilityPill").toBool())
+            f.setWeight(QFont::DemiBold);
+        const QFontMetrics fm(f);
         const int textW = text().isEmpty() ? 0 : qMax(fm.horizontalAdvance(text()), fm.boundingRect(text()).width());
         const int iconTextGap = (iconW > 0 && textW > 0) ? 4 : 0;
-        const int hPad = property("utilityPill").toBool() ? 14 : 10;
-        return QSize(iconW + iconTextGap + textW + hPad, 28);
+        const int hPad = property("utilityPill").toBool() ? 16 : 10;
+        return QSize(iconW + iconTextGap + textW + hPad + 2, 28);
     }
 
     QSize minimumSizeHint() const override { return sizeHint(); }
@@ -272,15 +276,49 @@ public:
         const QColor fg = overrideColor.isValid()
             ? overrideColor
             : (active_ ? QColor(c.textPrimary) : QColor(c.textPrimary));
+        fgColor_ = fg;
         setIcon(QIcon(renderUtilityGlyph(glyph_, fg, 18)));
+        update();
     }
 
 protected:
-    void paintEvent(QPaintEvent *event) override {
-        QToolButton::paintEvent(event);
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+
+        QStyleOptionToolButton opt;
+        initStyleOption(&opt);
+        opt.text.clear();
+        opt.icon = QIcon();
+        opt.features &= ~QStyleOptionToolButton::MenuButtonPopup;
+        if (style())
+            style()->drawComplexControl(QStyle::CC_ToolButton, &opt, &p, this);
+
+        const bool iconOnly = (toolButtonStyle() == Qt::ToolButtonIconOnly) || text().isEmpty();
+        const QSize icSz = icon().isNull() ? QSize(0, 0) : iconSize();
+        QFont f = font();
+        if (property("utilityPill").toBool())
+            f.setWeight(QFont::DemiBold);
+        p.setFont(f);
+        const QFontMetrics fm(f);
+        const int textW = iconOnly ? 0 : qMax(fm.horizontalAdvance(text()), fm.boundingRect(text()).width());
+        const int gap = (!iconOnly && icSz.width() > 0 && textW > 0) ? 4 : 0;
+        const int totalW = icSz.width() + gap + textW;
+        int x = (width() - totalW) / 2;
+
+        if (icSz.width() > 0) {
+            const int iy = (height() - icSz.height()) / 2;
+            const QIcon::Mode mode = isEnabled() ? QIcon::Normal : QIcon::Disabled;
+            icon().paint(&p, QRect(x, iy, icSz.width(), icSz.height()), Qt::AlignCenter, mode, QIcon::Off);
+            x += icSz.width() + gap;
+        }
+        if (!iconOnly && textW > 0) {
+            const auto &c = quesail::activeThemeSpec().colors;
+            const QColor fg = fgColor_.isValid() ? fgColor_ : QColor(c.textPrimary);
+            p.setPen(isEnabled() ? fg : QColor(c.textDisabled));
+            p.drawText(QRect(x, 0, textW + 2, height()), Qt::AlignVCenter | Qt::AlignLeft, text());
+        }
         if (active_ && !property("utilityPill").toBool()) {
-            QPainter p(this);
-            p.setRenderHint(QPainter::Antialiasing, true);
             const auto &c = quesail::activeThemeSpec().colors;
             const QColor dot = dotColor_.isValid() ? dotColor_ : QColor(c.accent);
             p.setPen(Qt::NoPen);
@@ -293,6 +331,7 @@ private:
     UtilityGlyph glyph_;
     bool active_ = false;
     QColor dotColor_;
+    QColor fgColor_;
 };
 
 } // namespace
