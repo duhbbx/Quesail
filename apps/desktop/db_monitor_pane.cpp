@@ -1025,12 +1025,12 @@ void DbMonitorPane::startRefresh(bool fromTimer) {
                     ? quesail::trText(QStringLiteral("认证失败，已自动暂停刷新以避免触发安全风控：%1")).arg(result->error)
                     : quesail::trText(QStringLiteral("连续采样失败 3 次，已自动暂停刷新：%1")).arg(result->error);
             }
-            self->statusLabel_->setText(quesail::trText(QStringLiteral("采样失败: %1")).arg(elideText(msg, 80)));
+            quesail::ui::setStatusLabelText(self->statusLabel_, quesail::trText(QStringLiteral("采样失败: %1")).arg(elideText(msg, 80)), quesail::ui::StatusTone::Error);
             self->warningLabel_->setText(msg);
             self->warningBar_->show();
         } else if (result->snapshot) {
             if (result->snapshot->cancelled) {
-                self->statusLabel_->setText(QStringLiteral("已取消采样"));
+                quesail::ui::setStatusLabelText(self->statusLabel_, QStringLiteral("已取消采样"), quesail::ui::StatusTone::Warning);
             } else {
                 self->consecutiveErrors_ = 0;
                 self->autoPausedByErrors_ = false;
@@ -1224,12 +1224,12 @@ void DbMonitorPane::requestTerminateSession(bool queryOnly) {
 
         const QString err = !res->exceptionError.isEmpty() ? res->exceptionError : res->message;
         if (!err.isEmpty()) {
-            self->statusLabel_->setText(QStringLiteral("操作失败"));
+            quesail::ui::setStatusLabelText(self->statusLabel_, QStringLiteral("操作失败"), quesail::ui::StatusTone::Error);
             quesail::ui::MessageDialog::warning(self, QStringLiteral("会话操作失败"), err);
             self->updateActionStates();
             return;
         }
-        self->statusLabel_->setText(quesail::trText(QStringLiteral("已向会话 %1 发送终止指令")).arg(sid));
+        quesail::ui::setStatusLabelText(self->statusLabel_, quesail::trText(QStringLiteral("已向会话 %1 发送终止指令")).arg(sid), quesail::ui::StatusTone::Success);
         self->updateActionStates();
         self->startRefresh(false);
     });

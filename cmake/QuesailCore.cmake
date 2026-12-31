@@ -200,6 +200,7 @@ set(quesail_core_sources
     src/core/generation_configuration.cpp
     src/core/generation_regex.cpp
     src/core/generation_rules.cpp
+    src/core/data_generation_helpers.cpp
     src/core/mysql_event_design.cpp
     src/core/mysql_trigger_design.cpp
     src/core/namespace_design.cpp
@@ -283,6 +284,7 @@ set(quesail_core_sources
     src/core/table_design_impact.cpp
     src/core/table_design_rename.cpp
     src/core/table_metadata.cpp
+    src/core/table_column_type_meta.cpp
     src/core/table_metadata_vendors.cpp
     src/core/partition_spec.cpp
     src/core/partition_metadata.cpp
@@ -434,6 +436,7 @@ set(quesail_core_sources
     src/core/automation_pipeline_orchestration.cpp
     src/core/bi_dashboard.cpp
     src/core/chart_model.cpp
+    src/core/chart_svg.cpp
     src/core/cloud_auth.cpp
     src/core/vault_secret_client.cpp
     src/core/column_lineage.cpp
@@ -640,7 +643,7 @@ set_source_files_properties(src/core/i18n.cpp PROPERTIES
     COMPILE_DEFINITIONS "QUESAIL_BUILD_I18N_DIR=\"${quesail_i18n_out_dir}\";QUESAIL_SOURCE_I18N_DIR=\"${CMAKE_SOURCE_DIR}/resources/i18n\"")
 
 if(NOT QUESAIL_ENABLE_COVERAGE AND APPLE AND CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
-    set_property(SOURCE src/core/chart_model.cpp APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:-O2>")
+    set_property(SOURCE src/core/chart_model.cpp src/core/chart_svg.cpp APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:-O2>")
 endif()
 
 if(TARGET ZLIB::ZLIB)
@@ -657,6 +660,7 @@ if(QUESAIL_ENABLE_PCH)
         src/core/version.cpp
         src/core/i18n.cpp
         src/core/chart_model.cpp
+        src/core/chart_svg.cpp
         src/core/xlsx_codec.cpp
         src/core/grid_analytics.cpp
         src/core/result_profiler.cpp

@@ -19,6 +19,14 @@ struct SymbolInfo;
 
 namespace quesail::ui {
 
+bool isNavigableSourceObjectKind(const QString &kind);
+std::optional<quesail::MetadataObject> findCachedRoutineOrSourceObject(
+    const quesail::MetadataSnapshotPtr &primary,
+    const QVector<quesail::MetadataSnapshotPtr> &related,
+    const QString &diagnosticSchema,
+    const QString &identSchema,
+    const QString &identObject,
+    bool exactCase);
 DiagnosticCard::ObjectPreview buildMetadataObjectHoverPreview(const quesail::MetadataObject &obj);
 DiagnosticCard::ObjectPreview buildLocalSymbolObjectHoverPreview(const quesail::sql::compiler::SymbolInfo &info);
 DiagnosticCard::ObjectPreview buildColumnHoverPreview(const quesail::sql::compiler::SymbolInfo &info,

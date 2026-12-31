@@ -3,6 +3,7 @@
 #include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "export_paths.hpp"
+#include "quesail/operation_timing.hpp"
 #include "theme_style.hpp"
 #include "ui_perf_monitor.hpp"
 
@@ -254,11 +255,13 @@ private:
 MemoryMonitorDialog::MemoryMonitorDialog(SnapshotCollector collectWorkspace,
                                          CleanupAction clearInactiveResults,
                                          CleanupAction clearMetadataCache,
-                                         QWidget *parent)
+                                         QWidget *parent,
+                                         CleanupAction refreshCurrentMetadata)
     : QDialog(parent),
       collectWorkspace_(std::move(collectWorkspace)),
       clearInactiveResults_(std::move(clearInactiveResults)),
-      clearMetadataCache_(std::move(clearMetadataCache)) {
+      clearMetadataCache_(std::move(clearMetadataCache)),
+      refreshCurrentMetadata_(std::move(refreshCurrentMetadata)) {
     setObjectName("memoryMonitorDialog");
     setWindowTitle("内存监控与性能诊断");
     resize(920, 660);
@@ -488,6 +491,73 @@ MemoryMonitorDialog::MemoryMonitorDialog(SnapshotCollector collectWorkspace,
             statusLabel_->setText(quesail::trText(QStringLiteral("已复制界面流畅度报告到剪贴板")));
     });
     tabs_->addTab(smoothPage, quesail::trText(QStringLiteral("界面流畅度")));
+
+    // Tab 5: Metadata cache scopes & redacted trace log
+    auto *metaPage = new QWidget(tabs_);
+    auto *metaLayout = new QVBoxLayout(metaPage);
+    metaLayout->setContentsMargins(10, 10, 10, 10);
+    metaLayout->setSpacing(8);
+
+    auto *metaHeader = new QHBoxLayout;
+    metadataSummary_ = new QLabel(metaPage);
+    metadataSummary_->setObjectName(QStringLiteral("metadataCacheSummaryLabel"));
+    metadataSummary_->setTextFormat(Qt::PlainText);
+    metadataSummary_->setWordWrap(true);
+    metaHeader->addWidget(metadataSummary_, 1);
+    refreshCurrentMetadataButton_ = new quesail::ui::Button(
+        quesail::trText(QStringLiteral("刷新当前页签元数据")), QStringLiteral("refreshCurrentMetadataCacheButton"));
+    refreshCurrentMetadataButton_->setEnabled(bool(refreshCurrentMetadata_));
+    copyMetadataTraceButton_ = new quesail::ui::Button(
+        quesail::trText(QStringLiteral("复制诊断日志")), QStringLiteral("copyMetadataTraceButton"));
+    metaHeader->addWidget(refreshCurrentMetadataButton_);
+    metaHeader->addWidget(copyMetadataTraceButton_);
+    metaLayout->addLayout(metaHeader);
+
+    metadataScopesTable_ = new QTableWidget(0, 6, metaPage);
+    metadataScopesTable_->setObjectName(QStringLiteral("metadataScopesTable"));
+    metadataScopesTable_->setHorizontalHeaderLabels(QStringList{
+        quesail::trText(QStringLiteral("连接")),
+        quesail::trText(QStringLiteral("数据库类型")),
+        quesail::trText(QStringLiteral("库 / Schema")),
+        quesail::trText(QStringLiteral("对象 / 列")),
+        quesail::trText(QStringLiteral("状态 / 剩余有效期")),
+        quesail::trText(QStringLiteral("估算占用"))});
+    metadataScopesTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
+    metadataScopesTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Interactive);
+    metadataScopesTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    metadataScopesTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Interactive);
+    metadataScopesTable_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Interactive);
+    metadataScopesTable_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Interactive);
+    metadataScopesTable_->setColumnWidth(0, 150);
+    metadataScopesTable_->setColumnWidth(1, 110);
+    metadataScopesTable_->setColumnWidth(3, 100);
+    metadataScopesTable_->setColumnWidth(4, 140);
+    metadataScopesTable_->setColumnWidth(5, 95);
+    metadataScopesTable_->verticalHeader()->setVisible(false);
+    metadataScopesTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    metadataScopesTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    metadataScopesTable_->setAlternatingRowColors(true);
+    metaLayout->addWidget(metadataScopesTable_, 1);
+
+    auto *traceLabel = new QLabel(quesail::trText(QStringLiteral("最近元数据事件日志")), metaPage);
+    metaLayout->addWidget(traceLabel);
+    metadataTraceView_ = new QPlainTextEdit(metaPage);
+    metadataTraceView_->setObjectName(QStringLiteral("metadataTraceView"));
+    metadataTraceView_->setReadOnly(true);
+    metadataTraceView_->setMaximumHeight(140);
+    metaLayout->addWidget(metadataTraceView_);
+
+    connect(refreshCurrentMetadataButton_, &QToolButton::clicked, this, [this] {
+        if (refreshCurrentMetadata_)
+            statusLabel_->setText(refreshCurrentMetadata_());
+        refreshOverview();
+    });
+    connect(copyMetadataTraceButton_, &QToolButton::clicked, this, [this] {
+        if (auto *cb = QApplication::clipboard())
+            cb->setText(metadataTraceView_->toPlainText());
+        statusLabel_->setText(quesail::trText(QStringLiteral("已复制元数据诊断日志到剪贴板")));
+    });
+    tabs_->addTab(metaPage, quesail::trText(QStringLiteral("元数据缓存")));
 
     auto *footer = new QHBoxLayout;
     footer->addStretch();
@@ -754,6 +824,45 @@ void MemoryMonitorDialog::applyOverview(const quesail::ProcessMemoryInfo &proces
     }
     if (suppressBreakdown)
         breakdownTable_->setUpdatesEnabled(true);
+
+    if (metadataScopesTable_ && metadataSummary_ && metadataTraceView_) {
+        const auto &scopes = workspace.metadataScopes;
+        int totalObjs = 0;
+        qint64 totalBytes = 0;
+        for (const auto &s : scopes) {
+            totalObjs += s.objectCount;
+            totalBytes += s.estimatedBytes;
+        }
+        metadataSummary_->setText(
+            quesail::trText(QStringLiteral("已缓存 %1 个作用域 · %2 个对象 · 估算占用 %3"))
+                .arg(scopes.size())
+                .arg(totalObjs)
+                .arg(formatBytes(totalBytes)));
+        const bool suppressMeta = metadataScopesTable_->updatesEnabled();
+        if (suppressMeta)
+            metadataScopesTable_->setUpdatesEnabled(false);
+        metadataScopesTable_->setRowCount(scopes.size());
+        for (int i = 0; i < scopes.size(); ++i) {
+            const auto &s = scopes.at(i);
+            const QString scopeName = (!s.database.isEmpty() && !s.schema.isEmpty())
+                ? (s.database + QLatin1Char('.') + s.schema)
+                : (!s.database.isEmpty() ? s.database : (!s.schema.isEmpty() ? s.schema : QStringLiteral("-")));
+            const QString ttlText = s.remainingTtlSec > 0
+                ? quesail::trText(QStringLiteral("%1（剩余 %2s）")).arg(s.state).arg(s.remainingTtlSec)
+                : s.state;
+            setTableCellText(metadataScopesTable_, i, 0, s.connection);
+            setTableCellText(metadataScopesTable_, i, 1, s.driver);
+            setTableCellText(metadataScopesTable_, i, 2, scopeName);
+            setTableCellText(metadataScopesTable_, i, 3, QStringLiteral("%1 / %2").arg(s.objectCount).arg(s.columnCount));
+            setTableCellText(metadataScopesTable_, i, 4, ttlText);
+            setTableCellText(metadataScopesTable_, i, 5, s.estimatedBytes > 0 ? formatBytes(s.estimatedBytes) : QStringLiteral("-"));
+        }
+        if (suppressMeta)
+            metadataScopesTable_->setUpdatesEnabled(true);
+        const auto traces = quesail::recentMetadataTraceEvents(64);
+        metadataTraceView_->setPlainText(
+            traces.isEmpty() ? quesail::trText(QStringLiteral("尚无元数据事件记录")) : traces.join(QLatin1Char('\n')));
+    }
 
     updateTargetChoices(bridges);
     updateDiagnosticsGuide(bridges);

@@ -1,5 +1,7 @@
 #include "editor.hpp"
+#include "metadata_status.hpp"
 #include "editor_internal.hpp"
+#include "editor_completion_popup.hpp"
 #include "editor_smart_indent.hpp"
 #include "quesail/search_index.hpp"
 #include "components.hpp"
@@ -16,14 +18,18 @@
 #include "quesail/sql/compiler/workspace_index.hpp"
 #include "quesail/sql/compiler/symbol_graph.hpp"
 #include "quesail/sql_editor_helpers.hpp"
+#include <QAction>
 #include <QApplication>
 #include <QClipboard>
+#include <QContextMenuEvent>
 #include <QInputDialog>
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QLabel>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QScopedValueRollback>
+#include <QScrollBar>
 #include <QSignalBlocker>
 #include <QStyle>
 #include <QTextBlock>
@@ -34,17 +40,154 @@
 namespace {
 class StatusLanguageRefreshFilter final : public QObject {
 public:
-  StatusLanguageRefreshFilter(QObject *parent, std::function<void()> onLanguageChange)
-      : QObject(parent), onLanguageChange_(std::move(onLanguageChange)) {}
+  StatusLanguageRefreshFilter(QObject *parent,
+                              std::function<void()> onLanguageChange,
+                              std::function<void()> onRefresh,
+                              std::function<MetadataAvailabilityInfo()> getMeta)
+      : QObject(parent),
+        onLanguageChange_(std::move(onLanguageChange)),
+        onRefresh_(std::move(onRefresh)),
+        getMeta_(std::move(getMeta)) {}
   bool eventFilter(QObject *watched, QEvent *event) override {
-    if (event && event->type() == QEvent::LanguageChange && onLanguageChange_)
+    if (!event)
+      return QObject::eventFilter(watched, event);
+    if (event->type() == QEvent::LanguageChange && onLanguageChange_) {
       onLanguageChange_();
+    } else if (event->type() == QEvent::MouseButtonRelease) {
+      auto *me = static_cast<QMouseEvent *>(event);
+      auto *widget = qobject_cast<QWidget *>(watched);
+      if (me->button() == Qt::LeftButton && widget && widget->rect().contains(me->pos()) &&
+          getMeta_ && getMeta_().canForceRefresh && onRefresh_) {
+        onRefresh_();
+        return true;
+      }
+    } else if (event->type() == QEvent::ContextMenu) {
+      auto *widget = qobject_cast<QWidget *>(watched);
+      if (widget && getMeta_) {
+        const auto meta = getMeta_();
+        if (meta.canForceRefresh || !meta.diagnosticReport.isEmpty()) {
+          quesail::ui::ContextMenu menu(widget);
+          auto *refreshAct = quesail::ui::addIconAction(
+              menu, quesail::ui::QuickActionIcon::Refresh,
+              quesail::trText(QStringLiteral("刷新当前元数据")));
+          refreshAct->setEnabled(meta.canForceRefresh);
+          QObject::connect(refreshAct, &QAction::triggered, widget, [this] {
+            if (onRefresh_)
+              onRefresh_();
+          });
+          auto *copyAct = quesail::ui::addIconAction(
+              menu, quesail::ui::QuickActionIcon::Copy,
+              quesail::trText(QStringLiteral("复制元数据诊断信息")));
+          copyAct->setEnabled(!meta.diagnosticReport.isEmpty());
+          QObject::connect(copyAct, &QAction::triggered, widget, [report = meta.diagnosticReport] {
+            if (auto *cb = QApplication::clipboard())
+              cb->setText(report);
+          });
+          auto *cme = static_cast<QContextMenuEvent *>(event);
+          menu.exec(cme->globalPos());
+          return true;
+        }
+      }
+    }
     return QObject::eventFilter(watched, event);
   }
 private:
   std::function<void()> onLanguageChange_;
+  std::function<void()> onRefresh_;
+  std::function<MetadataAvailabilityInfo()> getMeta_;
 };
 } // namespace
+
+EditorSnapshotMatch classifyEditorMetadataSnapshot(
+    const quesail::MetadataSnapshot &snapshot,
+    quesail::DatabaseKind kind,
+    const QString &database,
+    const QString &schema) {
+  const bool dbExact = snapshot.database == database;
+  const bool dbCaseMatch = !dbExact && !snapshot.caseSensitive &&
+                           snapshot.database.compare(database, Qt::CaseInsensitive) == 0;
+  if (!dbExact && !dbCaseMatch)
+    return EditorSnapshotMatch::Reject;
+  if (snapshot.schema == schema)
+    return dbExact ? EditorSnapshotMatch::Exact : EditorSnapshotMatch::CompletionOnlyFallback;
+  if (!schema.isEmpty() && snapshot.schema.isEmpty() &&
+      quesail::metadataSnapshotCoversSchema(snapshot, schema))
+    return EditorSnapshotMatch::CompletionOnlyFallback;
+  if (!schema.isEmpty() && snapshot.schema.compare(schema, Qt::CaseInsensitive) == 0)
+    return EditorSnapshotMatch::CompletionOnlyFallback;
+  if (schema.isEmpty() && !snapshot.schema.isEmpty()) {
+    const QString defSchema = quesail::defaultMetadataSchemaForDriver(kind);
+    if (!defSchema.isEmpty() && snapshot.schema.compare(defSchema, Qt::CaseInsensitive) == 0)
+      return EditorSnapshotMatch::CompletionOnlyFallback;
+  }
+  return EditorSnapshotMatch::Reject;
+}
+
+const MetadataAvailabilityInfo &SqlEditor::metadataAvailability() const {
+  static const MetadataAvailabilityInfo kEmpty;
+  return metadataAvailability_ ? *metadataAvailability_ : kEmpty;
+}
+
+void SqlEditor::setMetadataAvailability(const MetadataAvailabilityInfo &info) {
+  if (metadataAvailability_ && *metadataAvailability_ == info)
+    return;
+  if (!metadataAvailability_)
+    metadataAvailability_ = std::make_shared<MetadataAvailabilityInfo>(info);
+  else
+    *metadataAvailability_ = info;
+  if (auto *popup = static_cast<SqlCompletionPopup *>(completionList_.data()))
+    popup->setMetadataHint(info.completionHint, info.isAttention);
+  emit metadataAvailabilityChanged();
+}
+
+void SqlEditor::showCompletionAvailabilityBanner() {
+  const auto &info = metadataAvailability();
+  if (!info.completionHint.isEmpty())
+    showCompletionInfoBanner(info.completionHint, info.isAttention);
+}
+
+void SqlEditor::showCompletionInfoBanner(const QString &message, bool attention) {
+  if (completionLoading_)
+    completionLoading_->hide();
+  if (message.isEmpty() || largeDocument_ || isReadOnly() ||
+      !hasFocus() || !isVisible() || textCursor().hasSelection())
+    return;
+  if (completionList_ && completionList_->isVisible())
+    return;
+  const auto caret = cursorRect();
+  const auto bounds = viewport()->rect().adjusted(2, 2, -2, -2);
+  if (!viewport()->rect().intersects(caret) || bounds.width() < 48)
+    return;
+  if (!completionLoading_) {
+    completionLoading_ = new QLabel(viewport());
+    completionLoading_->setObjectName(QStringLiteral("sqlCompletionLoading"));
+    completionLoading_->setAttribute(Qt::WA_TransparentForMouseEvents);
+    completionLoading_->setFocusPolicy(Qt::NoFocus);
+    completionLoading_->setTextFormat(Qt::PlainText);
+    connect(verticalScrollBar(), &QScrollBar::valueChanged, completionLoading_, &QWidget::hide);
+    connect(horizontalScrollBar(), &QScrollBar::valueChanged, completionLoading_, &QWidget::hide);
+  }
+  const auto &colors = quesail::activeThemeSpec().colors;
+  completionLoading_->setStyleSheet(QStringLiteral(
+      "QLabel#sqlCompletionLoading { padding: 4px 8px; border: 1px solid %1; border-radius: 3px;"
+      " background: %2; color: %3; font-size: 12px; }")
+      .arg(attention ? colors.warning : colors.borderSubtle,
+           colors.bgPanelHeader,
+           attention ? colors.warning : colors.textSecondary));
+  completionLoading_->setText(completionLoading_->fontMetrics().elidedText(
+      message, Qt::ElideRight, bounds.width() - 20));
+  const auto size = completionLoading_->sizeHint();
+  const int width = qMin(size.width(), bounds.width());
+  const int x = qBound(bounds.left(), caret.left(), bounds.right() - width + 1);
+  int y = caret.bottom() + 9;
+  if (y + size.height() > bounds.bottom() + 1)
+    y = caret.top() - size.height() - 8;
+  if (y < bounds.top())
+    return;
+  completionLoading_->setGeometry(x, y, width, size.height());
+  completionLoading_->show();
+  completionLoading_->raise();
+}
 
 void bindLiveSqlDiagnosticStatus(SqlEditor *editor, QLabel *statusLabel, bool includeInsertHint) {
   if (!editor || !statusLabel)
@@ -59,9 +202,10 @@ void bindLiveSqlDiagnosticStatus(SqlEditor *editor, QLabel *statusLabel, bool in
   state->diagnostic = editor->diagnosticStatus().isEmpty() ? statusLabel->text() : editor->diagnosticStatus();
   statusLabel->setProperty("i18nSkip", true);
   statusLabel->setTextFormat(Qt::PlainText);
-  auto updateStatus = [statusLabel, state] {
+  auto updateStatus = [editor, statusLabel, state] {
     const QString baseTooltip = quesail::trText(QStringLiteral("在本地检查 SQL。红色波浪线表示语法或对象错误，琥珀色表示警告。悬停可查看详情。元数据不完整时无法判断对象是否存在。"));
     const auto status = quesail::trText(state->diagnostic);
+    const auto meta = editor->metadataAvailability();
     auto full = state->hint.isEmpty() ? status : quesail::trText(state->hint);
     if (state->cursorCount > 1) {
       const QString mcPill = quesail::trText(QStringLiteral("%1 个光标")).arg(state->cursorCount);
@@ -69,9 +213,13 @@ void bindLiveSqlDiagnosticStatus(SqlEditor *editor, QLabel *statusLabel, bool in
     }
     statusLabel->setProperty("_fullStatusText", full);
     statusLabel->setText(statusLabel->fontMetrics().elidedText(full, Qt::ElideRight, statusLabel->maximumWidth()));
+    statusLabel->setCursor(meta.canForceRefresh ? Qt::PointingHandCursor : Qt::ArrowCursor);
     QStringList lines;
     if (!state->hint.isEmpty()) lines << full.toHtmlEscaped() << status.toHtmlEscaped();
     if (!state->detail.isEmpty()) lines << quesail::trText(state->detail).toHtmlEscaped().replace('\n', "<br/>");
+    if (!meta.tooltip.isEmpty()) lines << meta.tooltip.toHtmlEscaped().replace('\n', "<br/>");
+    if (meta.canForceRefresh || !meta.diagnosticReport.isEmpty())
+      lines << quesail::trText(QStringLiteral("点击可刷新元数据 · 右键可复制诊断信息")).toHtmlEscaped();
     statusLabel->setToolTip(lines.isEmpty() ? baseTooltip :
         QStringLiteral("<qt>%1<br/><br/>%2</qt>").arg(lines.join("<br/>"), baseTooltip.toHtmlEscaped()));
   };
@@ -106,7 +254,11 @@ void bindLiveSqlDiagnosticStatus(SqlEditor *editor, QLabel *statusLabel, bool in
                      state->diagnostic = status;
                      updateStatus();
                    });
-  statusLabel->installEventFilter(new StatusLanguageRefreshFilter(statusLabel, updateStatus));
+  QObject::connect(editor, &SqlEditor::metadataAvailabilityChanged, statusLabel, updateStatus);
+  statusLabel->installEventFilter(new StatusLanguageRefreshFilter(
+      statusLabel, updateStatus,
+      [editor] { emit editor->metadataRefreshRequested(); },
+      [editor] { return editor->metadataAvailability(); }));
   if (includeInsertHint) {
     QObject::connect(editor, &SqlEditor::insertPairHintChanged, statusLabel,
                      [state, updateStatus](const QString &hint) {

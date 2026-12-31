@@ -88,7 +88,7 @@ RoutineTestWindow::RoutineTestWindow(QWidget *parent) : QWidget(parent) {
     dbmsOutputCheck_->setObjectName(QStringLiteral("enableDbmsOutputCheck"));
     dbmsOutputCheck_->setChecked(true);
 
-    statusLabel_ = new QLabel(quesail::trText(QStringLiteral("就绪")), toolbarHost);
+    statusLabel_ = new quesail::ui::SingleLineStatusLabel(quesail::trText(QStringLiteral("就绪")), toolbarHost);
     statusLabel_->setObjectName(QStringLiteral("routineTestStatus"));
     statusLabel_->setTextFormat(Qt::PlainText);
 
@@ -448,10 +448,10 @@ void RoutineTestWindow::savePreset() {
         readParamsFromTable(), sqlEdit_->toPlainText(), dbmsOutputCheck_->isChecked());
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly) || file.write(payload) == -1 || !file.commit()) {
-        statusLabel_->setText(quesail::trText(QStringLiteral("保存预设失败：%1")).arg(file.errorString()));
+        quesail::ui::setStatusLabelText(statusLabel_, quesail::trText(QStringLiteral("保存预设失败：%1")).arg(file.errorString()), quesail::ui::StatusTone::Error);
         return;
     }
-    statusLabel_->setText(quesail::trText(QStringLiteral("已保存预设")));
+    quesail::ui::setStatusLabelText(statusLabel_, quesail::trText(QStringLiteral("已保存预设")), quesail::ui::StatusTone::Success);
 }
 
 void RoutineTestWindow::loadPreset() {
@@ -464,7 +464,7 @@ void RoutineTestWindow::loadPreset() {
         return;
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
-        statusLabel_->setText(quesail::trText(QStringLiteral("读取预设失败：%1")).arg(file.errorString()));
+        quesail::ui::setStatusLabelText(statusLabel_, quesail::trText(QStringLiteral("读取预设失败：%1")).arg(file.errorString()), quesail::ui::StatusTone::Error);
         return;
     }
     QVector<quesail::RoutineParamSpec> params;
@@ -472,7 +472,7 @@ void RoutineTestWindow::loadPreset() {
     bool enableOutput = dbmsOutputCheck_->isChecked();
     QString err;
     if (!quesail::parseRoutineTestPreset(file.readAll(), &params, &customSql, &enableOutput, &err)) {
-        statusLabel_->setText(err);
+        quesail::ui::setStatusLabelText(statusLabel_, err, quesail::ui::StatusTone::Error);
         return;
     }
     if (!params.isEmpty())

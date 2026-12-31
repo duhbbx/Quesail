@@ -7,6 +7,7 @@
 #include "quesail/sql/compiler/symbol_graph.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/operation_timing.hpp"
 #include "quesail/database_sql.hpp"
 #include "editor_script_includes.hpp"
 #include "editor.hpp"
@@ -1152,8 +1153,10 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
         popup->setSqlFont(font());
         if (merged.items.isEmpty()) {
           popup->hide();
+          if (merged.explicitRequest) showCompletionAvailabilityBanner();
           return;
         }
+        if (completionLoading_) completionLoading_->hide();
         model->setRowCount(merged.items.size());
         const QString docText = textSnapshot();
         const int caretPos = textCursor().position();
@@ -1169,7 +1172,7 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
           name->setData(item.kind, CompletionKindRole);
           const QString kindLabel = quesail::trText(completionKindDisplayName(item.kind));
           name->setData(kindLabel, CompletionKindLabelRole);
-          const QString detailText = quesail::trText(item.detail);
+          const QString detailText = quesail::trText(quesail::desktop::localizeCompletionDetail(item.detail));
           name->setData(detailText, CompletionDetailRole);
           name->setData(item.comment, CompletionCommentRole);
           QString matchPrefix;
@@ -2656,32 +2659,19 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
   QString navSchema, navObject, navKind;
   if (!largeDocument_ && resolveNavigationTarget(navPosition, navSchema, navObject, &navKind)) {
     const bool view = navKind == "view" || navKind == "materializedView";
+    const bool sourceOnly = quesail::ui::isNavigableSourceObjectKind(navKind) && !view;
     menu.addSeparator();
-    auto *browseData = quesail::ui::addIconAction(
-        menu, view ? quesail::ui::QuickActionIcon::Views : quesail::ui::QuickActionIcon::Tables,
-        view ? "浏览视图数据" : "浏览表数据", this,
-        [this, navSchema, navObject, navKind] {
-          emit objectNavigationRequested(navSchema, navObject, false, navKind);
-        });
-    browseData->setObjectName("editorBrowseTableData");
-    auto *inspectStructure = quesail::ui::addIconAction(
-        menu, view ? quesail::ui::QuickActionIcon::Views : quesail::ui::QuickActionIcon::EditTable,
-        view ? "查看视图定义" : "查看表结构", this,
-        [this, navSchema, navObject, navKind] {
-          emit objectNavigationRequested(navSchema, navObject, true, navKind);
-        });
+    if (!sourceOnly) {
+      auto *browseData = quesail::ui::addIconAction(menu, view ? quesail::ui::QuickActionIcon::Views : quesail::ui::QuickActionIcon::Tables, view ? "浏览视图数据" : "浏览表数据", this, [this, navSchema, navObject, navKind] { emit objectNavigationRequested(navSchema, navObject, false, navKind); });
+      browseData->setObjectName("editorBrowseTableData");
+    }
+    auto *inspectStructure = quesail::ui::addIconAction(menu, sourceOnly ? quesail::ui::QuickActionIcon::Document : (view ? quesail::ui::QuickActionIcon::Views : quesail::ui::QuickActionIcon::EditTable), sourceOnly ? "查看定义" : (view ? "查看视图定义" : "查看表结构"), this, [this, navSchema, navObject, navKind] { emit objectNavigationRequested(navSchema, navObject, true, navKind); });
     inspectStructure->setObjectName("editorInspectTableStructure");
     inspectStructure->setShortcut(QKeySequence(Qt::Key_F12));
     inspectStructure->setShortcutVisibleInContextMenu(true);
-    // A jump through a column, alias or synonym is read-only. Import
-    // should require the user to name the destination table directly.
     const auto *reference = navigationReference(navPosition);
-    if (!view && !navObject.isEmpty() && (!reference || !reference->indirect)) {
-      auto *importData = quesail::ui::addIconAction(
-          menu, quesail::ui::QuickActionIcon::Import, "导入数据", this,
-          [this, navSchema, navObject] {
-            emit objectImportRequested(navSchema, navObject);
-          });
+    if (!view && !sourceOnly && !navObject.isEmpty() && (!reference || !reference->indirect)) {
+      auto *importData = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Import, "导入数据", this, [this, navSchema, navObject] { emit objectImportRequested(navSchema, navObject); });
       importData->setObjectName("editorImportTableData");
     }
   }
@@ -3280,7 +3270,8 @@ std::optional<quesail::MetadataObject> SqlEditor::metadataObjectAt(
       if (current.isEmpty()) return std::nullopt;
       owners = QStringList{current};
     }
-    return quesail::MetadataCatalog::exactCachedRelation(*compilerMetadata_, compilerRelatedMetadata_, owners, ident.object, !ident.schema.isEmpty());
+    if (auto rel = quesail::MetadataCatalog::exactCachedRelation(*compilerMetadata_, compilerRelatedMetadata_, owners, ident.object, !ident.schema.isEmpty())) return rel;
+    return quesail::ui::findCachedRoutineOrSourceObject(compilerMetadata_, compilerRelatedMetadata_, diagnosticSchema_, ident.schema, ident.object, true);
   }
   std::optional<quesail::MetadataObject> fallback;
   auto bestOwner = compilerMetadata_->searchPath.size();
@@ -3305,8 +3296,8 @@ std::optional<quesail::MetadataObject> SqlEditor::metadataObjectAt(
     if (!diagnosticSchema_.isEmpty() && obj.schema.compare(diagnosticSchema_, Qt::CaseInsensitive) == 0) return obj;
     if (!fallback) fallback = obj;
   }
-  if (!fallback && !compilerRelatedMetadata_.isEmpty()) return quesail::MetadataCatalog::exactCachedRelation(*compilerMetadata_, compilerRelatedMetadata_, !ident.schema.isEmpty() ? QStringList{ident.schema} : compilerMetadata_->searchPath, ident.object, !ident.schema.isEmpty());
-  return fallback;
+  if (!fallback && !compilerRelatedMetadata_.isEmpty()) fallback = quesail::MetadataCatalog::exactCachedRelation(*compilerMetadata_, compilerRelatedMetadata_, !ident.schema.isEmpty() ? QStringList{ident.schema} : compilerMetadata_->searchPath, ident.object, !ident.schema.isEmpty());
+  return fallback ? fallback : quesail::ui::findCachedRoutineOrSourceObject(compilerMetadata_, compilerRelatedMetadata_, diagnosticSchema_, ident.schema, ident.object, false);
 }
 
 void SqlEditor::clearSnippetStops() {
@@ -3656,8 +3647,7 @@ bool SqlEditor::viewportEvent(QEvent *event) {
       QString navSchema, navObject, navKind;
       if (resolveNavigationTarget(cursor.position(), navSchema, navObject, &navKind)) {
         diagnosticCard_->hide(); QToolTip::hideText();
-        const bool showDefinition = navKind == "view" || navKind == "materializedView" ||
-                                    mouse->modifiers().testFlag(Qt::ShiftModifier);
+        const bool showDefinition = quesail::ui::isNavigableSourceObjectKind(navKind) || mouse->modifiers().testFlag(Qt::ShiftModifier);
         emit objectNavigationRequested(navSchema, navObject, showDefinition, navKind);
         event->accept(); return true;
       }
@@ -3703,15 +3693,15 @@ bool SqlEditor::viewportEvent(QEvent *event) {
       const auto anchor = QRect(viewport()->mapToGlobal(rect.topLeft()), rect.size());
       const bool canLocal = !largeDocument_ && document()->characterCount() <= 65536;
       const auto sym = canLocal ? resolveLocalSymbol(textSnapshot(), pos, diagnosticKind_, diagnosticDatabase_, diagnosticSchema_, false, serverVersions_, compilerMetadata_, compilerRelatedMetadata_) : LocalSymbolResolution{};
-      const bool isRel = sym.info.kind == SK::None || sym.info.kind == SK::Table || sym.info.kind == SK::View;
+      const bool isRel = sym.info.kind == SK::None || sym.info.kind == SK::Table || sym.info.kind == SK::View || sym.info.kind == SK::Function || sym.info.kind == SK::Procedure;
       const auto makeLocate = [&](const std::optional<quesail::CachedObjectName> &target) -> std::function<void()> {
         if (!canLocateInNavigation_ || !target) return {};
         return [this, t = *target] { emit locateInNavigationRequested(t); };
       };
-      if (isRel && metadataObjectAt(pos)) {
-        auto pv = quesail::ui::buildMetadataObjectHoverPreview(*metadataObjectAt(pos));
-        quesail::ui::enrichMetadataObjectHoverFromSemanticGraph(pv, semanticGraph_, *metadataObjectAt(pos), compilerMetadata_, diagnosticDatabase_, diagnosticSchema_);
-        pv.onLocate = makeLocate(quesail::ui::buildLocateTargetForMetadataObject(*metadataObjectAt(pos), diagnosticDatabase_, diagnosticSchema_));
+      if (const auto metaObj = isRel ? metadataObjectAt(pos) : std::nullopt) {
+        auto pv = quesail::ui::buildMetadataObjectHoverPreview(*metaObj);
+        quesail::ui::enrichMetadataObjectHoverFromSemanticGraph(pv, semanticGraph_, *metaObj, compilerMetadata_, diagnosticDatabase_, diagnosticSchema_);
+        pv.onLocate = makeLocate(quesail::ui::buildLocateTargetForMetadataObject(*metaObj, diagnosticDatabase_, diagnosticSchema_));
         diagnosticCard_->presentObject(pv, anchor);
       } else if (sym.info.kind == SK::Column) {
         auto pv = quesail::ui::buildColumnHoverPreview(sym.info, compilerMetadata_, compilerRelatedMetadata_, cursor.blockNumber() + 1, cursor.positionInBlock() + 1);
@@ -3904,21 +3894,27 @@ void SqlEditor::setSearchCompletionContext(SearchCompletionContext context) {
 }
 
 void SqlEditor::setMetadataSnapshot(quesail::MetadataSnapshotPtr snapshot,
-                                    QVector<quesail::MetadataSnapshotPtr> related) {
-  // A late result from another schema must not supply completion, hover
-  // and navigation while diagnostics are waiting for the selected scope.
-  if (snapshot && (quesail::usesPostgresCompatibleSql(diagnosticKind_) ||
-                   diagnosticKind_ == quesail::DatabaseKind::SapHana) &&
-      (snapshot->database != diagnosticDatabase_ || snapshot->schema != diagnosticSchema_))
-    return;
-  if (compilerMetadata_ != snapshot || compilerRelatedMetadata_ != related) {
-    navigation_.clear();
-    aliasReferences_.clear();
-    ++catalogVersion_;
+                                    QVector<quesail::MetadataSnapshotPtr> related,
+                                    bool isolateDiagnostics) {
+  bool emptySchemaFallback = false;
+  if (snapshot) {
+    const auto match = classifyEditorMetadataSnapshot(*snapshot, diagnosticKind_, diagnosticDatabase_, diagnosticSchema_);
+    if (match == EditorSnapshotMatch::Reject) {
+      quesail::recordMetadataTraceEvent(QStringLiteral("metadata.snapshot_rejected"),
+          QStringLiteral("db=%1/%2 schema=%3/%4").arg(snapshot->database, diagnosticDatabase_, snapshot->schema, diagnosticSchema_));
+      return;
+    }
+    emptySchemaFallback = (match == EditorSnapshotMatch::CompletionOnlyFallback);
   }
-  compilerMetadata_ = snapshot;
-  compilerRelatedMetadata_ = related;
-  diagnosticController_->setMetadataSnapshot(snapshot, related);
+  const bool diagIsolated = isolateDiagnostics || emptySchemaFallback;
+  const auto diagSnap = diagIsolated ? quesail::MetadataSnapshotPtr{} : snapshot;
+  const auto diagRel = diagIsolated ? QVector<quesail::MetadataSnapshotPtr>{} : related;
+  if (compilerMetadata_ != diagSnap || compilerRelatedMetadata_ != diagRel) {
+    navigation_.clear(); aliasReferences_.clear(); ++catalogVersion_;
+  }
+  compilerMetadata_ = diagSnap;
+  compilerRelatedMetadata_ = diagRel;
+  diagnosticController_->setMetadataSnapshot(diagSnap, diagRel);
   completionController_->setMetadataSnapshot(std::move(snapshot), std::move(related));
 }
 

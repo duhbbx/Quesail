@@ -19,3 +19,11 @@ LocalSymbolHighlightResult collectLocalSymbolHighlights(
     const quesail::sql::compiler::ServerVersionOptions &versions,
     const QString &database, const QString &schema,
     const quesail::MetadataSnapshotPtr &metadata);
+
+enum class EditorSnapshotMatch { Exact, CompletionOnlyFallback, Reject };
+
+EditorSnapshotMatch classifyEditorMetadataSnapshot(
+    const quesail::MetadataSnapshot &snapshot,
+    quesail::DatabaseKind kind,
+    const QString &database,
+    const QString &schema);

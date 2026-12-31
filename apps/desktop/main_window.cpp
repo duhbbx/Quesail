@@ -1,3 +1,5 @@
+#include "bi_dashboard_dialogs.hpp"
+#include "bi_dashboard_pane.hpp"
 #include "catalog_surface_spec.hpp"
 #include "main_window_internal.hpp"
 #include "main_window_app_lock.hpp"
@@ -972,6 +974,19 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
 
     querySessions_->bind(*pane);
     snippets_->bind(*pane);
+    quesail::ui::bindChartViewBiWorkflow(
+        this, pane->chartView, dataDirectory_,
+        [pane](const quesail::ChartSpec &sp, const quesail::QueryResult &res) {
+            return quesail::ui::PinToBiRequest{{}, pane->profileId, pane->schema,
+                pane->editor ? pane->editor->toPlainText().trimmed() : QString(),
+                pane->property("queryBaseTitle").toString(), sp, res};
+        },
+        [this](const QString &id, bool open) {
+            if (open) openBiDashboard();
+            for (int i = 0; i < tabs_->count(); ++i)
+                if (auto *d = qobject_cast<BiDashboardPane *>(tabs_->widget(i))) { d->reloadFromDiskAndSelect(id); if (open) tabs_->setCurrentIndex(i); return; }
+            if (!open) status_->setText(QStringLiteral("已固定到 BI 看板"));
+        });
     connect(pane, &QueryPane::formatRequested, this, &MainWindow::formatCurrent);
     connect(pane, &QueryPane::exportRequested, this, &MainWindow::exportCurrent);
     connect(pane, &QueryPane::searchWorkbenchRequested, this, [this](const QString &targetId) {
@@ -994,24 +1009,8 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     pane->editor->setLocateInNavigationEnabled(!pane->profileId.isEmpty());
     connect(pane->editor, &SqlEditor::locateInNavigationRequested, this, [this, pane](const quesail::CachedObjectName &t) { quesail::ui::openAndLocateObjectInNavigation(this, pane->profileId, t); });
     connect(pane->editor, &SqlEditor::objectNavigationRequested, this,
-            [this, pane](const QString &navSchema, const QString &navObject, bool openDesign,
-                         const QString &kind) {
-                const auto p = std::find_if(profiles_.cbegin(), profiles_.cend(),
-                                            [&](const auto &cand) { return cand.id == pane->profileId; });
-                if (p == profiles_.cend() || service_.operationBusy())
-                    return;
-                quesail::CatalogNode node;
-                const bool view = kind == "view" || kind == "materializedView";
-                node.kind = view ? kind : QStringLiteral("table");
-                node.database = pane->database;
-                node.schema = navSchema.isEmpty() ? pane->schema : navSchema;
-                node.name = node.object = navObject;
-                if (openDesign && view)
-                    openSource(pane->profileId, node, true);
-                else if (openDesign)
-                    openTableDesigner(pane->profileId, node, true);
-                else
-                    createDataPane(*p, node)->requestRefresh();
+            [this, pane](const QString &navSchema, const QString &navObject, bool openDesign, const QString &kind) {
+                quesail::ui::navigateFromSqlEditor(this, pane->profileId, pane->database, pane->schema, navSchema, navObject, openDesign, kind);
             });
     connect(pane->editor, &SqlEditor::objectImportRequested, this,
             [this, pane](const QString &navSchema, const QString &navObject) {

@@ -64,6 +64,100 @@ QString objectKindLabel(const QString &kind) {
 
 } // namespace
 
+bool isNavigableSourceObjectKind(const QString &kind) {
+    static const QStringList kKinds{
+        QStringLiteral("view"), QStringLiteral("materializedView"),
+        QStringLiteral("function"), QStringLiteral("procedure"),
+        QStringLiteral("package_function"), QStringLiteral("package_procedure"),
+        QStringLiteral("trigger"), QStringLiteral("sequence"),
+        QStringLiteral("package"), QStringLiteral("packageSpec"),
+        QStringLiteral("packageBody"), QStringLiteral("event")
+    };
+    return kKinds.contains(kind);
+}
+
+std::optional<quesail::MetadataObject> findCachedRoutineOrSourceObject(
+    const quesail::MetadataSnapshotPtr &primary,
+    const QVector<quesail::MetadataSnapshotPtr> &related,
+    const QString &diagnosticSchema,
+    const QString &identSchema,
+    const QString &identObject,
+    bool exactCase) {
+    if (!primary || primary->invalidated || identObject.trimmed().isEmpty())
+        return std::nullopt;
+    const auto isSourceNonRelation = [](const QString &kind) {
+        return isNavigableSourceObjectKind(kind) &&
+            kind != QLatin1String("view") && kind != QLatin1String("materializedView");
+    };
+    const auto isSystemSchema = [](const QString &schema) {
+        const QString lower = schema.toLower();
+        return lower == QLatin1String("pg_catalog") || lower == QLatin1String("information_schema") ||
+            lower == QLatin1String("sys") || lower == QLatin1String("mysql") ||
+            lower == QLatin1String("performance_schema");
+    };
+    QStringList owners;
+    if (!identSchema.isEmpty()) {
+        owners.append(identSchema);
+    } else {
+        for (const auto &sp : primary->searchPath)
+            if (!sp.isEmpty() && !owners.contains(sp)) owners.append(sp);
+        if (!diagnosticSchema.isEmpty() && !owners.contains(diagnosticSchema))
+            owners.append(diagnosticSchema);
+        if (!primary->schema.isEmpty() && !owners.contains(primary->schema))
+            owners.append(primary->schema);
+    }
+
+    const quesail::MetadataObject *best = nullptr;
+    int bestOwnerRank = 1000000;
+    int bestScore = -1;
+    const auto scanSnapshot = [&](const quesail::MetadataSnapshotPtr &snap) {
+        if (!snap || snap->invalidated)
+            return;
+        for (const auto &obj : snap->objects) {
+            if (!isSourceNonRelation(obj.kind))
+                continue;
+            if (identSchema.isEmpty() && isSystemSchema(obj.schema))
+                continue;
+            const bool nameExact = (obj.name == identObject);
+            const bool nameCi = nameExact || (obj.name.compare(identObject, Qt::CaseInsensitive) == 0);
+            if (!nameCi)
+                continue;
+            int ownerRank = int(owners.size());
+            if (!identSchema.isEmpty()) {
+                const bool schemaMatch = exactCase
+                    ? (obj.schema == identSchema)
+                    : (obj.schema.compare(identSchema, Qt::CaseInsensitive) == 0);
+                const bool pkgMatch = !obj.packageName.isEmpty() &&
+                    obj.packageName.compare(identSchema, Qt::CaseInsensitive) == 0;
+                if (!schemaMatch && !pkgMatch)
+                    continue;
+                ownerRank = schemaMatch ? 0 : 1;
+            } else {
+                const int idx = owners.indexOf(obj.schema);
+                ownerRank = idx >= 0 ? idx : int(owners.size()) + 1;
+            }
+            const int score = (nameExact ? 8 : 0)
+                + (!obj.definition.trimmed().isEmpty() ? 4 : 0)
+                + (!obj.type.trimmed().isEmpty() ? 2 : 0)
+                + (obj.minArgs == 0 ? 1 : 0);
+            if (!best || ownerRank < bestOwnerRank || (ownerRank == bestOwnerRank && score > bestScore)) {
+                best = &obj;
+                bestOwnerRank = ownerRank;
+                bestScore = score;
+            }
+        }
+    };
+
+    scanSnapshot(primary);
+    for (const auto &peer : related) {
+        if (!peer || peer->invalidated || peer->driver != primary->driver ||
+            peer->profileId != primary->profileId || peer->identity != primary->identity)
+            continue;
+        scanSnapshot(peer);
+    }
+    return best ? std::optional<quesail::MetadataObject>(*best) : std::nullopt;
+}
+
 DiagnosticCard::ObjectPreview buildMetadataObjectHoverPreview(const quesail::MetadataObject &obj) {
     DiagnosticCard::ObjectPreview preview;
     const QString qualified = obj.schema.isEmpty() ? obj.name : obj.schema + QLatin1Char('.') + obj.name;
@@ -72,6 +166,9 @@ DiagnosticCard::ObjectPreview buildMetadataObjectHoverPreview(const quesail::Met
 
     const bool isTable = (obj.kind == QLatin1String("table") || obj.kind == QLatin1String("tempTable"));
     const bool isView = (obj.kind == QLatin1String("view") || obj.kind == QLatin1String("materializedView"));
+    const bool isRoutine = (obj.kind == QLatin1String("function") || obj.kind == QLatin1String("procedure") ||
+                            obj.kind == QLatin1String("package_function") || obj.kind == QLatin1String("package_procedure"));
+    const bool isSourceObj = isNavigableSourceObjectKind(obj.kind) && !isView;
 
     QSet<QString> pkLower;
     if (isTable) {
@@ -102,6 +199,8 @@ DiagnosticCard::ObjectPreview buildMetadataObjectHoverPreview(const quesail::Met
             bodyLines << quesail::trText(QString("… 另有 %1 个字段")).arg(obj.columns.size() - previewCount);
         }
     } else {
+        if (isRoutine && !obj.type.trimmed().isEmpty())
+            bodyLines << quesail::trText(QStringLiteral("返回类型: %1")).arg(obj.type.trimmed());
         constexpr int kListPreviewLimit = 10;
         const int previewCount = qMin<int>(obj.columns.size(), kListPreviewLimit);
         for (int i = 0; i < previewCount; ++i) {
@@ -129,13 +228,17 @@ DiagnosticCard::ObjectPreview buildMetadataObjectHoverPreview(const quesail::Met
     preview.body = bodyLines.join(QLatin1Char('\n'));
     if (preview.columns.isEmpty() && preview.body.isEmpty() &&
         preview.comment.isEmpty() && preview.primaryKey.isEmpty()) {
-        preview.body = quesail::trText(QStringLiteral("暂无缓存字段详情"));
+        preview.body = (isRoutine && obj.maxArgs == 0)
+            ? quesail::trText(QStringLiteral("无参数"))
+            : quesail::trText(QStringLiteral("暂无缓存字段详情"));
     }
 
     if (isTable)
         preview.footer = quesail::trText(QStringLiteral("Ctrl/Cmd+点击 打开数据 · Shift 打开设计"));
     else if (isView)
         preview.footer = quesail::trText(QStringLiteral("Ctrl/Cmd+点击 查看视图定义"));
+    else if (isSourceObj)
+        preview.footer = quesail::trText(QStringLiteral("Ctrl/Cmd+点击 打开定义"));
 
     QStringList copyLines;
     copyLines << preview.title;

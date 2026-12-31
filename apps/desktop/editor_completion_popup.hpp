@@ -30,6 +30,8 @@ public:
 
     void setStatusText(const QString &status);
     void setLoadingText(const QString &text);
+    void setMetadataHint(const QString &hint, bool attention = false);
+    const QString &metadataHint() const { return metadataHint_; }
     const QString &statusText() const { return status_; }
 
     void setShowFooter(bool show);
@@ -47,7 +49,8 @@ private:
     void applyPopupStyle();
 
     QFont sqlFont_;
-    QString status_, loadingText_;
+    QString status_, loadingText_, metadataHint_;
+    bool metadataAttention_ = false;
     bool showFooter_ = true;
     static constexpr int footerHeight_ = 26;
 };

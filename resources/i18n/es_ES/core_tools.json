@@ -1458,6 +1458,7 @@
     "暂存文件失败": "Error al preparar los archivos",
     "暂存文件超过源文件大小。请选择重新传输。": "El archivo provisional supera el tamaño del archivo de origen. Elija retransferir.",
     "暂无图表数据": "No hay datos de gráfico disponibles",
+    "暂无表格数据": "Sin datos de tabla",
     "曲线": "Curva",
     "更新包文件不存在：%1": "No se encontró el archivo del paquete de actualización: %1",
     "更新操作需要提供表头列与至少一个匹配主键列。": "La operación de actualización requiere columnas de encabezado y al menos una columna de clave primaria coincidente.",

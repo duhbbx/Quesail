@@ -62,4 +62,13 @@ void embedReviewChangePlanCard(QFrame *reviewCard,
                                const AiChangePlanInput &input,
                                const AiChangePlanCardCallbacks &callbacks);
 
+QJsonObject buildAiSemanticGraphRagJson(const SemanticGraph *graph,
+                                        const QString &profileId,
+                                        DatabaseKind driver,
+                                        const QString &database,
+                                        const QString &schema,
+                                        const QString &selection,
+                                        const QString &currentSql,
+                                        const QString &question);
+
 } // namespace quesail::ui

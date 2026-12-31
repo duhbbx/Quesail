@@ -565,10 +565,7 @@ TaskCenter::TaskCenter(BackgroundTasks& tasks, QStatusBar& status, QWidget& wind
         reopenTask(tid);
     });
     connect(toastOverlay_, &TaskToastOverlay::inspectFailureRequested, this, [this](const QString& tid) {
-        if (canRestoreOriginWindow(tasks_.info(tid)))
-            reopenTask(tid);
-        else
-            showTaskDetails(tid);
+        showTaskDetails(tid);
     });
     connect(toastOverlay_, &TaskToastOverlay::openTaskCenterRequested, this, [this](const QString& tid) {
         showTask(tid);
@@ -1291,18 +1288,22 @@ void TaskCenter::reopen() {
 }
 
 void TaskCenter::reopenTask(const QString& taskId) {
+    const auto bringToFront = [](QWidget& w) {
+        if (w.isMinimized())
+            w.showNormal();
+        else if (!w.isVisible())
+            w.show();
+        w.raise();
+        w.activateWindow();
+    };
     const auto origin = dialogs_.value(taskId);
     if (origin.activator) {
-        window_.showNormal();
-        window_.raise();
-        window_.activateWindow();
+        bringToFront(window_);
         origin.activator();
         return;
     }
     if (origin.dialog) {
-        origin.dialog->showNormal();
-        origin.dialog->raise();
-        origin.dialog->activateWindow();
+        bringToFront(*origin.dialog);
         return;
     }
     if (origin.workspacePane) {
@@ -1318,9 +1319,7 @@ void TaskCenter::reopenTask(const QString& taskId) {
                 break;
             }
         }
-        window_.showNormal();
-        window_.raise();
-        window_.activateWindow();
+        bringToFront(window_);
         return;
     }
     if (const auto* item = tasks_.info(taskId)) {

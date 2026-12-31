@@ -634,9 +634,8 @@ public:
     }
     QueryResult executeBound(const QString& sql,const QVector<QVariant>& args,QueryLimits,const Cancellation&) override {
         statements << sql;
-        if (sql.startsWith("SELECT datname,oid::text FROM pg_catalog.pg_database") ||
-            sql.startsWith("SELECT datname,oid::text FROM sys_catalog.sys_database") ||
-            sql.startsWith("SELECT datname,oid::text FROM ux_catalog.ux_database"))
+        if (sql.startsWith("SELECT datname,oid::text") && (sql.contains("FROM pg_catalog.pg_database") ||
+            sql.contains("FROM sys_catalog.sys_database") || sql.contains("FROM ux_catalog.ux_database")))
             return mockRows({{"sample","42"},{"analytics","73"}});
         if (sql=="SELECT pg_catalog.current_database()" || sql=="SELECT sys_catalog.current_database()" ||
             sql=="SELECT ux_catalog.current_database()")

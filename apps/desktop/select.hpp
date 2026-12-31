@@ -59,6 +59,7 @@ protected:
 private:
     bool usesSearchablePopup() const;
     bool hasPopupCandidates() const;
+    int idealPopupWidth(const QFont &baseFont, int availableWidth, int minWidth, int extraChromeWidth) const;
     void maybeOpenPopupOnFocus(bool requireFocus = true);
     void ensureSearchPopup();
     void layoutSearchPopup(bool fitWidth = true);

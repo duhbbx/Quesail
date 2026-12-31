@@ -1416,7 +1416,7 @@ void VisualQueryBuilderPane::startLoadSchemasAndTables(const quesail::Connection
             self->updateActionStates();
 
             if (!error.isEmpty()) {
-                self->statusLabel_->setText(QStringLiteral("加载表列表失败"));
+                quesail::ui::setStatusLabelText(self->statusLabel_, QStringLiteral("加载表列表失败"), quesail::ui::StatusTone::Error);
                 quesail::ui::MessageDialog::warning(self, QStringLiteral("加载数据表失败"), error);
                 return;
             }
@@ -1434,8 +1434,8 @@ void VisualQueryBuilderPane::startLoadSchemasAndTables(const quesail::Connection
             self->currentSchema_ = self->schemaSelect_->currentText().trimmed();
             self->availableTables_ = std::move(tables);
             self->populateTablePalette();
-            self->statusLabel_->setText(
-                quesail::trText(QStringLiteral("已加载 %1 张表")).arg(self->availableTables_.size()));
+            quesail::ui::setStatusLabelText(self->statusLabel_,
+                quesail::trText(QStringLiteral("已加载 %1 张表")).arg(self->availableTables_.size()), quesail::ui::StatusTone::Success);
         }, Qt::QueuedConnection);
     });
 }
@@ -1491,15 +1491,15 @@ void VisualQueryBuilderPane::startLoadTablesForSchema(const quesail::ConnectionP
             self->updateActionStates();
 
             if (!error.isEmpty()) {
-                self->statusLabel_->setText(QStringLiteral("加载表列表失败"));
+                quesail::ui::setStatusLabelText(self->statusLabel_, QStringLiteral("加载表列表失败"), quesail::ui::StatusTone::Error);
                 quesail::ui::MessageDialog::warning(self, QStringLiteral("加载数据表失败"), error);
                 return;
             }
 
             self->availableTables_ = std::move(tables);
             self->populateTablePalette();
-            self->statusLabel_->setText(
-                quesail::trText(QStringLiteral("已加载 %1 张表")).arg(self->availableTables_.size()));
+            quesail::ui::setStatusLabelText(self->statusLabel_,
+                quesail::trText(QStringLiteral("已加载 %1 张表")).arg(self->availableTables_.size()), quesail::ui::StatusTone::Success);
         }, Qt::QueuedConnection);
     });
 }
@@ -1573,14 +1573,14 @@ void VisualQueryBuilderPane::requestAddPaletteTable(const QString &tableName, co
             self->updateActionStates();
 
             if (!error.isEmpty()) {
-                self->statusLabel_->setText(QStringLiteral("读取表结构失败"));
+                quesail::ui::setStatusLabelText(self->statusLabel_, QStringLiteral("读取表结构失败"), quesail::ui::StatusTone::Error);
                 quesail::ui::MessageDialog::warning(self, QStringLiteral("读取表结构失败"), error);
                 return;
             }
 
             self->cachedDefinitions_.insert(key, def);
             self->addTableDefinition(def, hasExplicitPos ? scenePos : QPointF());
-            self->statusLabel_->setText(quesail::trText(QStringLiteral("已添加表 %1")).arg(def.node.object));
+            quesail::ui::setStatusLabelText(self->statusLabel_, quesail::trText(QStringLiteral("已添加表 %1")).arg(def.node.object), quesail::ui::StatusTone::Success);
         }, Qt::QueuedConnection);
     });
 }

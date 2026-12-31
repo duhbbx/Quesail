@@ -376,7 +376,7 @@ void WireProxyPane::buildUi() {
     statsLayout->setContentsMargins(10, 4, 10, 4);
     statsLayout->setSpacing(14);
 
-    statusLabel_ = new QLabel(quesail::trText(QStringLiteral("未运行")), statsFrame);
+    statusLabel_ = new quesail::ui::SingleLineStatusLabel(quesail::trText(QStringLiteral("未运行")), statsFrame);
     sessionsLabel_ = new QLabel(quesail::trText(QStringLiteral("活跃会话: 0")), statsFrame);
     capturedLabel_ = new QLabel(quesail::trText(QStringLiteral("已捕获: 0")), statsFrame);
     slowLabel_ = new QLabel(quesail::trText(QStringLiteral("慢查询: 0")), statsFrame);
@@ -518,9 +518,9 @@ void WireProxyPane::wireSignals() {
                     toggleButton_->setText(quesail::trText(QStringLiteral("启动代理")));
                     quesail::ui::setButtonIcon(toggleButton_, quesail::ui::QuickActionIcon::Run);
                     if (!error.isEmpty())
-                        statusLabel_->setText(quesail::trText(QStringLiteral("启动失败: %1")).arg(error));
+                        quesail::ui::setStatusLabelText(statusLabel_, quesail::trText(QStringLiteral("启动失败: %1")).arg(error), quesail::ui::StatusTone::Error);
                     else
-                        statusLabel_->setText(quesail::trText(QStringLiteral("已停止")));
+                        quesail::ui::setStatusLabelText(statusLabel_, quesail::trText(QStringLiteral("已停止")), quesail::ui::StatusTone::Normal);
                 }
                 refreshTheme();
             });

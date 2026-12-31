@@ -1,6 +1,8 @@
 #include "metadata_controller.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/db_monitor.hpp"
+#include "quesail/i18n.hpp"
+#include "quesail/operation_timing.hpp"
 #include "quesail/query_service.hpp"
 #include "quesail/sql.hpp"
 #include "query_pane.hpp"
@@ -17,7 +19,8 @@ namespace {
 bool hasRequiredMetadataScope(const quesail::ConnectionProfile &profile,
                               const QString &database, const QString &schema) {
   if (profile.driver == quesail::DatabaseKind::BigQuery && schema.isEmpty() &&
-      database.section(QLatin1Char('.'), 1, 1).isEmpty())
+      database.section(QLatin1Char('.'), 1, 1).isEmpty() &&
+      profile.database.section(QLatin1Char('.'), 1, 1).isEmpty())
     return false;
   return true;
 }
@@ -29,7 +32,7 @@ bool supportsCrossDatabaseMetadata(quesail::DatabaseKind kind) {
 }
 
 bool primaryCoversSchema(const quesail::MetadataSnapshot &primary, const QString &schema) {
-  if (!quesail::usesNativePostgres(primary.driver) || schema.isEmpty()) return false;
+  if (!quesail::usesPostgresCompatibleSql(primary.driver) || schema.isEmpty()) return false;
   for (const auto &obj : primary.objects) {
     if ((obj.kind == QLatin1String("table") || obj.kind == QLatin1String("view") ||
          obj.kind == QLatin1String("materializedView")) &&
@@ -37,6 +40,16 @@ bool primaryCoversSchema(const quesail::MetadataSnapshot &primary, const QString
       return true;
   }
   return false;
+}
+
+bool usesSchemaScopedFallback(quesail::DatabaseKind driver) {
+  return !quesail::isCommandDatabase(driver);
+}
+
+QString formatScopeDisplay(const QString &database, const QString &schema) {
+  if (!database.isEmpty() && !schema.isEmpty())
+    return database + QLatin1Char('.') + schema;
+  return !database.isEmpty() ? database : (!schema.isEmpty() ? schema : QStringLiteral("<default>"));
 }
 
 QString unquoteSqlToken(const QByteArray &token) {
@@ -161,6 +174,11 @@ MetadataController::Context MetadataController::contextFor(const WorkspacePane &
   if (profile != profiles_.cend() && !quesail::isCommandDatabase(profile->driver)) {
     context.profile = &*profile;
     context.database = quesail::metadataDatabase(*profile, database);
+    if (profile->driver == quesail::DatabaseKind::BigQuery && context.schema.isEmpty()) {
+      const QString fromPane = database.section(QLatin1Char('.'), 1, 1);
+      context.schema = !fromPane.isEmpty() ? fromPane
+                                           : profile->database.section(QLatin1Char('.'), 1, 1);
+    }
     context.key = quesail::metadataKey(*profile, context.database, context.schema);
   }
   return context;
@@ -189,7 +207,12 @@ bool MetadataController::requestAssistantObjects(const quesail::ConnectionProfil
   context.profile = &profile;
   context.database = quesail::metadataDatabase(profile, database);
   context.schema = schema;
-  context.key = quesail::metadataKey(profile, context.database, schema);
+  if (profile.driver == quesail::DatabaseKind::BigQuery && context.schema.isEmpty()) {
+    const QString fromDb = database.section(QLatin1Char('.'), 1, 1);
+    context.schema = !fromDb.isEmpty() ? fromDb
+                                       : profile.database.section(QLatin1Char('.'), 1, 1);
+  }
+  context.key = quesail::metadataKey(profile, context.database, context.schema);
   if (transactionOpen(profile.id, context.database, true))
     return false;
   if (std::any_of(requests_.cbegin(), requests_.cend(), [&](const auto &pending) { return pending.key == context.key; }))
@@ -270,10 +293,73 @@ bool MetadataController::transactionOpen(const QString &id, const QString &datab
   return false;
 }
 
+quesail::MetadataSnapshotPtr MetadataController::primarySnapshotForEditor(const Context &context) const {
+  const auto exact = snapshot(context.key);
+  if (exact && exact->usable())
+    return exact;
+  if (!context.profile)
+    return exact;
+  const auto &profile = *context.profile;
+  const auto identity = quesail::metadataIdentity(profile);
+  const auto isBetter = [&](const quesail::MetadataSnapshotPtr &candidate) {
+    if (!candidate || candidate->invalidated)
+      return false;
+    return !exact || exact->invalidated || candidate->usable() ||
+           (exact->objects.isEmpty() && !candidate->objects.isEmpty());
+  };
+  const auto matchesDb = [&](const quesail::MetadataSnapshot &cand) {
+    return cand.database == context.database ||
+           (!cand.caseSensitive && cand.database.compare(context.database, Qt::CaseInsensitive) == 0);
+  };
+  // 1. Case-insensitive same-database / same-schema cache match.
+  if (!context.schema.isEmpty()) {
+    quesail::MetadataSnapshotPtr bestCase;
+    for (auto it = snapshotOrder_.crbegin(); it != snapshotOrder_.crend(); ++it) {
+      const auto cand = snapshot(*it);
+      if (!cand || cand->invalidated || cand->profileId != profile.id ||
+          cand->identity != identity || !matchesDb(*cand) ||
+          cand->schema.compare(context.schema, Qt::CaseInsensitive) != 0)
+        continue;
+      if (cand->usable()) { bestCase = cand; break; }
+      if (!bestCase) bestCase = cand;
+    }
+    if (isBetter(bestCase))
+      return bestCase;
+  }
+  // 2. Forward (database, "") fallback covering context.schema.
+  if (!context.schema.isEmpty() && usesSchemaScopedFallback(profile.driver)) {
+    const auto fallback = snapshot(profile, context.database, {});
+    if (isBetter(fallback) && quesail::metadataSnapshotCoversSchema(*fallback, context.schema))
+      return fallback;
+  }
+  // 3. Reverse (database, defaultSchema) fallback when tab schema is empty.
+  if (context.schema.isEmpty()) {
+    const QString defSchema = quesail::defaultMetadataSchemaForDriver(profile.driver);
+    if (!defSchema.isEmpty()) {
+      quesail::MetadataSnapshotPtr bestDef;
+      for (auto it = snapshotOrder_.crbegin(); it != snapshotOrder_.crend(); ++it) {
+        const auto cand = snapshot(*it);
+        if (!cand || cand->invalidated || cand->profileId != profile.id ||
+            cand->identity != identity || !matchesDb(*cand) ||
+            cand->schema.compare(defSchema, Qt::CaseInsensitive) != 0)
+          continue;
+        if (cand->usable()) { bestDef = cand; break; }
+        if (!bestDef) bestDef = cand;
+      }
+      if (isBetter(bestDef))
+        return bestDef;
+    }
+  }
+  return exact;
+}
+
 void MetadataController::updateContext(WorkspacePane &pane) {
   const auto context = contextFor(pane);
   if (!context.hasEditors() || pane.property("closingWorkspace").toBool())
     return;
+  for (auto *editor : context.editors)
+    connect(editor, &SqlEditor::metadataRefreshRequested, this,
+            &MetadataController::onEditorRefreshRequested, Qt::UniqueConnection);
   if (dynamic_cast<QueryPane *>(&pane) || dynamic_cast<QuerySnippetPane *>(&pane) ||
       pane.metadataEditor().editor)
     for (auto *editor : context.editors)
@@ -284,21 +370,206 @@ void MetadataController::updateContext(WorkspacePane &pane) {
       editor->setMetadataSyncState({});
   pane.setProperty("metadataKey", context.key);
   updateEditorSnapshots(context);
-  if (context.profile && !cache_.contains(context.key))
-    request(context, false);
+  if (context.profile) {
+    if (!cache_.contains(context.key))
+      request(context, false);
+    const auto exact = snapshot(context.key);
+    const bool exactUsable = exact && exact->usable();
+    if (!exactUsable && !context.schema.isEmpty() &&
+        usesSchemaScopedFallback(context.profile->driver)) {
+      Context emptyCtx;
+      emptyCtx.profile = context.profile;
+      emptyCtx.database = context.database;
+      emptyCtx.key = quesail::metadataKey(*context.profile, context.database, {});
+      if (!cache_.contains(emptyCtx.key))
+        request(emptyCtx, false);
+    } else if (!exactUsable && context.schema.isEmpty()) {
+      const QString defSchema = quesail::defaultMetadataSchemaForDriver(context.profile->driver);
+      if (!defSchema.isEmpty()) {
+        Context defCtx;
+        defCtx.profile = context.profile;
+        defCtx.database = context.database;
+        defCtx.schema = defSchema;
+        defCtx.key = quesail::metadataKey(*context.profile, context.database, defSchema);
+        if (!cache_.contains(defCtx.key))
+          request(defCtx, false);
+      }
+    }
+    if (!exactUsable && &pane == currentPane())
+      scheduleRefresh();
+  }
+}
+
+void MetadataController::recordTraceOnce(const QString &scopeKey, const QString &event,
+                                         const QString &detail) const {
+  const QString sig = event + QLatin1Char('\x1f') + detail;
+  if (lastTraceByScope_.value(scopeKey) == sig)
+    return;
+  lastTraceByScope_.insert(scopeKey, sig);
+  quesail::recordMetadataTraceEvent(event, detail);
+}
+
+MetadataAvailabilityInfo MetadataController::buildAvailability(
+    const Context &context, const quesail::MetadataSnapshotPtr &primary,
+    bool exactUsable, bool pending) const {
+  MetadataAvailabilityInfo info;
+  if (!context.profile)
+    return info;
+  const auto &profile = *context.profile;
+  const qint64 now = QDateTime::currentMSecsSinceEpoch();
+  const bool txOpen = transactionOpen(profile.id, context.database);
+  const bool txExecOpen = transactionOpen(profile.id, context.database, true);
+  const bool connected = (quesail::isFileDatabase(profile.driver) && QFileInfo(context.database).isFile()) ||
+                         service_.isConnected(profile.id);
+  const bool authBlocked = authBlockedProfiles_.contains(profile.id);
+  const auto entryIt = cache_.constFind(context.key);
+  const bool hasEntry = entryIt != cache_.cend();
+  const int entryFailures = hasEntry ? entryIt->failures : 0;
+  const qint64 entryRetryAt = hasEntry ? entryIt->retryAt : 0;
+  const qint64 profileRetryAt = profileRetryAt_.value(profile.id);
+  const qint64 effectiveRetryAt = std::max(entryRetryAt, profileRetryAt);
+  const qint64 retryInSec = effectiveRetryAt > now ? (effectiveRetryAt - now + 999) / 1000 : 0;
+  const QString lastError = hasEntry ? entryIt->lastError : QString{};
+  const bool scopeOk = hasRequiredMetadataScope(profile, context.database, context.schema);
+  const bool usingFallback = primary && !primary->invalidated && primary->key != context.key;
+  const bool hasLocalCache = primary && !primary->invalidated && !primary->objects.isEmpty();
+  const bool anyUsable = primary && !primary->invalidated && (primary->usable(now) || usingFallback);
+
+  info.scopeLabel = formatScopeDisplay(context.database, context.schema);
+  if (exactUsable) {
+    info.state = MetadataAvailabilityState::Ready;
+    info.shortLabel = quesail::trText(QStringLiteral("元数据已就绪"));
+    info.canForceRefresh = !txExecOpen && connected;
+  } else if (usingFallback) {
+    info.state = MetadataAvailabilityState::Fallback;
+    info.shortLabel = quesail::trText(QStringLiteral("库级缓存"));
+    info.completionHint = connected
+        ? quesail::trText(QStringLiteral("正使用库级缓存 · 后台正在校验 %1")).arg(info.scopeLabel)
+        : quesail::trText(QStringLiteral("使用本地缓存 · 连接后自动校验 %1")).arg(info.scopeLabel);
+    info.canForceRefresh = !txExecOpen && connected;
+  } else if (pending) {
+    info.state = MetadataAvailabilityState::Loading;
+    info.shortLabel = quesail::trText(QStringLiteral("正在同步"));
+    info.completionHint = quesail::trText(QStringLiteral("正在同步 %1 对象")).arg(info.scopeLabel);
+    info.canForceRefresh = false;
+  } else if (txOpen) {
+    info.state = MetadataAvailabilityState::PausedInTransaction;
+    info.shortLabel = quesail::trText(QStringLiteral("事务中暂停刷新"));
+    info.completionHint = quesail::trText(QStringLiteral("事务中已暂停元数据刷新"));
+    info.canForceRefresh = false;
+  } else if (authBlocked) {
+    info.state = MetadataAvailabilityState::AuthBlocked;
+    info.shortLabel = quesail::trText(QStringLiteral("认证失败"));
+    info.completionHint = quesail::trText(QStringLiteral("认证失败，已暂停 %1 元数据同步")).arg(info.scopeLabel);
+    info.canForceRefresh = connected;
+    info.isAttention = !anyUsable && !hasLocalCache;
+  } else if (!scopeOk) {
+    info.state = MetadataAvailabilityState::ScopeMissing;
+    info.shortLabel = quesail::trText(QStringLiteral("需选作用域"));
+    info.completionHint = quesail::trText(QStringLiteral("请先选择数据库或 Schema 以加载补全元数据"));
+    info.canForceRefresh = false;
+    info.isAttention = true;
+  } else if (!connected) {
+    info.state = MetadataAvailabilityState::Disconnected;
+    if (hasLocalCache) {
+      info.shortLabel = quesail::trText(QStringLiteral("本地缓存"));
+      info.completionHint = quesail::trText(QStringLiteral("使用本地缓存 · 连接后自动校验 %1")).arg(info.scopeLabel);
+      info.isAttention = false;
+    } else {
+      info.shortLabel = quesail::trText(QStringLiteral("未连接"));
+      info.completionHint = quesail::trText(QStringLiteral("未连接，暂缺 %1 表和字段补全")).arg(info.scopeLabel);
+      info.isAttention = !anyUsable;
+    }
+    info.canForceRefresh = false;
+  } else if (retryInSec > 0 || !lastError.isEmpty()) {
+    info.state = MetadataAvailabilityState::BackoffError;
+    info.shortLabel = quesail::trText(QStringLiteral("同步失败"));
+    info.completionHint = quesail::trText(QStringLiteral("同步失败，点击状态栏重试"));
+    info.canForceRefresh = !txExecOpen && connected;
+    info.isAttention = !anyUsable && !hasLocalCache;
+  } else {
+    info.state = MetadataAvailabilityState::DisabledOrBusy;
+    info.shortLabel = quesail::trText(QStringLiteral("待同步"));
+    info.completionHint = autoRefresh_
+        ? quesail::trText(QStringLiteral("等待同步 %1 元数据")).arg(info.scopeLabel)
+        : quesail::trText(QStringLiteral("已关闭自动元数据同步，点击状态栏可刷新"));
+    info.canForceRefresh = !txExecOpen && connected;
+    info.isAttention = !anyUsable && !hasLocalCache;
+  }
+
+  QStringList tipLines;
+  tipLines << quesail::trText(QStringLiteral("元数据作用域：%1（%2）")).arg(info.scopeLabel, info.shortLabel);
+  if (primary) {
+    const qint64 ageSec = primary->refreshedMs > 0 ? qMax<qint64>(0, (now - primary->refreshedMs) / 1000) : -1;
+    const qint64 ttlRemainSec = primary->refreshedMs > 0
+        ? (primary->refreshedMs + primary->effectiveTtlMs() - now) / 1000 : -1;
+    tipLines << quesail::trText(QStringLiteral("缓存快照：%1 个对象（%2 · 剩余有效期 %3 秒）"))
+                    .arg(int(primary->objects.size()))
+                    .arg(ageSec >= 0 ? quesail::trText(QStringLiteral("%1 秒前")).arg(ageSec) : QStringLiteral("-"))
+                    .arg(qMax<qint64>(0, ttlRemainSec));
+  }
+  if (!lastError.isEmpty())
+    tipLines << quesail::trText(QStringLiteral("最近错误：%1")).arg(lastError.left(180));
+  if (retryInSec > 0)
+    tipLines << quesail::trText(QStringLiteral("自动重试倒计时：%1 秒")).arg(retryInSec);
+  info.tooltip = tipLines.join(QLatin1Char('\n'));
+
+  QString resolution = exactUsable ? QStringLiteral("exact=HIT") : QStringLiteral("exact=MISS");
+  if (usingFallback && primary) {
+    if (!context.schema.isEmpty() && primary->schema.isEmpty())
+      resolution += QStringLiteral(", fallback(db,\"\")=HIT");
+    else if (context.schema.isEmpty() && !primary->schema.isEmpty())
+      resolution += QStringLiteral(", fallback(defaultSchema)=HIT");
+    else
+      resolution += QStringLiteral(", fallback(case)=HIT");
+  } else if (!context.schema.isEmpty()) {
+    resolution += QStringLiteral(", fallback(db,\"\")=MISS");
+  }
+  const QString keyPrefix = context.key.left(12);
+  const qint64 ageSec = (primary && primary->refreshedMs > 0) ? qMax<qint64>(0, (now - primary->refreshedMs) / 1000) : -1;
+  const qint64 ttlSec = (primary && primary->refreshedMs > 0)
+      ? (primary->refreshedMs + primary->effectiveTtlMs() - now) / 1000 : -1;
+  QStringList report;
+  report << QStringLiteral("Driver: %1").arg(quesail::databaseKindName(profile.driver));
+  report << QStringLiteral("Tab Scope: db=\"%1\", schema=\"%2\", key=%3")
+                .arg(context.database, context.schema, keyPrefix);
+  report << QStringLiteral("Resolution: %1").arg(resolution);
+  report << QStringLiteral("Guards: connected=%1, sessionLocal=%2, txOpen=%3, serviceBusy=%4, autoRefresh=%5, scopeOk=%6")
+                .arg(connected ? QStringLiteral("true") : QStringLiteral("false"),
+                     context.sessionLocal ? QStringLiteral("true") : QStringLiteral("false"),
+                     txOpen ? QStringLiteral("true") : QStringLiteral("false"),
+                     service_.busy() ? QStringLiteral("true") : QStringLiteral("false"),
+                     autoRefresh_ ? QStringLiteral("true") : QStringLiteral("false"),
+                     scopeOk ? QStringLiteral("true") : QStringLiteral("false"));
+  report << QStringLiteral("Retry: failures=%1, retryIn=%2s, authBlocked=%3, lastError=\"%4\"")
+                .arg(entryFailures)
+                .arg(retryInSec)
+                .arg(authBlocked ? QStringLiteral("true") : QStringLiteral("false"),
+                     lastError.simplified().left(180));
+  report << QStringLiteral("Snapshot: objects=%1, age=%2s, ttlRemain=%3s")
+                .arg(primary ? int(primary->objects.size()) : 0)
+                .arg(ageSec)
+                .arg(ttlSec);
+  const auto recent = quesail::recentMetadataTraceEvents(32);
+  int matched = 0;
+  for (int i = int(recent.size()) - 1; i >= 0 && matched < 5; --i) {
+    if (recent.at(i).contains(keyPrefix) || recent.at(i).contains(info.scopeLabel)) {
+      if (matched == 0) report << QStringLiteral("Recent Trace:");
+      report << QStringLiteral("  ") + recent.at(i);
+      ++matched;
+    }
+  }
+  info.diagnosticReport = report.join(QLatin1Char('\n'));
+  return info;
 }
 
 void MetadataController::updateEditorSnapshots(const Context &context) {
-  const bool isolated = !context.profile || context.sessionLocal ||
-                        transactionOpen(context.profile->id, context.database);
-  // Editors can attach to a key after another tab started the read.
-  const bool pending = !isolated && std::any_of(requests_.cbegin(), requests_.cend(),
-      [&](const auto &request) { return request.key == context.key; });
-  for (auto *editor : context.editors) {
-    editor->setCompletionMetadataPending(pending);
-    editor->setSemanticGraph(&semanticGraph_);
-  }
-  if (isolated) {
+  if (!context.profile) {
+    for (auto *editor : context.editors) {
+      editor->setCompletionMetadataPending(false);
+      editor->setSemanticGraph(&semanticGraph_);
+      editor->setMetadataAvailability({});
+    }
     if (context.tablePane)
       context.tablePane->setBaseMetadataSnapshot({});
     else
@@ -306,13 +577,42 @@ void MetadataController::updateEditorSnapshots(const Context &context) {
         editor->setMetadataSnapshot({});
     return;
   }
-  const auto primary = snapshot(context.key);
+  const bool txOpen = transactionOpen(context.profile->id, context.database);
+  const bool isolated = context.sessionLocal || txOpen;
+  const auto exact = snapshot(context.key);
+  const bool exactUsable = exact && exact->usable();
+  const auto primary = primarySnapshotForEditor(context);
   const auto related = relatedSnapshots(context);
+  const bool usingFallback = primary && !primary->invalidated && primary->key != context.key;
+  // Editors can attach to a key after another tab started the read.
+  const bool pending = (!primary || !primary->usable()) && !txOpen &&
+      std::any_of(requests_.cbegin(), requests_.cend(),
+                  [&](const auto &request) { return request.key == context.key; });
+  if (usingFallback) {
+    recordTraceOnce(context.key, QStringLiteral("metadata.fallback_used"),
+                    QStringLiteral("key=%1 scope=%2 objects=%3")
+                        .arg(context.key.left(12), formatScopeDisplay(context.database, context.schema))
+                        .arg(int(primary->objects.size())));
+  } else if (!primary || !primary->usable()) {
+    recordTraceOnce(context.key, QStringLiteral("metadata.cache_miss"),
+                    QStringLiteral("key=%1 driver=%2 scope=%3")
+                        .arg(context.key.left(12), quesail::databaseKindKey(context.profile->driver),
+                             formatScopeDisplay(context.database, context.schema)));
+  }
+  const auto availability = buildAvailability(context, primary, exactUsable, pending);
+  for (auto *editor : context.editors) {
+    editor->setCompletionMetadataPending(pending);
+    editor->setSemanticGraph(&semanticGraph_);
+    editor->setMetadataAvailability(availability);
+  }
   if (context.tablePane) {
-    context.tablePane->setBaseMetadataSnapshot(primary, related);
+    if (isolated)
+      context.tablePane->setBaseMetadataSnapshot({});
+    else
+      context.tablePane->setBaseMetadataSnapshot(primary, related);
   } else {
     for (auto *editor : context.editors)
-      editor->setMetadataSnapshot(primary, related);
+      editor->setMetadataSnapshot(primary, related, isolated);
   }
 }
 
@@ -381,6 +681,7 @@ void MetadataController::complete(const QString &requestId, const quesail::Metad
     // refresh was preempted, so reconnect backoff would delay completion.
     entry.failures = 0;
     entry.retryAt = 0;
+    entry.lastError.clear();
     publish(request.key, request.profileId, &result);
     scheduleRefresh();
     return;
@@ -396,6 +697,7 @@ void MetadataController::complete(const QString &requestId, const quesail::Metad
   } else if (result.snapshot && result.snapshot->usable()) {
     entry.failures = 0;
     entry.retryAt = 0;
+    entry.lastError.clear();
     authBlockedProfiles_.remove(request.profileId);
     profileFailures_.remove(request.profileId);
     profileRetryAt_.remove(request.profileId);
@@ -407,6 +709,10 @@ void MetadataController::complete(const QString &requestId, const quesail::Metad
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     entry.failures = std::min(5, entry.failures + 1);
     entry.retryAt = now + std::min(300, 15 * (1 << entry.failures)) * 1000LL;
+    entry.lastError = result.error;
+    quesail::recordMetadataTraceEvent(
+        QStringLiteral("metadata.refresh_failed"),
+        QStringLiteral("key=%1 db=%2 err=%3").arg(request.key.left(12), request.database, result.error.left(140)));
     if (quesail::isAuthenticationFailureError(result.error)) {
       authBlockedProfiles_.insert(request.profileId);
     } else {
@@ -447,6 +753,14 @@ void MetadataController::evictSnapshots() {
       const auto ctx = contextFor(*pane);
       if (!ctx.profile) continue;
       pinned.insert(ctx.key);
+      if (!ctx.schema.isEmpty() && usesSchemaScopedFallback(ctx.profile->driver)) {
+        const auto exact = snapshot(ctx.key);
+        if (!exact || !exact->usable()) {
+          const auto fallbackKey = quesail::metadataKey(*ctx.profile, ctx.database, {});
+          if (cache_.contains(fallbackKey))
+            pinned.insert(fallbackKey);
+        }
+      }
       for (const auto &scope : quesail::systemMetadataScopesForDriver(ctx.profile->driver)) {
         const auto targetDb = scope.database.isEmpty() ? ctx.database : scope.database;
         const auto sysKey = quesail::metadataKey(*ctx.profile, targetDb, scope.schema);
@@ -487,15 +801,21 @@ void MetadataController::publish(const QString &key, const QString &profileId,
     if (!context.hasEditors() || !context.profile)
       continue;
     const bool primary = context.key == key;
+    const auto publishedSnap = snapshot(key);
+    const bool sameDbCandidate = !primary && publishedSnap &&
+        publishedSnap->database.compare(context.database, Qt::CaseInsensitive) == 0;
+    const bool fallbackMatch = !primary && !context.schema.isEmpty() &&
+        usesSchemaScopedFallback(context.profile->driver) &&
+        key == quesail::metadataKey(*context.profile, context.database, {});
     if (refreshResult && refreshResult->superseded) {
       // Clear the wait indication without republishing obsolete metadata.
       if (primary)
         for (auto *editor : context.editors) editor->setCompletionMetadataPending(false);
       continue;
     }
-    if (!primary && !quesail::supportsRelatedMetadata(context.profile->driver))
+    if (!primary && !fallbackMatch && !sameDbCandidate && !quesail::supportsRelatedMetadata(context.profile->driver))
       continue;
-    if (primary && refreshResult) {
+    if (primary && refreshResult && !context.sessionLocal) {
       for (auto *editor : context.editors) {
         editor->setProperty("metadataSyncError", refreshResult->error);
         editor->setMetadataSyncState(refreshResult->error.isEmpty()
@@ -511,6 +831,82 @@ void MetadataController::editorChanged() {
   const auto *pane = currentPane();
   if (pane && contextFor(*pane).editors.contains(qobject_cast<SqlEditor *>(sender())))
     scheduleRefresh();
+}
+
+void MetadataController::onEditorRefreshRequested() {
+  forceRefreshEditor(qobject_cast<SqlEditor *>(sender()));
+}
+
+bool MetadataController::forceRefreshContext(const Context &context) {
+  if (!context.profile || !context.hasEditors())
+    return false;
+  const QString profileId = context.profile->id;
+  authBlockedProfiles_.remove(profileId);
+  profileRetryAt_.remove(profileId);
+  profileFailures_.remove(profileId);
+  if (auto it = cache_.find(context.key); it != cache_.end()) {
+    it->retryAt = 0;
+    it->failures = 0;
+    it->lastError.clear();
+  }
+  quesail::recordMetadataTraceEvent(
+      QStringLiteral("metadata.force_refresh"),
+      QStringLiteral("key=%1 driver=%2 scope=%3")
+          .arg(context.key.left(12), quesail::databaseKindKey(context.profile->driver),
+               formatScopeDisplay(context.database, context.schema)));
+  if (transactionOpen(profileId, context.database, true)) {
+    recordTraceOnce(context.key, QStringLiteral("metadata.refresh_skipped"),
+                    QStringLiteral("reason=tx_open key=%1").arg(context.key.left(12)));
+    updateEditorSnapshots(context);
+    return false;
+  }
+  if (!hasRequiredMetadataScope(*context.profile, context.database, context.schema)) {
+    recordTraceOnce(context.key, QStringLiteral("metadata.refresh_skipped"),
+                    QStringLiteral("reason=missing_scope key=%1").arg(context.key.left(12)));
+    updateEditorSnapshots(context);
+    return false;
+  }
+  const bool localFile = quesail::isFileDatabase(context.profile->driver) && QFileInfo(context.database).isFile();
+  if (!localFile && !service_.isConnected(profileId)) {
+    recordTraceOnce(context.key, QStringLiteral("metadata.refresh_skipped"),
+                    QStringLiteral("reason=disconnected key=%1").arg(context.key.left(12)));
+    updateEditorSnapshots(context);
+    return false;
+  }
+  if (service_.busy()) {
+    recordTraceOnce(context.key, QStringLiteral("metadata.refresh_skipped"),
+                    QStringLiteral("reason=service_busy key=%1").arg(context.key.left(12)));
+    scheduleRefresh();
+    updateEditorSnapshots(context);
+    return false;
+  }
+  const bool started = request(context, true);
+  updateEditorSnapshots(context);
+  if (started && !context.sessionLocal)
+    for (auto *editor : context.editors)
+      editor->setMetadataSyncState("正在后台校验对象");
+  return started;
+}
+
+bool MetadataController::forceRefreshCurrent() {
+  auto *pane = currentPane();
+  if (!pane || pane->property("closingWorkspace").toBool())
+    return false;
+  return forceRefreshContext(contextFor(*pane));
+}
+
+bool MetadataController::forceRefreshEditor(SqlEditor *editor) {
+  if (!editor)
+    return false;
+  for (int i = 0; i < tabs_.count(); ++i) {
+    auto *pane = dynamic_cast<WorkspacePane *>(tabs_.widget(i));
+    if (!pane || pane->property("closingWorkspace").toBool())
+      continue;
+    const auto context = contextFor(*pane);
+    if (context.editors.contains(editor))
+      return forceRefreshContext(context);
+  }
+  return false;
 }
 
 void MetadataController::scheduleRefresh() {
@@ -743,51 +1139,87 @@ void MetadataController::ensureRelatedSnapshots(
 
 void MetadataController::refreshCurrent() {
   auto *pane = currentPane();
-  if (!autoRefresh_ || !pane || pane->property("closingWorkspace").toBool())
+  if (!pane || pane->property("closingWorkspace").toBool())
     return;
   const auto context = contextFor(*pane);
   if (!context.hasEditors() || !context.profile)
     return;
+  if (!autoRefresh_) {
+    recordTraceOnce(context.key, QStringLiteral("metadata.refresh_skipped"),
+                    QStringLiteral("reason=auto_refresh_off key=%1").arg(context.key.left(12)));
+    updateEditorSnapshots(context);
+    return;
+  }
   if (pane->property("metadataKey").toString() != context.key) {
     updateContext(*pane);
     return;
   }
-  if (context.sessionLocal || transactionOpen(context.profile->id, context.database)) {
+  if (transactionOpen(context.profile->id, context.database, true)) {
+    recordTraceOnce(context.key, QStringLiteral("metadata.refresh_skipped"),
+                    QStringLiteral("reason=tx_open key=%1").arg(context.key.left(12)));
     updateEditorSnapshots(context);
     return;
   }
-  if (transactionOpen(context.profile->id, context.database, true))
-    return;
   if (authBlockedProfiles_.contains(context.profile->id)) {
-    for (auto *editor : context.editors)
-      editor->setMetadataSyncState(QStringLiteral("认证失败，已暂停后台刷新"));
+    recordTraceOnce(context.key, QStringLiteral("metadata.refresh_skipped"),
+                    QStringLiteral("reason=auth_blocked key=%1").arg(context.key.left(12)));
+    updateEditorSnapshots(context);
+    if (!context.sessionLocal)
+      for (auto *editor : context.editors)
+        editor->setMetadataSyncState(QStringLiteral("认证失败，已暂停后台刷新"));
     return;
   }
   const qint64 now = QDateTime::currentMSecsSinceEpoch();
-  if (profileRetryAt_.value(context.profile->id) > now)
+  if (profileRetryAt_.value(context.profile->id) > now) {
+    recordTraceOnce(context.key, QStringLiteral("metadata.refresh_skipped"),
+                    QStringLiteral("reason=profile_backoff key=%1").arg(context.key.left(12)));
+    updateEditorSnapshots(context);
     return;
+  }
   const auto entry = cache_.constFind(context.key);
   if (entry != cache_.cend()) {
-    if (entry->retryAt > now)
+    if (entry->retryAt > now) {
+      recordTraceOnce(context.key, QStringLiteral("metadata.refresh_skipped"),
+                      QStringLiteral("reason=entry_backoff key=%1").arg(context.key.left(12)));
+      updateEditorSnapshots(context);
       return;
+    }
     if (entry->snapshot && entry->snapshot->usable()) {
       updateEditorSnapshots(context);
-      for (auto *editor : context.editors)
-        editor->setMetadataSyncState({});
+      if (!context.sessionLocal)
+        for (auto *editor : context.editors)
+          editor->setMetadataSyncState({});
       ensureRelatedSnapshots(context, *entry->snapshot);
       return;
     }
   }
   if (!service_.isConnected(context.profile->id)) {
-    for (auto *editor : context.editors)
-      editor->setMetadataSyncState("连接后自动校验对象");
+    recordTraceOnce(context.key, QStringLiteral("metadata.refresh_skipped"),
+                    QStringLiteral("reason=disconnected key=%1").arg(context.key.left(12)));
+    updateEditorSnapshots(context);
+    if (!context.sessionLocal)
+      for (auto *editor : context.editors)
+        editor->setMetadataSyncState("连接后自动校验对象");
     return;
   }
-  if (!hasRequiredMetadataScope(*context.profile, context.database, context.schema))
+  if (!hasRequiredMetadataScope(*context.profile, context.database, context.schema)) {
+    recordTraceOnce(context.key, QStringLiteral("metadata.refresh_skipped"),
+                    QStringLiteral("reason=missing_scope key=%1").arg(context.key.left(12)));
+    updateEditorSnapshots(context);
     return;
-  if (!service_.busy() && request(context, true))
-    for (auto *editor : context.editors)
-      editor->setMetadataSyncState("正在后台校验对象");
+  }
+  if (service_.busy()) {
+    recordTraceOnce(context.key, QStringLiteral("metadata.refresh_skipped"),
+                    QStringLiteral("reason=service_busy key=%1").arg(context.key.left(12)));
+    updateEditorSnapshots(context);
+    return;
+  }
+  if (request(context, true)) {
+    updateEditorSnapshots(context);
+    if (!context.sessionLocal)
+      for (auto *editor : context.editors)
+        editor->setMetadataSyncState("正在后台校验对象");
+  }
 }
 
 QVector<quesail::MetadataSnapshotPtr> MetadataController::cachedSnapshots() const {
@@ -812,6 +1244,48 @@ MetadataController::MemoryStats MetadataController::memoryStats() const {
     stats.estimatedBytes += snapshotBytes(*it->snapshot);
   }
   return stats;
+}
+
+QVector<MetadataController::ScopeSummary> MetadataController::scopeSummaries() const {
+  const qint64 now = QDateTime::currentMSecsSinceEpoch();
+  QVector<ScopeSummary> out;
+  out.reserve(cache_.size());
+  for (auto it = cache_.cbegin(); it != cache_.cend(); ++it) {
+    if (!it->snapshot)
+      continue;
+    const auto &snap = *it->snapshot;
+    ScopeSummary row;
+    const auto prof = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                   [&](const auto &p) { return p.id == it->profileId; });
+    row.connectionName = prof != profiles_.cend() ? prof->name : it->profileId;
+    row.driverName = quesail::databaseKindName(snap.driver);
+    row.database = snap.database;
+    row.schema = snap.schema;
+    row.objectCount = int(snap.objects.size());
+    for (const auto &obj : snap.objects)
+      row.columnCount += int(obj.columns.size() + obj.resultColumns.size());
+    row.estimatedBytes = snapshotBytes(snap);
+    row.usable = snap.usable(now);
+    if (snap.refreshedMs > 0)
+      row.remainingTtlSec = (snap.refreshedMs + snap.effectiveTtlMs() - now) / 1000;
+    if (snap.invalidated)
+      row.stateLabel = quesail::trText(QStringLiteral("已失效"));
+    else if (!snap.verified)
+      row.stateLabel = quesail::trText(QStringLiteral("待验证"));
+    else if (row.usable)
+      row.stateLabel = quesail::trText(QStringLiteral("有效"));
+    else
+      row.stateLabel = quesail::trText(QStringLiteral("已过期"));
+    out.push_back(std::move(row));
+  }
+  std::sort(out.begin(), out.end(), [](const ScopeSummary &a, const ScopeSummary &b) {
+    if (a.connectionName != b.connectionName)
+      return a.connectionName.compare(b.connectionName, Qt::CaseInsensitive) < 0;
+    if (a.database != b.database)
+      return a.database.compare(b.database, Qt::CaseInsensitive) < 0;
+    return a.schema.compare(b.schema, Qt::CaseInsensitive) < 0;
+  });
+  return out;
 }
 
 int MetadataController::clearMemoryCache() {

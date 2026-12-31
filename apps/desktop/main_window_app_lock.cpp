@@ -21,7 +21,7 @@ namespace {
 constexpr auto kStatusBtnName = "statusAppLockButton";
 }
 
-AppLockController *installMainWindowAppLock(MainWindow *window) {
+AppLockController *MainWindowAppLockBridge::install(MainWindow *window) {
     if (!window)
         return nullptr;
 
@@ -88,7 +88,7 @@ AppLockController *installMainWindowAppLock(MainWindow *window) {
     return controller;
 }
 
-void syncMainWindowAppLock(MainWindow *window) {
+void MainWindowAppLockBridge::sync(MainWindow *window) {
     if (!window || !window->appLock_)
         return;
     window->appLock_->setConfig(toAppLockPolicyConfig(window->preferences_));
@@ -100,17 +100,30 @@ void syncMainWindowAppLock(MainWindow *window) {
     }
 }
 
-void appendAppLockMenuActions(QMenu *toolsMenu, MainWindow *window) {
+void MainWindowAppLockBridge::appendMenuActions(QMenu *toolsMenu, MainWindow *window) {
     if (!toolsMenu || !window || !window->appLock_ || !window->appLock_->lockAction())
         return;
     toolsMenu->addSeparator();
     toolsMenu->addAction(window->appLock_->lockAction());
 }
 
-void handleMainWindowAppLockShutdown(MainWindow *window) {
+void MainWindowAppLockBridge::handleShutdown(MainWindow *window) {
     if (!window || !window->appLock_)
         return;
     window->appLock_->handleAppExit();
+}
+
+AppLockController *installMainWindowAppLock(MainWindow *window) {
+    return MainWindowAppLockBridge::install(window);
+}
+void syncMainWindowAppLock(MainWindow *window) {
+    MainWindowAppLockBridge::sync(window);
+}
+void appendAppLockMenuActions(QMenu *toolsMenu, MainWindow *window) {
+    MainWindowAppLockBridge::appendMenuActions(toolsMenu, window);
+}
+void handleMainWindowAppLockShutdown(MainWindow *window) {
+    MainWindowAppLockBridge::handleShutdown(window);
 }
 
 } // namespace quesail::ui

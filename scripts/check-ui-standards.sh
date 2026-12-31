@@ -111,10 +111,13 @@ run_check "[20/22] Checking cross-platform std headers & Windows DLL allowlists.
 run_check "[21/22] Checking MainWindow friend & header freeze ratchet (ADR-0007)..." \
   python3 scripts/check-mainwindow-freeze.py
 
-run_check "[22/23] Checking Database virtuals & switch(DatabaseKind) ratchet (ADR-0006)..." \
+run_check "[22/24] Checking Database virtuals & switch(DatabaseKind) ratchet (ADR-0006)..." \
   python3 scripts/check-engine-switch-ratchet.py
 
-run_check "[23/23] Checking Schema-First RPC contracts & legacy monolith ratchet (ADR-0010)..." \
+run_check "[23/24] Checking unified statusLabel error usage..." \
+  python3 scripts/check-status-label-usage.py "${DIFF_ARGS[@]}"
+
+run_check "[24/24] Checking Schema-First RPC contracts & legacy monolith ratchet (ADR-0010)..." \
   python3 scripts/check-rpc-contracts.py
 
 echo ""

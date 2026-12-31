@@ -65,7 +65,10 @@ private:
     QGridLayout *tableLayout_ = nullptr;
     QWidget *fixBar_ = nullptr;
     QHBoxLayout *fixLayout_ = nullptr;
+    QFrame *footerDivider_ = nullptr;
+    QWidget *footerSpacer_ = nullptr;
     QToolButton *locateBtn_ = nullptr;
+    QPushButton *copyBtn_ = nullptr;
     std::function<void()> locateCallback_;
     QTimer expiry_;
     QString fullMessage_;
@@ -259,13 +262,27 @@ public:
                   std::optional<DatabaseErrorAction> action = std::nullopt);
 };
 
+enum class StatusTone { Normal, Muted, Info, Success, Warning, Error };
+
 QString flattenSingleLineStatusText(const QString &raw);
 void setStatusLabelTone(QLabel *label, const QString &tone);
+void setStatusLabelTone(QLabel *label, StatusTone tone);
+void setStatusLabelText(QLabel *label, const QString &text, StatusTone tone = StatusTone::Normal);
 
 class SingleLineStatusLabel : public QLabel {
 public:
     explicit SingleLineStatusLabel(QWidget *parent = nullptr);
     explicit SingleLineStatusLabel(const QString &text, QWidget *parent = nullptr);
+
+    void setStatus(const QString &text, StatusTone tone = StatusTone::Normal);
+    void setError(const QString &text);
+    void setWarning(const QString &text);
+    void setSuccess(const QString &text);
+    void setInfo(const QString &text);
+    void setMuted(const QString &text);
+    StatusTone statusTone() const;
+    bool hasCopyAction() const;
+    QRect copyButtonRect() const;
 
     bool hasHeightForWidth() const override { return false; }
     int heightForWidth(int) const override { return sizeHint().height(); }
@@ -275,14 +292,21 @@ public:
 protected:
     bool event(QEvent *e) override;
     void paintEvent(QPaintEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *e) override;
+    void leaveEvent(QEvent *e) override;
     void mouseReleaseEvent(QMouseEvent *e) override;
     void contextMenuEvent(QContextMenuEvent *e) override;
 
 private:
     int singleLineHeight() const;
+    int availableTextWidth() const;
     bool isContentInteractive(const QString &raw, const QString &flat) const;
+    void copyFullText();
     void openDetailDialog();
     bool pointerHandActive_ = false;
+    bool copyHovered_ = false;
+    bool copiedFlash_ = false;
+    quint64 copyFlashSeq_ = 0;
 };
 
 class FormButtons : public QDialogButtonBox {

@@ -6541,16 +6541,16 @@ void UiTest::dataGeneratorMultiTableFkOrderingAndBatchGeneration() {
     QTRY_VERIFY_WITH_TIMEOUT(statusLabel->text().contains(QStringLiteral("ORDER_ITEMS")), 5000);
 
     relGenMode->setCurrentIndex(relGenMode->findData(QStringLiteral("multi")));
-    QTRY_VERIFY_WITH_TIMEOUT(
-        orderHint->text().contains(QStringLiteral("CUSTOMERS -> MixedCase_Log -> ORDER_ITEMS")) &&
-            !orderHint->text().contains(QStringLiteral("警告")),
-        5000);
+    QTRY_VERIFY_WITH_TIMEOUT(orderHint->text().contains(QStringLiteral("CUSTOMERS -> ORDER_ITEMS")) &&
+        !orderHint->text().contains(QStringLiteral("MixedCase_Log")) && !orderHint->text().contains(QStringLiteral("警告")), 5000);
     QStringList multiNames;
-    for (int r = 0; r < multiTableList->rowCount(); ++r)
-        multiNames << multiTableList->item(r, 0)->text();
-    QVERIFY(multiNames.contains(QStringLiteral("CUSTOMERS"), Qt::CaseSensitive));
-    QVERIFY(multiNames.contains(QStringLiteral("ORDER_ITEMS"), Qt::CaseSensitive));
-    QVERIFY(multiNames.contains(QStringLiteral("MixedCase_Log"), Qt::CaseSensitive));
+    for (int r = 0; r < multiTableList->rowCount(); ++r) {
+        const QString name = multiTableList->item(r, 0)->text(); multiNames << name;
+        QCOMPARE(multiTableList->item(r, 0)->checkState(), name == QLatin1String("MixedCase_Log") ? Qt::Unchecked : Qt::Checked);
+    }
+    QVERIFY(multiNames.contains(QStringLiteral("CUSTOMERS"), Qt::CaseSensitive) &&
+        multiNames.contains(QStringLiteral("ORDER_ITEMS"), Qt::CaseSensitive) &&
+        multiNames.contains(QStringLiteral("MixedCase_Log"), Qt::CaseSensitive));
 
     previewBtn->click();
     QTRY_VERIFY_WITH_TIMEOUT(previewEditor->toPlainText().contains(QStringLiteral("\"ORDER_ITEMS\"")), 5000);

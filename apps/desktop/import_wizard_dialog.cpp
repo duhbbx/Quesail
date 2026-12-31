@@ -845,7 +845,7 @@ ImportWizardDialog::ImportWizardDialog(const quesail::ConnectionProfile &profile
     progressBar_->hide();
     root->addWidget(progressBar_);
 
-    statusLabel_ = new QLabel(QString(), this);
+    statusLabel_ = new quesail::ui::SingleLineStatusLabel(QString(), this);
     statusLabel_->setObjectName(QStringLiteral("muted"));
     statusLabel_->setWordWrap(true);
     root->addWidget(statusLabel_);
@@ -1229,7 +1229,7 @@ void ImportWizardDialog::applyLoadedPreview(quint64 generation, const LoadedSour
         previewModel_->setPreview({}, {});
         mappingModel_->setSourceColumns({}, {});
         summaryLabel_->setText(QStringLiteral("文件读取失败"));
-        statusLabel_->setText(preview.error);
+        quesail::ui::setStatusLabelText(statusLabel_, preview.error, quesail::ui::StatusTone::Error);
         quesail::ui::MessageDialog::warning(this, QStringLiteral("读取文件失败"), preview.error);
         updateControls();
         return;
@@ -1810,18 +1810,18 @@ void ImportWizardDialog::finishImport(qint64 imported,
     }
 
     if (cancelled) {
-        statusLabel_->setText(quesail::trText(QStringLiteral("导入已停止：已导入 %1 行，失败 %2 行")).arg(imported).arg(failed));
+        quesail::ui::setStatusLabelText(statusLabel_, quesail::trText(QStringLiteral("导入已停止：已导入 %1 行，失败 %2 行")).arg(imported).arg(failed), quesail::ui::StatusTone::Warning);
     } else if (!fatalError.isEmpty()) {
-        statusLabel_->setText(quesail::trText(QStringLiteral("导入未完成：%1")).arg(fatalError));
+        quesail::ui::setStatusLabelText(statusLabel_, quesail::trText(QStringLiteral("导入未完成：%1")).arg(fatalError), quesail::ui::StatusTone::Error);
         quesail::ui::MessageDialog::warning(this, QStringLiteral("导入失败"), fatalError);
     } else if (failed > 0) {
-        statusLabel_->setText(quesail::trText(QStringLiteral("导入完成：成功 %1 行，失败 %2 行")).arg(imported).arg(failed));
+        quesail::ui::setStatusLabelText(statusLabel_, quesail::trText(QStringLiteral("导入完成：成功 %1 行，失败 %2 行")).arg(imported).arg(failed), quesail::ui::StatusTone::Warning);
         quesail::ui::MessageDialog::information(
             this,
             QStringLiteral("导入完成"),
             quesail::trText(QStringLiteral("成功导入 %1 行，%2 行失败，详情请查看错误列表。")).arg(imported).arg(failed));
     } else {
-        statusLabel_->setText(quesail::trText(QStringLiteral("导入完成：共导入 %1 行")).arg(imported));
+        quesail::ui::setStatusLabelText(statusLabel_, quesail::trText(QStringLiteral("导入完成：共导入 %1 行")).arg(imported), quesail::ui::StatusTone::Success);
         quesail::ui::MessageDialog::information(
             this,
             QStringLiteral("导入完成"),

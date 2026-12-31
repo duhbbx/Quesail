@@ -86,6 +86,7 @@ quesail_add_desktop_test(quesail-task-scope-tests quesail-task-scope SOURCES tes
 quesail_add_desktop_test(quesail-command-registry-tests quesail-command-registry SOURCES tests/command_registry_test.cpp PCH TIMEOUT 30)
 quesail_add_core_test(quesail-engine-registry-traits-tests quesail-engine-registry-traits SOURCES tests/engine_registry_traits_test.cpp)
 quesail_add_core_test(quesail-semantic-graph-tests quesail-semantic-graph SOURCES tests/semantic_graph_test.cpp)
+quesail_add_desktop_test(quesail-semantic-graph-workspace-tests quesail-semantic-graph-workspace SOURCES tests/semantic_graph_workspace_test.cpp PCH TIMEOUT 30)
 quesail_add_core_test(quesail-capability-catalog-tests quesail-capability-catalog SOURCES tests/capability_catalog_test.cpp)
 quesail_add_core_test(quesail-change-plan-tests quesail-change-plan SOURCES tests/change_plan_pipeline_test.cpp)
 quesail_add_core_test(quesail-change-plan-card-tests quesail-change-plan-card
@@ -226,6 +227,14 @@ quesail_add_core_test(quesail-custom-jdbc-tests quesail-custom-jdbc SOURCES test
 quesail_add_core_test(quesail-snippet-tests quesail-query-snippets SOURCES tests/query_snippets_test.cpp)
 quesail_add_core_test(quesail-table-design-impact-tests quesail-table-design-impact
     SOURCES tests/table_design_impact_test.cpp
+    TIMEOUT 30)
+quesail_add_core_test(quesail-data-generation-types-tests quesail-data-generation-types
+    SOURCES tests/data_generation_types_test.cpp
+    INCLUDES src/core
+    TIMEOUT 30)
+quesail_add_desktop_test(quesail-status-label-tests quesail-status-label
+    SOURCES tests/status_label_test.cpp
+    PCH
     TIMEOUT 30)
 quesail_add_core_test(quesail-table-child-batch-tests quesail-table-child-batch
     SOURCES tests/table_child_batch_test.cpp

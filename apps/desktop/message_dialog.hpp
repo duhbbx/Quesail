@@ -52,6 +52,7 @@ private:
     QScrollArea* body_;
     QWidget* detailArea_ = nullptr;
     QPlainTextEdit* details_ = nullptr;
+    QWidget* footer_ = nullptr;
     QPushButton* reveal_;
     QPushButton* copyButton_ = nullptr;
     QLabel* copiedHint_ = nullptr;

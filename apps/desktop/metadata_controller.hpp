@@ -1,5 +1,6 @@
 #pragma once
 
+#include "metadata_status.hpp"
 #include "quesail/metadata_cache.hpp"
 #include "quesail/semantic_graph.hpp"
 #include <QHash>
@@ -40,7 +41,22 @@ public:
     int columnCount = 0;
     qint64 estimatedBytes = 0;
   };
+  struct ScopeSummary {
+    QString connectionName;
+    QString driverName;
+    QString database;
+    QString schema;
+    int objectCount = 0;
+    int columnCount = 0;
+    qint64 estimatedBytes = 0;
+    QString stateLabel;
+    qint64 remainingTtlSec = -1;
+    bool usable = false;
+  };
   MemoryStats memoryStats() const;
+  QVector<ScopeSummary> scopeSummaries() const;
+  bool forceRefreshCurrent();
+  bool forceRefreshEditor(SqlEditor *editor);
   int clearMemoryCache();
   static QStringList referencedDatabasesForSql(const QString &sql,
                                                quesail::DatabaseKind driver,
@@ -67,6 +83,7 @@ private:
     quesail::MetadataSnapshotPtr snapshot;
     qint64 retryAt = 0;
     int failures = 0;
+    QString lastError;
   };
 
   quesail::QueryService &service_;
@@ -80,10 +97,16 @@ private:
   QHash<QString, qint64> profileRetryAt_;
   QHash<QString, int> profileFailures_;
   QStringList snapshotOrder_;
+  mutable QHash<QString, QString> lastTraceByScope_;
   quesail::SemanticGraph semanticGraph_;
 
   Context contextFor(const WorkspacePane &) const;
   quesail::MetadataSnapshotPtr snapshot(const QString &key) const;
+  quesail::MetadataSnapshotPtr primarySnapshotForEditor(const Context &) const;
+  MetadataAvailabilityInfo buildAvailability(const Context &, const quesail::MetadataSnapshotPtr &primary,
+                                             bool exactUsable, bool pending) const;
+  void recordTraceOnce(const QString &scopeKey, const QString &event, const QString &detail) const;
+  bool forceRefreshContext(const Context &);
   WorkspacePane *currentPane() const;
   bool transactionOpen(const QString &id, const QString &database, bool includeExecuting = false) const;
   bool request(const Context &, bool refresh);
@@ -95,6 +118,7 @@ private:
   void ensureRelatedSnapshots(const Context &, const quesail::MetadataSnapshot &primary);
   QVector<quesail::MetadataSnapshotPtr> relatedSnapshots(const Context &) const;
   void editorChanged();
+  void onEditorRefreshRequested();
   void scheduleRefresh();
   void refreshCurrent();
 };

@@ -23,8 +23,21 @@ struct MemoryBreakdownRow {
     qint64 itemCount = 0;
 };
 
+struct MetadataScopeRow {
+    QString connection;
+    QString driver;
+    QString database;
+    QString schema;
+    int objectCount = 0;
+    int columnCount = 0;
+    qint64 estimatedBytes = 0;
+    QString state;
+    qint64 remainingTtlSec = -1;
+};
+
 struct WorkspaceMemorySnapshot {
     QVector<MemoryBreakdownRow> rows;
+    QVector<MetadataScopeRow> metadataScopes;
     qint64 totalTrackedBytes = 0;
     int openTabs = 0;
     int activeSessions = 0;
@@ -46,7 +59,8 @@ public:
     MemoryMonitorDialog(SnapshotCollector collectWorkspace,
                         CleanupAction clearInactiveResults,
                         CleanupAction clearMetadataCache,
-                        QWidget *parent = nullptr);
+                        QWidget *parent = nullptr,
+                        CleanupAction refreshCurrentMetadata = {});
     ~MemoryMonitorDialog() override;
 
     void refreshOverview();
@@ -70,6 +84,7 @@ private:
     SnapshotCollector collectWorkspace_;
     CleanupAction clearInactiveResults_;
     CleanupAction clearMetadataCache_;
+    CleanupAction refreshCurrentMetadata_;
 
     QTabWidget *tabs_ = nullptr;
     QLabel *processSummary_ = nullptr;
@@ -99,6 +114,11 @@ private:
     QLabel *smoothnessSummary_ = nullptr;
     QTableWidget *stallTable_ = nullptr;
     QPlainTextEdit *startupTimingView_ = nullptr;
+    QLabel *metadataSummary_ = nullptr;
+    QTableWidget *metadataScopesTable_ = nullptr;
+    QPlainTextEdit *metadataTraceView_ = nullptr;
+    QToolButton *refreshCurrentMetadataButton_ = nullptr;
+    QToolButton *copyMetadataTraceButton_ = nullptr;
 
     quesail::StackProfileResult lastProfile_;
     QVector<quesail::JdbcBridgeMemorySnapshot> lastBridges_;

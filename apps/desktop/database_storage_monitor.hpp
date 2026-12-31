@@ -28,6 +28,7 @@ public:
     using ProfilesProvider = std::function<const QVector<quesail::ConnectionProfile> &()>;
     using PolicyProvider = std::function<quesail::StorageAlertPolicy()>;
     using OpenPaneCallback = std::function<void(const QString &profileId, const QString &database)>;
+    using SnapshotObserver = std::function<void(const quesail::DatabaseStorageSnapshot &)>;
 
     DatabaseStorageMonitor(QMainWindow *window,
                            QStatusBar *statusBar,
@@ -41,6 +42,7 @@ public:
     void onConnectionCatalogLoaded(const QString &profileId);
     void ingestSnapshot(const quesail::DatabaseStorageSnapshot &snapshot, bool allowToast);
     void updatePolicy(const quesail::StorageAlertPolicy &policy);
+    void setSnapshotObserver(SnapshotObserver observer);
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -70,6 +72,7 @@ private:
     ProfilesProvider profilesProvider_;
     PolicyProvider policyProvider_;
     OpenPaneCallback openPane_;
+    SnapshotObserver snapshotObserver_;
 
     QSet<QString> openedProfiles_;
     QSet<QString> probedThisSession_;

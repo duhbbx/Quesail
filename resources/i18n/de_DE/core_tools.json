@@ -1458,6 +1458,7 @@
     "暂存文件失败": "Dateien konnten nicht gestagt werden",
     "暂存文件超过源文件大小。请选择重新传输。": "Die Staging-Datei überschreitet die Größe der Quelldatei. Bitte wählen Sie eine erneute Übertragung.",
     "暂无图表数据": "Keine Diagrammdaten vorhanden",
+    "暂无表格数据": "Keine Tabellendaten",
     "曲线": "Kurve",
     "更新包文件不存在：%1": "Update-Paketdatei nicht gefunden: %1",
     "更新操作需要提供表头列与至少一个匹配主键列。": "Für den Aktualisierungsvorgang sind Kopfzeilenspalten und mindestens eine übereinstimmende Primärschlüsselspalte erforderlich.",

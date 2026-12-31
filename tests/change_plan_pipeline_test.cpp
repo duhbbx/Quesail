@@ -278,6 +278,37 @@ private slots:
         QVERIFY(safe);
         QCOMPARE(safe.data.value(QStringLiteral("verdict")).toString(), QStringLiteral("ready"));
     }
+
+    void preflightAgentSqlExecutionBlocksSyntaxAndMissingGraphTable() {
+        SemanticGraph graph;
+        populateSampleGraph(graph);
+
+        AgentScope scope;
+        scope.connection = QStringLiteral("p1");
+        scope.database = QStringLiteral("app_db");
+        scope.schema = QStringLiteral("public");
+        ConnectionProfile runtime;
+        runtime.id = QStringLiteral("p1");
+        runtime.driver = DatabaseKind::PostgreSQL;
+
+        // Syntax error rejected before DB dispatch
+        const auto syntaxReject = preflightAgentSqlExecution(
+            scope, QStringLiteral("SELECT FROM WHERE;"), &runtime, &graph, false);
+        QVERIFY(syntaxReject.has_value());
+        QCOMPARE(syntaxReject->code, QStringLiteral("SQL_PREFLIGHT_REJECTED"));
+        QVERIFY(!syntaxReject->message.isEmpty());
+
+        // Missing entity in SemanticGraph rejected before DB dispatch
+        const auto missingReject = preflightAgentSqlExecution(
+            scope, QStringLiteral("SELECT id FROM no_such_table;"), &runtime, &graph, false);
+        QVERIFY(missingReject.has_value());
+        QCOMPARE(missingReject->code, QStringLiteral("SQL_PREFLIGHT_REJECTED"));
+
+        // Valid query referencing existing table passes through
+        const auto ok = preflightAgentSqlExecution(
+            scope, QStringLiteral("SELECT id FROM users;"), &runtime, &graph, false);
+        QVERIFY(!ok.has_value());
+    }
 };
 
 QTEST_MAIN(ChangePlanPipelineTest)

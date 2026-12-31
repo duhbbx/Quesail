@@ -9,6 +9,8 @@
 #include "live_template_manager_dialog.hpp"
 #include "database_storage_monitor.hpp"
 #include "database_storage_pane.hpp"
+#include "semantic_graph_workspace_indexer.hpp"
+#include "quesail/query_service.hpp"
 #include "fulltext_data_search_pane.hpp"
 #include "connection_controller.hpp"
 #include "metadata_controller.hpp"
@@ -415,15 +417,48 @@ void installDatabaseStorageMonitor(MainWindow *window) {
         [window](const QString &pid, const QString &db) { openDatabaseStoragePane(window, pid, db); },
         window);
     monitor->setObjectName(QStringLiteral("databaseStorageMonitor"));
-    QTimer::singleShot(0, window, [window, monitor] {
-        if (!window->navigation_)
-            return;
-        QObject::connect(window->navigation_, &NavigationPane::catalogLoaded, monitor,
-                         [monitor](const QString &id, const quesail::CatalogNode &, const quesail::CatalogResult &res) {
-                             if (res.error.isEmpty())
-                                 monitor->onConnectionCatalogLoaded(id);
-                         });
+    monitor->setSnapshotObserver([window](const quesail::DatabaseStorageSnapshot &snap) {
+        if (window && window->metadata_)
+            window->metadata_->semanticGraph().attachStorageSnapshot(snap);
     });
+    if (window->metadata_) {
+        auto *indexer = new SemanticGraphWorkspaceIndexer(
+            &window->metadata_->semanticGraph(),
+            window->tabs_,
+            window->dataDirectory_,
+            [window]() -> const QVector<quesail::ConnectionProfile> & { return window->profiles_; },
+            window);
+        indexer->setObjectName(QStringLiteral("semanticGraphWorkspaceIndexer"));
+        QObject::connect(&window->service_, &quesail::QueryService::objectDependenciesCaptured,
+                         window,
+                         [window](const QString &pid, quesail::DatabaseKind drv,
+                                  const quesail::CatalogDependencyResult &deps) {
+                             if (window && window->metadata_)
+                                 window->metadata_->semanticGraph().ingestCatalogDependencies(pid, drv, deps);
+                         });
+        QTimer::singleShot(800, indexer, &SemanticGraphWorkspaceIndexer::refreshQueryLibraryAsync);
+        QTimer::singleShot(0, window, [window, monitor, indexer] {
+            if (!window->navigation_)
+                return;
+            QObject::connect(window->navigation_, &NavigationPane::catalogLoaded, monitor,
+                             [monitor](const QString &id, const quesail::CatalogNode &, const quesail::CatalogResult &res) {
+                                 if (res.error.isEmpty())
+                                     monitor->onConnectionCatalogLoaded(id);
+                             });
+            QObject::connect(window->navigation_, &NavigationPane::queryLibraryRefreshRequested, indexer,
+                             &SemanticGraphWorkspaceIndexer::refreshQueryLibraryAsync);
+        });
+    } else {
+        QTimer::singleShot(0, window, [window, monitor] {
+            if (!window->navigation_)
+                return;
+            QObject::connect(window->navigation_, &NavigationPane::catalogLoaded, monitor,
+                             [monitor](const QString &id, const quesail::CatalogNode &, const quesail::CatalogResult &res) {
+                                 if (res.error.isEmpty())
+                                     monitor->onConnectionCatalogLoaded(id);
+                             });
+        });
+    }
 }
 
 void openDatabaseStoragePane(MainWindow *window,

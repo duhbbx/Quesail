@@ -215,7 +215,7 @@ void SearchWorkbenchPane::setupUi() {
     tabs_->addTab(buildRestConsoleTab(), quesail::trText(QStringLiteral("REST 控制台")));
     root->addWidget(tabs_, 1);
 
-    statusLabel_ = new QLabel(quesail::trText(QStringLiteral("就绪")));
+    statusLabel_ = new quesail::ui::SingleLineStatusLabel(quesail::trText(QStringLiteral("就绪")));
     statusLabel_->setObjectName(QStringLiteral("esWorkbenchStatus"));
     root->addWidget(statusLabel_);
 
@@ -1282,7 +1282,7 @@ void SearchWorkbenchPane::runDocumentSearch(int pageOffset) {
         QJsonParseError err{};
         const auto doc = QJsonDocument::fromJson(docsDslEditor_->toPlainText().toUtf8(), &err);
         if (err.error != QJsonParseError::NoError || !doc.isObject()) {
-            statusLabel_->setText(quesail::trText(QStringLiteral("DSL 查询 JSON 格式错误：%1")).arg(err.errorString()));
+            quesail::ui::setStatusLabelText(statusLabel_, quesail::trText(QStringLiteral("DSL 查询 JSON 格式错误：%1")).arg(err.errorString()), quesail::ui::StatusTone::Error);
             return;
         }
         body = doc.object();

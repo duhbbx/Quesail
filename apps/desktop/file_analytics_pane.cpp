@@ -702,12 +702,12 @@ void FileAnalyticsPane::runQuery() {
             updateEngineBadge();
 
         if (lastResult_.cancelled) {
-            statusLabel_->setText(QStringLiteral("查询已停止"));
+            quesail::ui::setStatusLabelText(statusLabel_, QStringLiteral("查询已停止"), quesail::ui::StatusTone::Warning);
             updateActionStates();
             return;
         }
         if (!lastResult_.error.isEmpty()) {
-            statusLabel_->setText(quesail::trText(QStringLiteral("查询失败：%1")).arg(lastResult_.error));
+            quesail::ui::setStatusLabelText(statusLabel_, quesail::trText(QStringLiteral("查询失败：%1")).arg(lastResult_.error), quesail::ui::StatusTone::Error);
             updateActionStates();
             return;
         }

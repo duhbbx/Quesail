@@ -1136,6 +1136,10 @@ WorkspaceMemorySnapshot MainWindow::collectWorkspaceMemorySnapshot() const {
     }
 
     const auto metaStats = metadata_ ? metadata_->memoryStats() : MetadataController::MemoryStats{};
+    if (metadata_) {
+        for (const auto &s : metadata_->scopeSummaries())
+            snapshot.metadataScopes.push_back({s.connectionName, s.driverName, s.database, s.schema, s.objectCount, s.columnCount, s.estimatedBytes, s.stateLabel, s.remainingTtlSec});
+    }
     const int navItems = navigation_ ? navigation_->treeItemCount() : 0;
     const qint64 navEstimatedBytes = qint64(navItems) * 512;
 
@@ -1175,36 +1179,31 @@ void MainWindow::openMemoryMonitor() {
             [this] { return collectWorkspaceMemorySnapshot(); },
             [this]() -> QString {
                 auto *current = tabs_->currentWidget();
-                int clearedTabs = 0;
-                qint64 freedBytes = 0;
+                int clearedTabs = 0; qint64 freedBytes = 0;
                 for (int i = 0; i < tabs_->count(); ++i) {
                     auto *pane = qobject_cast<QueryPane *>(tabs_->widget(i));
-                    if (!pane || pane == current || pane->executing)
-                        continue;
+                    if (!pane || pane == current || pane->executing) continue;
                     const qint64 bytes = pane->cachedResultBytes();
-                    if (bytes <= 0)
-                        continue;
-                    pane->discardCachedResults();
-                    ++clearedTabs;
-                    freedBytes += bytes;
+                    if (bytes <= 0) continue;
+                    pane->discardCachedResults(); ++clearedTabs; freedBytes += bytes;
                 }
                 quesail::releaseUnusedProcessMemory();
-                if (clearedTabs == 0)
-                    return "当前没有可释放的非活动标签页查询结果缓存。";
+                if (clearedTabs == 0) return "当前没有可释放的非活动标签页查询结果缓存。";
                 return quesail::trText(QString("已清理 %1 个非活动标签页的查询结果缓存（约 %2 MB）"))
-                    .arg(clearedTabs)
-                    .arg(double(freedBytes) / (1024.0 * 1024.0), 0, 'f', 2);
+                    .arg(clearedTabs).arg(double(freedBytes) / (1024.0 * 1024.0), 0, 'f', 2);
             },
             [this]() -> QString {
-                if (!metadata_)
-                    return "元数据缓存不可用。";
+                if (!metadata_) return "元数据缓存不可用。";
                 const int cleared = metadata_->clearMemoryCache();
                 quesail::releaseUnusedProcessMemory();
-                return cleared > 0
-                    ? quesail::trText(QString("已清空 %1 个内存元数据快照缓存（已提交后台保留数据不丢失）")).arg(cleared)
-                    : QString("当前内存元数据缓存为空。");
+                return cleared > 0 ? quesail::trText(QString("已清空 %1 个内存元数据快照缓存（已提交后台保留数据不丢失）")).arg(cleared) : QString("当前内存元数据缓存为空。");
             },
-            this);
+            this,
+            [this]() -> QString {
+                return metadata_ && metadata_->forceRefreshCurrent()
+                    ? quesail::trText(QStringLiteral("已触发当前页签元数据后台刷新。"))
+                    : quesail::trText(QStringLiteral("当前页签无法立即刷新元数据（可能未连接、在事务中或正忙）。"));
+            });
         memoryMonitor_->setAttribute(Qt::WA_DeleteOnClose);
     }
     memoryMonitor_->show();

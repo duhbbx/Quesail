@@ -4,6 +4,7 @@
 
 #include "components.hpp"
 #include "connection_controller.hpp"
+#include "data_pane.hpp"
 #include "main_window.hpp"
 #include "navigation_pane.hpp"
 #include "navigation_pane_roles.hpp"
@@ -239,6 +240,63 @@ void openAndLocateObjectInNavigation(MainWindow *window,
     }
 
     window->navigation_->locateObject(profileId, target);
+}
+
+void navigateFromSqlEditor(MainWindow *window,
+                           const QString &profileId,
+                           const QString &database,
+                           const QString &fallbackSchema,
+                           const QString &navSchema,
+                           const QString &navObject,
+                           bool openDesign,
+                           const QString &kind) {
+    if (!window || profileId.isEmpty() || navObject.trimmed().isEmpty() || window->service_.operationBusy())
+        return;
+    const auto p = std::find_if(window->profiles_.cbegin(), window->profiles_.cend(),
+                                [&](const auto &cand) { return cand.id == profileId; });
+    if (p == window->profiles_.cend())
+        return;
+
+    QString normalizedKind = kind;
+    if (normalizedKind == QLatin1String("package_function"))
+        normalizedKind = QStringLiteral("function");
+    else if (normalizedKind == QLatin1String("package_procedure"))
+        normalizedKind = QStringLiteral("procedure");
+    else if (normalizedKind == QLatin1String("package"))
+        normalizedKind = QStringLiteral("packageSpec");
+
+    const bool isView = normalizedKind == QLatin1String("view") || normalizedKind == QLatin1String("materializedView");
+    const bool isSourceObj = normalizedKind == QLatin1String("function") ||
+        normalizedKind == QLatin1String("procedure") ||
+        normalizedKind == QLatin1String("trigger") ||
+        normalizedKind == QLatin1String("sequence") ||
+        normalizedKind == QLatin1String("packageSpec") ||
+        normalizedKind == QLatin1String("packageBody") ||
+        normalizedKind == QLatin1String("event");
+
+    quesail::CatalogNode node;
+    node.kind = (isView || isSourceObj) ? normalizedKind : QStringLiteral("table");
+    node.database = database;
+    node.schema = navSchema.isEmpty() ? fallbackSchema : navSchema;
+    node.name = node.object = navObject.trimmed();
+
+    if (node.kind == QLatin1String("table")) {
+        if (openDesign)
+            window->openTableDesigner(profileId, node, true);
+        else
+            window->createDataPane(*p, node)->requestRefresh();
+    } else if (isView) {
+        if (openDesign)
+            window->openSource(profileId, node, true);
+        else
+            window->createDataPane(*p, node)->requestRefresh();
+    } else if (quesail::supportsSourceDesign(p->driver, node) ||
+               ((p->driver == quesail::DatabaseKind::OpenGauss || p->driver == quesail::DatabaseKind::GaussDb) &&
+                quesail::isRoutineObject(node.kind))) {
+        window->openSource(profileId, node, true);
+    } else if (quesail::supportsObjectProperties(p->driver, node.kind)) {
+        window->showObjectProperties(profileId, node);
+    }
 }
 
 } // namespace quesail::ui

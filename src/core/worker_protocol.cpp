@@ -2415,7 +2415,7 @@ QJsonObject WorkerRpcServer::Impl::executeMethod(const QString &method,
         return handleKillSession(id, params, cancel);
     if (method == QLatin1String("worker.server_ops_parse"))
         return handleServerOpsParse(id, params);
-    if (method == QLatin1String(rpc::kMethodVerifyChangePlan))
+    if (method == QLatin1String(rpc::kMethodVerifyChangePlan) || method == QLatin1String("engine.health") || method == QLatin1String("engine.impact") || method == QLatin1String("engine.rag_context") || method == QLatin1String("engine.graph_stats") || method == QLatin1String("engine.summarize_entity") || method == QLatin1String("engine.ingest_script") || method == QLatin1String("engine.remove_script"))
         return engine_.dispatchJsonRpc(QJsonObject{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")}, {QStringLiteral("id"), id}, {QStringLiteral("method"), method}, {QStringLiteral("params"), params}});
     if (method == QLatin1String("worker.cancel"))
         return handleCancel(id, params);
@@ -6780,6 +6780,7 @@ QJsonObject WorkerRpcServer::Impl::handleObjectDependencies(const QJsonValue &id
     try {
         const CatalogDependencyResult res = readCatalogDependencies(
             *lease, profile, node, completeGraph, cancel);
+        if (!res.cancelled && res.error.isEmpty()) engine_.ingestCatalogDependencies(profile.id, profile.driver, res);
         if (res.cancelled || (cancel && cancel->load())) {
             lease.invalidate();
             return makeRpcErrorObject(id,

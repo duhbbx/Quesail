@@ -1021,7 +1021,7 @@ void QueryPane::updateSelectionInspector(QTableView *grid) {
 void QueryPane::updateEditorContext(const quesail::ConnectionProfile &profile) {
     const auto eff = quesail::profileWithSqlDialectOverride(profile, quesail::currentQueryDialectOverride(this));
     statementDialect_ = quesail::connectionScriptDialect(eff);
-    updateEnvironmentBadge(profile.environment);
+    updateEnvironmentBadge(profile.environment); quesail::ui::syncQueryPaneClusterBar(this, &profile);
     if (!watermarkOverlay_) watermarkOverlay_ = new quesail::ui::EnvWatermarkOverlay(this);
     setProperty("quesailReadOnlyConn", profile.readOnly); setProperty("quesailConnName", profile.name); setProperty("quesailConnDriver", int(profile.driver));
     setProperty("quesailConnEnv", int(profile.environment)); setProperty("quesailConnDb", database); setProperty("quesailConnSchema", schema);

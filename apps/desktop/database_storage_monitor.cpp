@@ -287,11 +287,17 @@ void DatabaseStorageMonitor::runLightProbe(const QString &profileId) {
             return;
         }
         self->failureCounts_.remove(profileId);
+        if (self->snapshotObserver_)
+            self->snapshotObserver_(*outcome);
         self->ingestSnapshot(*outcome, true);
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     thread->setStackSize(quesail::sql::compiler::workerStackBytes);
     thread->start();
+}
+
+void DatabaseStorageMonitor::setSnapshotObserver(SnapshotObserver observer) {
+    snapshotObserver_ = std::move(observer);
 }
 
 void DatabaseStorageMonitor::ingestSnapshot(const quesail::DatabaseStorageSnapshot &snapshot, bool allowToast) {

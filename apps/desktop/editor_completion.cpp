@@ -1,5 +1,6 @@
 #include "quesail/database_sql.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/operation_timing.hpp"
 #include "quesail/query_parameters.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/sql_editor_helpers.hpp"
@@ -720,9 +721,13 @@ void CompletionTask::runGuardedInner() {
       options.recentInputBytes = text.mid(cursor - recentInputLength, recentInputLength).toUtf8().size();
     const bool hasMetadata = metadata || !related.isEmpty();
     quesail::MetadataCatalog catalog(metadata, related);
-    sc::NameResolutionContext context{database.toStdString(),
+    const QString effectiveDb = (metadata && !metadata->caseSensitive &&
+                                 metadata->database.compare(database, Qt::CaseInsensitive) == 0)
+                                    ? metadata->database
+                                    : database;
+    sc::NameResolutionContext context{effectiveDb.toStdString(),
                                       schema.toStdString(), dialect};
-    if (context.schema.empty() && metadata && metadata->driver == kind && metadata->database == database && metadata->usable())
+    if (context.schema.empty() && metadata && metadata->driver == kind && metadata->database == effectiveDb && metadata->usable())
       context.schema = quesail::effectiveCompletionSchema(*metadata).toStdString();
     auto analysis = quesail::completionParameterSql(kind, bytes.toStdString(), std::size_t(byteCursor));
     if (!analysis) {
@@ -897,9 +902,18 @@ void SqlCompletionController::setMetadataSnapshot(
   const auto matchesDriver = [this](const quesail::MetadataSnapshot &entry) {
     return entry.driver == kind_ || quesail::isGenericJdbc(entry.driver);
   };
-  if (metadata &&
-      (!matchesDriver(*metadata) || metadata->database != database_))
-    metadata.reset();
+  if (metadata) {
+    const bool dbMatch = metadata->database == database_ ||
+                         (!metadata->caseSensitive &&
+                          metadata->database.compare(database_, Qt::CaseInsensitive) == 0);
+    if (!matchesDriver(*metadata) || !dbMatch) {
+      quesail::recordMetadataTraceEvent(
+          QStringLiteral("metadata.snapshot_rejected"),
+          QStringLiteral("completion db=%1/%2 schema=%3/%4")
+              .arg(metadata->database, database_, metadata->schema, schema_));
+      metadata.reset();
+    }
+  }
   related.erase(std::remove_if(related.begin(), related.end(), [&](const auto &c) {
     const bool sys = c && c->database == database_ && c->isSystemSchemaSnapshot() && (!metadata || c->schema.compare(metadata->schema, Qt::CaseInsensitive) != 0);
     return !c || !matchesDriver(*c) || (c->database == database_ && !sys) || c->invalidated || (metadata && (c->profileId != metadata->profileId || c->identity != metadata->identity));

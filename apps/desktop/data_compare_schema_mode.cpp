@@ -698,14 +698,14 @@ void DataComparePane::startSchemaCompare() {
 
         if (!out->error.isEmpty()) {
             tracked->finish({{}, out->error, {}, {}, false, {}});
-            guard->statusLabel_->setText(QStringLiteral("整库比对失败"));
+            quesail::ui::setStatusLabelText(guard->statusLabel_, QStringLiteral("整库比对失败"), quesail::ui::StatusTone::Error);
             quesail::ui::MessageDialog::warning(guard, QStringLiteral("整库数据比对失败"), out->error);
             guard->updateActionStates();
             return;
         }
         if (!out->data || out->data->cancelled || cancel->load()) {
             tracked->finish({QStringLiteral("比对已停止"), {}, {}, {}, true, {}});
-            guard->statusLabel_->setText(QStringLiteral("比对已停止"));
+            quesail::ui::setStatusLabelText(guard->statusLabel_, QStringLiteral("比对已停止"), quesail::ui::StatusTone::Warning);
             guard->updateActionStates();
             return;
         }
@@ -881,13 +881,13 @@ void DataComparePane::applySchemaSyncSql() {
         guard->updateActionStates();
 
         if (out->cancelled) {
-            guard->statusLabel_->setText(quesail::trText(QStringLiteral("同步已取消（已提交 %1 条%2）"))
+            quesail::ui::setStatusLabelText(guard->statusLabel_, quesail::trText(QStringLiteral("同步已取消（已提交 %1 条%2）"))
                                              .arg(out->appliedStatements)
-                                             .arg(out->rolledBack ? QStringLiteral("，当前批次已回滚") : QString()));
+                                             .arg(out->rolledBack ? QStringLiteral("，当前批次已回滚") : QString()), quesail::ui::StatusTone::Warning);
             return;
         }
         if (!out->error.isEmpty()) {
-            guard->statusLabel_->setText(quesail::trText(QStringLiteral("同步失败（已提交 %1 条）")).arg(out->appliedStatements));
+            quesail::ui::setStatusLabelText(guard->statusLabel_, quesail::trText(QStringLiteral("同步失败（已提交 %1 条）")).arg(out->appliedStatements), quesail::ui::StatusTone::Error);
             quesail::ui::MessageDialog::warning(
                 guard, QStringLiteral("执行同步失败"),
                 quesail::trText(QStringLiteral("%1\n已提交语句：%2 条；未提交批次：%3"))
@@ -896,7 +896,7 @@ void DataComparePane::applySchemaSyncSql() {
                     .arg(out->rolledBack ? QStringLiteral("已回滚") : QStringLiteral("未回滚")));
             return;
         }
-        guard->statusLabel_->setText(quesail::trText(QStringLiteral("批量同步完成：已执行 %1 条语句")).arg(out->appliedStatements));
+        quesail::ui::setStatusLabelText(guard->statusLabel_, quesail::trText(QStringLiteral("批量同步完成：已执行 %1 条语句")).arg(out->appliedStatements), quesail::ui::StatusTone::Success);
         quesail::ui::MessageDialog::information(
             guard, QStringLiteral("批量同步完成"),
             quesail::trText(QStringLiteral("已成功执行 %1 条同步语句。可点击“开始比对”重新校验。")).arg(out->appliedStatements));

@@ -15,6 +15,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QScreen>
+#include <QScrollBar>
 #include <QSignalBlocker>
 #include <QSortFilterProxyModel>
 #include <QStyleOptionComboBox>
@@ -478,6 +479,25 @@ void Select::ensureInlineFilterPopup() {
     connect(inlineFilterList_, &QAbstractItemView::clicked, this, &Select::selectInlineFilterRow);
 }
 
+int Select::idealPopupWidth(const QFont &baseFont, int availableWidth, int minWidth,
+                            int extraChromeWidth) const {
+    int popupWidth = qMax(width(), minWidth);
+    QFont labelFont = baseFont;
+    labelFont.setWeight(QFont::DemiBold);
+    const QFontMetrics metrics(labelFont);
+    const int baseChrome = rowPadding + trailingSpace + extraChromeWidth;
+    const QString placeholder = (isEditable() && lineEdit()) ? lineEdit()->placeholderText() : QString{};
+    const int sampleLimit = qMin(count(), 256);
+    for (int row = 0; row < sampleLimit && popupWidth < availableWidth; ++row) {
+        QString text = itemText(row);
+        if (text.isEmpty() && !placeholder.isEmpty())
+            text = placeholder;
+        const int iconWidth = itemIcon(row).isNull() ? 0 : 23;
+        popupWidth = qMax(popupWidth, metrics.horizontalAdvance(text) + iconWidth + baseChrome);
+    }
+    return qMin(popupWidth, availableWidth);
+}
+
 void Select::layoutInlineFilterPopup() {
     if (!inlineFilterPopup_ || !inlineFilterList_ || !inlineFilterEmpty_ || !inlineFilter_)
         return;
@@ -506,15 +526,7 @@ void Select::layoutInlineFilterPopup() {
     inlineFilterList_->setVisible(hasRows);
     inlineFilterEmpty_->setVisible(!hasRows);
     inlineFilterList_->setFixedHeight(listHeight);
-    int popupWidth = qMax(width(), 220);
-    QFont labelFont = inlineFilterList_->font();
-    labelFont.setWeight(QFont::DemiBold);
-    const QFontMetrics metrics(labelFont);
-    const int chromeWidth = rowPadding + trailingSpace + 36;
-    const int sampleLimit = qMin(count(), 256);
-    for (int row = 0; row < sampleLimit && popupWidth < available.width(); ++row)
-        popupWidth = qMax(popupWidth, metrics.horizontalAdvance(itemText(row)) + chromeWidth);
-    popupWidth = qMin(popupWidth, available.width());
+    int popupWidth = idealPopupWidth(inlineFilterList_->font(), available.width(), 220, 36);
     const int alignment = layoutDirection() == Qt::RightToLeft ? below.x() + width() - popupWidth : below.x();
     const int x = qBound(available.left(), alignment, qMax(available.left(), available.right() + 1 - popupWidth));
     inlineFilterPopup_->setMinimumSize(0, 0);
@@ -709,16 +721,8 @@ void Select::layoutSearchPopup(bool fitWidth) {
     searchList_->setFixedHeight(hasRows ? bodyHeight : 0);
     searchEmpty_->setFixedHeight(hasRows ? 0 : bodyHeight);
     int popupWidth = searchPopup_->width();
-    if (fitWidth) {
-        popupWidth = qMax(width(), 240);
-        QFont labelFont = searchList_->font();
-        labelFont.setWeight(QFont::DemiBold);
-        const QFontMetrics metrics(labelFont);
-        const int chromeWidth = rowPadding + trailingSpace + 36;
-        const int sampleLimit = qMin(count(), 256);
-        for (int row = 0; row < sampleLimit && popupWidth < available.width(); ++row)
-            popupWidth = qMax(popupWidth, metrics.horizontalAdvance(itemText(row)) + chromeWidth);
-    }
+    if (fitWidth)
+        popupWidth = idealPopupWidth(searchList_->font(), available.width(), 240, 36);
     popupWidth = qMin(popupWidth, available.width());
     const int alignment = layoutDirection() == Qt::RightToLeft ? below.x() + width() - popupWidth : below.x();
     const int x = qBound(available.left(), alignment, qMax(available.left(), available.right() + 1 - popupWidth));
@@ -827,8 +831,14 @@ void Select::showPopup() {
         refreshPopupView();
         return;
     }
-    const int preferred = qMax(width(), choices->sizeHintForColumn(modelColumn()) + 16);
-    const int popupWidth = qMin(preferred, available.width());
+    int vScrollWidth = 0;
+    if (auto *vbar = choices->verticalScrollBar();
+        (vbar && vbar->isVisible()) || count() > maxVisibleItems()) {
+        vScrollWidth = vbar ? qMax(14, vbar->sizeHint().width()) : 14;
+    }
+    const int popupWidth = idealPopupWidth(choices->font(), available.width(), qMax(width(), 120), 22 + vScrollWidth);
+    if (popup->maximumWidth() < popupWidth)
+        popup->setMaximumWidth(available.width());
     const int alignment = layoutDirection() == Qt::RightToLeft ? anchor.right() + 1 - popupWidth : anchor.left();
     const int x = qBound(available.left(), alignment, qMax(available.left(), available.right() + 1 - popupWidth));
     const QRect targetRect(x, placeAbove ? above - height : below, popupWidth, height);

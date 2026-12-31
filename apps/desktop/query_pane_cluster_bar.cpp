@@ -13,11 +13,40 @@
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QPalette>
+#include <QPointer>
 #include <QVBoxLayout>
 
 namespace quesail::ui {
 namespace {
+
+class ClusterInlineBadge final : public QLabel {
+public:
+    explicit ClusterInlineBadge(std::function<void()> onClick, QWidget *parent = nullptr)
+        : QLabel(parent), onClick_(std::move(onClick)) {
+        setObjectName(QStringLiteral("queryPaneClusterInlineBadge"));
+        setProperty("badgeKind", QStringLiteral("default"));
+        setProperty("i18nSkip", true);
+        setCursor(Qt::PointingHandCursor);
+        setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        hide();
+    }
+
+protected:
+    void mouseReleaseEvent(QMouseEvent *e) override {
+        if (e && e->button() == Qt::LeftButton && rect().contains(e->pos())) {
+            if (onClick_)
+                onClick_();
+            e->accept();
+            return;
+        }
+        QLabel::mouseReleaseEvent(e);
+    }
+
+private:
+    std::function<void()> onClick_;
+};
 
 class QueryPaneClusterBar final : public QFrame {
 public:
@@ -52,8 +81,7 @@ public:
         monitorBtn_ = new PushButton(trText(QStringLiteral("集群监控")), this);
         monitorBtn_->setObjectName(QStringLiteral("queryPaneClusterMonitorBtn"));
         connect(monitorBtn_, &PushButton::clicked, this, [this] {
-            if (hasProfile_)
-                openClusterMonitorForProfile(profile_, window());
+            openMonitor();
         });
         lay->addWidget(monitorBtn_);
 
@@ -71,10 +99,20 @@ public:
         setVisible(false);
     }
 
+    void setInlineBadge(ClusterInlineBadge *badge) { inlineBadge_ = badge; }
+
+    void openMonitor() {
+        if (hasProfile_)
+            openClusterMonitorForProfile(profile_, window());
+    }
+
     void sync(const ConnectionProfile *profile, const QString &outcomeError) {
         if (profile) {
+            const bool profileChanged = hasProfile_ && profile_.id != profile->id;
             profile_ = *profile;
             hasProfile_ = true;
+            if (profileChanged)
+                demotedActive_ = false;
         }
         const bool isDemoted = !outcomeError.trimmed().isEmpty() && isClusterReadOnlyDemotionError(outcomeError);
         if (isDemoted)
@@ -99,13 +137,29 @@ private:
     void updateVisuals() {
         const bool multiHost = hasProfile_ &&
             (profile_.host.contains(QLatin1Char(',')) || profile_.jdbcConnectionUrl.contains(QLatin1Char(',')));
+        QString roleText;
+        QString tipText;
         if (multiHost) {
             const auto eps = parseClusterEndpoints(profile_.host, defaultClusterPortFor(profile_.driver));
-            roleLabel_->setText(trText(QStringLiteral("集群 · %1 节点")).arg(int(eps.size()) > 0 ? int(eps.size()) : 1));
-            roleLabel_->setVisible(true);
-        } else {
-            roleLabel_->setVisible(false);
+            const int nodeCount = int(eps.size()) > 0 ? int(eps.size()) : 1;
+            roleText = trText(QStringLiteral("集群 · %1 节点")).arg(nodeCount);
+            QStringList epLines;
+            for (const auto &ep : eps)
+                epLines << QStringLiteral("%1:%2").arg(ep.host).arg(ep.port);
+            if (!epLines.isEmpty())
+                tipText = epLines.join(QLatin1Char('\n')) + QLatin1Char('\n');
+            tipText += trText(QStringLiteral("点击打开集群监控"));
         }
+
+        if (inlineBadge_) {
+            inlineBadge_->setText(roleText);
+            inlineBadge_->setToolTip(tipText);
+            inlineBadge_->setVisible(multiHost);
+        }
+
+        roleLabel_->setText(roleText);
+        roleLabel_->setToolTip(tipText);
+        roleLabel_->setVisible(multiHost && demotedActive_);
 
         alertLabel_->setText(trText(QStringLiteral("检测到主备切换（当前会话节点已降级为只读）")));
         alertLabel_->setVisible(demotedActive_);
@@ -113,13 +167,14 @@ private:
         monitorBtn_->setVisible(demotedActive_ && hasProfile_);
         dismissBtn_->setVisible(demotedActive_);
 
-        setVisible(demotedActive_ || multiHost);
+        setVisible(demotedActive_);
     }
 
     std::function<void()> onReconnect_;
     ConnectionProfile profile_;
     bool hasProfile_ = false;
     bool demotedActive_ = false;
+    QPointer<ClusterInlineBadge> inlineBadge_;
     QLabel *roleLabel_ = nullptr;
     QLabel *alertLabel_ = nullptr;
     PushButton *reconnectBtn_ = nullptr;
@@ -138,6 +193,23 @@ void attachQueryPaneClusterBar(QWidget *pane, std::function<void()> onReconnect)
         vbox->insertWidget(idx, bar);
     } else {
         bar->hide();
+    }
+    if (auto *toolbar = pane->findChild<QWidget *>(QStringLiteral("queryToolbar"))) {
+        if (auto *hlay = qobject_cast<QHBoxLayout *>(toolbar->layout())) {
+            QPointer<QueryPaneClusterBar> barGuard(bar);
+            auto *badge = new ClusterInlineBadge([barGuard] {
+                if (barGuard)
+                    barGuard->openMonitor();
+            }, toolbar);
+            int insertIdx = hlay->count();
+            if (auto *conn = toolbar->findChild<QWidget *>(QStringLiteral("activeConnection"))) {
+                const int connIdx = hlay->indexOf(conn);
+                if (connIdx >= 0)
+                    insertIdx = connIdx;
+            }
+            hlay->insertWidget(insertIdx, badge);
+            bar->setInlineBadge(badge);
+        }
     }
 }
 

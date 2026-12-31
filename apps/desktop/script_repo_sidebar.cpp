@@ -289,7 +289,7 @@ ScriptRepoSidebar::ScriptRepoSidebar(const QString &dataDirectory, QWidget *pare
     tree_->setContextMenuPolicy(Qt::CustomContextMenu);
     root->addWidget(tree_, 1);
 
-    statusLabel_ = new QLabel(quesail::trText(QStringLiteral("未挂载 Git 脚本仓库")), this);
+    statusLabel_ = new quesail::ui::SingleLineStatusLabel(quesail::trText(QStringLiteral("未挂载 Git 脚本仓库")), this);
     statusLabel_->setObjectName(QStringLiteral("muted"));
     root->addWidget(statusLabel_);
 
@@ -636,15 +636,15 @@ void ScriptRepoSidebar::applySnapshot(const CachedRepoSnapshot &snap, bool prese
     updateWatcher();
 
     if (!dirExists_) {
-        statusLabel_->setText(summary_.error.isEmpty()
+        quesail::ui::setStatusLabelText(statusLabel_, summary_.error.isEmpty()
                                   ? quesail::trText(QStringLiteral("目录不存在"))
-                                  : summary_.error);
+                                  : summary_.error, quesail::ui::StatusTone::Warning);
     } else if (summary_.isGitRepo && !summary_.error.isEmpty()) {
-        statusLabel_->setText(summary_.error);
+        quesail::ui::setStatusLabelText(statusLabel_, summary_.error, quesail::ui::StatusTone::Error);
     } else if (summary_.isGitRepo && gitEnriched_) {
-        statusLabel_->setText(quesail::trText(QStringLiteral("%1 项变更 · 分支 %2"))
+        quesail::ui::setStatusLabelText(statusLabel_, quesail::trText(QStringLiteral("%1 项变更 · 分支 %2"))
                                   .arg(int(summary_.files.size()))
-                                  .arg(summary_.branch.isEmpty() ? QStringLiteral("HEAD") : summary_.branch));
+                                  .arg(summary_.branch.isEmpty() ? QStringLiteral("HEAD") : summary_.branch), quesail::ui::StatusTone::Normal);
     } else {
         int fileCount = 0;
         for (const auto &e : entries_) {
@@ -825,7 +825,7 @@ void ScriptRepoSidebar::applyGitEnrichment(const QString &repo, bool sqlOnly,
                                            const QVector<quesail::GitBranchInfo> &branches,
                                            const QStringList &watchFiles) {
     if (!summary.error.isEmpty() && summary.isGitRepo) {
-        statusLabel_->setText(summary.error);
+        quesail::ui::setStatusLabelText(statusLabel_, summary.error, quesail::ui::StatusTone::Error);
         return;
     }
     summary_ = summary;

@@ -6,10 +6,18 @@
 #include "cluster_monitor_page.hpp"
 #include "cluster_probe_dialog.hpp"
 #include "connection_options_editor.hpp"
+#include "data_generator_pane.hpp"
 #include "dba_cluster_attach.hpp"
 #include "dba_tools_dialogs.hpp"
+#include "editor.hpp"
+#include "editor_hover_preview.hpp"
+#include "main_window.hpp"
 #include "mariadb_tools_dialog.hpp"
+#include "message_dialog.hpp"
+#include "navigation_locate.hpp"
 #include "query_pane_cluster_bar.hpp"
+#include "source_pane.hpp"
+#include "trigger_header_bar.hpp"
 #include "quesail/cluster_broadcast.hpp"
 #include "quesail/cluster_drift.hpp"
 #include "quesail/cluster_endpoints.hpp"
@@ -22,11 +30,16 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QContextMenuEvent>
+#include <QGridLayout>
 #include <QLineEdit>
+#include <QMenu>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QTabWidget>
+#include <QTemporaryDir>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -446,6 +459,7 @@ private slots:
         QCOMPARE(parseQuickRoleProbeResult(DatabaseKind::MySQL, myRes), QStringLiteral("Replica (Read-Only)"));
 
         ConnectionProfile p;
+        p.id = QStringLiteral("cluster-pg");
         p.driver = DatabaseKind::PostgreSQL;
         p.host = QStringLiteral("pg1:5432,pg2:5432");
         p.port = 5432;
@@ -453,9 +467,30 @@ private slots:
         QVERIFY(dlg.findChild<QWidget *>(QStringLiteral("clusterProbeTable")) != nullptr);
 
         QWidget host;
-        new QVBoxLayout(&host);
+        auto *root = new QVBoxLayout(&host);
+        auto *toolbar = new QWidget(&host);
+        toolbar->setObjectName(QStringLiteral("queryToolbar"));
+        auto *tlay = new QHBoxLayout(toolbar);
+        auto *envBadge = new QLabel(QStringLiteral("开发"), toolbar);
+        envBadge->setObjectName(QStringLiteral("queryEnvironmentBadge"));
+        tlay->addWidget(envBadge);
+        auto *conn = new QWidget(toolbar);
+        conn->setObjectName(QStringLiteral("activeConnection"));
+        tlay->addWidget(conn);
+        root->addWidget(toolbar);
+
         bool reconnected = false;
         attachQueryPaneClusterBar(&host, [&reconnected] { reconnected = true; });
+        syncQueryPaneClusterBar(&host, &p);
+        auto *bar = host.findChild<QFrame *>(QStringLiteral("queryPaneClusterBar"));
+        auto *inlineBadge = host.findChild<QLabel *>(QStringLiteral("queryPaneClusterInlineBadge"));
+        QVERIFY(bar != nullptr && inlineBadge != nullptr);
+        QVERIFY(tlay->indexOf(envBadge) < tlay->indexOf(inlineBadge));
+        QVERIFY(tlay->indexOf(inlineBadge) < tlay->indexOf(conn));
+        QVERIFY(bar->isHidden());
+        QVERIFY(!inlineBadge->isHidden());
+        QCOMPARE(inlineBadge->text(), QStringLiteral("集群 · 2 节点"));
+
         syncQueryPaneClusterBar(&host, &p, QStringLiteral("ERROR: cannot execute UPDATE in a read-only transaction"));
         QVERIFY(isQueryPaneClusterAlertVisible(&host));
         auto *reconnBtn = host.findChild<QPushButton *>(QStringLiteral("queryPaneClusterReconnectBtn"));
@@ -463,6 +498,468 @@ private slots:
         reconnBtn->click();
         QVERIFY(reconnected);
         QVERIFY(!isQueryPaneClusterAlertVisible(&host));
+        QVERIFY(!inlineBadge->isHidden());
+
+        syncQueryPaneClusterBar(&host, &p, QStringLiteral("ERROR: cannot execute UPDATE in a read-only transaction"));
+        QVERIFY(isQueryPaneClusterAlertVisible(&host));
+        ConnectionProfile pSingle;
+        pSingle.id = QStringLiteral("single");
+        pSingle.driver = DatabaseKind::PostgreSQL;
+        pSingle.host = QStringLiteral("127.0.0.1");
+        pSingle.port = 5432;
+        syncQueryPaneClusterBar(&host, &pSingle);
+        QVERIFY(inlineBadge->isHidden());
+        QVERIFY(!isQueryPaneClusterAlertVisible(&host));
+    }
+
+    void triggerHeaderBarBalancedGridLayout() {
+        auto posOf = [](QGridLayout *grid, QWidget *w) -> QPair<int, int> {
+            const int idx = grid ? grid->indexOf(w) : -1;
+            if (idx < 0)
+                return {-1, -1};
+            int r = -1, c = -1, rs = 0, cs = 0;
+            grid->getItemPosition(idx, &r, &c, &rs, &cs);
+            return {r, c};
+        };
+
+        TriggerHeaderBar pgBar;
+        ConnectionProfile og;
+        og.driver = DatabaseKind::OpenGauss;
+        SourceDefinition def;
+        def.node.kind = QStringLiteral("trigger");
+        def.node.schema = QStringLiteral("public");
+        def.node.object = QStringLiteral("trg_audit_customers");
+        def.node.key = QStringLiteral("customers");
+        def.sql = QStringLiteral("CREATE TRIGGER trg_audit_customers AFTER INSERT OR UPDATE OR DELETE ON public.customers FOR EACH ROW EXECUTE PROCEDURE audit_customers_trigger();");
+        pgBar.setContext(og, def, true);
+
+        auto *form = pgBar.findChild<QWidget *>(QStringLiteral("triggerHeaderForm"));
+        QVERIFY(form != nullptr);
+        auto *grid = form->findChild<QGridLayout *>();
+        QVERIFY(grid != nullptr);
+        QCOMPARE(posOf(grid, pgBar.findChild<QWidget *>(QStringLiteral("triggerTableInput"))), qMakePair(0, 1));
+        QCOMPARE(posOf(grid, pgBar.findChild<QWidget *>(QStringLiteral("triggerTimingSelect"))), qMakePair(0, 4));
+        QCOMPARE(posOf(grid, pgBar.findChild<QWidget *>(QStringLiteral("triggerOrientationSelect"))), qMakePair(0, 7));
+        QWidget *evWrap = nullptr;
+        for (auto *cb : pgBar.findChildren<QCheckBox *>()) {
+            if (cb->text() == QLatin1String("INSERT")) {
+                evWrap = cb->parentWidget();
+                break;
+            }
+        }
+        QVERIFY(evWrap != nullptr);
+        QCOMPARE(posOf(grid, evWrap), qMakePair(1, 1));
+        QCOMPARE(posOf(grid, pgBar.findChild<QWidget *>(QStringLiteral("triggerStateSelect"))), qMakePair(1, 7));
+        QCOMPARE(posOf(grid, pgBar.findChild<QWidget *>(QStringLiteral("triggerCommentInput"))), qMakePair(2, 1));
+        QCOMPARE(grid->indexOf(pgBar.findChild<QWidget *>(QStringLiteral("triggerScopeSelect"))), -1);
+        QCOMPARE(grid->indexOf(pgBar.findChild<QWidget *>(QStringLiteral("triggerPositionSpin"))), -1);
+        QCOMPARE(grid->indexOf(pgBar.findChild<QWidget *>(QStringLiteral("triggerSecuritySelect"))), -1);
+
+        TriggerHeaderBar myBar;
+        ConnectionProfile my;
+        my.driver = DatabaseKind::MySQL;
+        SourceDefinition myDef;
+        myDef.node.kind = QStringLiteral("trigger");
+        myDef.node.schema = QStringLiteral("app");
+        myDef.node.object = QStringLiteral("trg_my");
+        myDef.node.key = QStringLiteral("orders");
+        myDef.sql = QStringLiteral("CREATE TRIGGER trg_my BEFORE INSERT ON orders FOR EACH ROW SET NEW.id = 1;");
+        myBar.setContext(my, myDef, true);
+        auto *myGrid = myBar.findChild<QWidget *>(QStringLiteral("triggerHeaderForm"))->findChild<QGridLayout *>();
+        QVERIFY(myGrid != nullptr);
+        QCOMPARE(posOf(myGrid, myBar.findChild<QWidget *>(QStringLiteral("triggerTableInput"))), qMakePair(0, 1));
+        QCOMPARE(posOf(myGrid, myBar.findChild<QWidget *>(QStringLiteral("triggerTimingSelect"))), qMakePair(0, 4));
+        QCOMPARE(myGrid->columnStretch(7), 0);
+    }
+
+    void triggerEditorResolvesRoutineHoverAndNavigation() {
+        auto snap = std::make_shared<MetadataSnapshot>();
+        snap->profileId = QStringLiteral("og-1");
+        snap->driver = DatabaseKind::OpenGauss;
+        snap->database = QStringLiteral("test");
+        snap->schema = QStringLiteral("public");
+        snap->searchPath = QStringList{QStringLiteral("public")};
+        snap->verified = true;
+        snap->refreshedMs = 1;
+
+        MetadataObject tbl;
+        tbl.database = QStringLiteral("test");
+        tbl.schema = QStringLiteral("public");
+        tbl.name = QStringLiteral("customers");
+        tbl.kind = QStringLiteral("table");
+        tbl.key = QStringLiteral("table:public:customers");
+        snap->objects.append(tbl);
+
+        MetadataObject trigFn;
+        trigFn.database = QStringLiteral("test");
+        trigFn.schema = QStringLiteral("public");
+        trigFn.name = QStringLiteral("audit_customers_trigger");
+        trigFn.kind = QStringLiteral("function");
+        trigFn.type = QStringLiteral("trigger");
+        trigFn.minArgs = 0;
+        trigFn.maxArgs = 0;
+        trigFn.key = QStringLiteral("fn:public:16384");
+        snap->objects.append(trigFn);
+
+        MetadataObject sysFn;
+        sysFn.database = QStringLiteral("test");
+        sysFn.schema = QStringLiteral("pg_catalog");
+        sysFn.name = QStringLiteral("now");
+        sysFn.kind = QStringLiteral("function");
+        sysFn.type = QStringLiteral("timestamp with time zone");
+        snap->objects.append(sysFn);
+
+        // Unqualified lookup finds user trigger function and skips pg_catalog built-in.
+        const auto hit = quesail::ui::findCachedRoutineOrSourceObject(
+            snap, {}, QStringLiteral("public"), {}, QStringLiteral("audit_customers_trigger"), false);
+        QVERIFY(hit.has_value());
+        QCOMPARE(hit->schema, QStringLiteral("public"));
+        QCOMPARE(hit->name, QStringLiteral("audit_customers_trigger"));
+        QCOMPARE(hit->kind, QStringLiteral("function"));
+
+        const auto sysSkip = quesail::ui::findCachedRoutineOrSourceObject(
+            snap, {}, QStringLiteral("public"), {}, QStringLiteral("now"), false);
+        QVERIFY(!sysSkip.has_value());
+
+        const auto qualHit = quesail::ui::findCachedRoutineOrSourceObject(
+            snap, {}, QStringLiteral("public"), QStringLiteral("public"),
+            QStringLiteral("audit_customers_trigger"), false);
+        QVERIFY(qualHit.has_value());
+        QCOMPARE(qualHit->name, QStringLiteral("audit_customers_trigger"));
+
+        const auto preview = quesail::ui::buildMetadataObjectHoverPreview(*hit);
+        QCOMPARE(preview.title, QStringLiteral("public.audit_customers_trigger (函数)"));
+        QVERIFY(preview.body.contains(QStringLiteral("返回类型: trigger")));
+        QCOMPARE(preview.footer, QStringLiteral("Ctrl/Cmd+点击 打开定义"));
+
+        // SqlEditor resolves both table and trigger function inside CREATE TRIGGER DDL.
+        SqlEditor editor;
+        ConnectionProfile og;
+        og.id = QStringLiteral("og-1");
+        og.driver = DatabaseKind::OpenGauss;
+        og.database = QStringLiteral("test");
+        editor.setDatabaseContext(og, QStringLiteral("test"), QStringLiteral("public"));
+        editor.setMetadataSnapshot(snap);
+        const QString ddl = QStringLiteral(
+            "CREATE TRIGGER trg_audit_customers\n"
+            "    AFTER INSERT OR DELETE OR UPDATE ON customers\n"
+            "    FOR EACH ROW\n"
+            "    EXECUTE PROCEDURE audit_customers_trigger()");
+        editor.setPlainText(ddl);
+
+        QString s, o, k;
+        const int fnPos = ddl.indexOf(QStringLiteral("audit_customers_trigger")) + 5;
+        QVERIFY(editor.resolveNavigationTarget(fnPos, s, o, &k));
+        QCOMPARE(s, QStringLiteral("public"));
+        QCOMPARE(o, QStringLiteral("audit_customers_trigger"));
+        QCOMPARE(k, QStringLiteral("function"));
+
+        const int tblPos = ddl.indexOf(QStringLiteral("ON customers")) + 6;
+        QVERIFY(editor.resolveNavigationTarget(tblPos, s, o, &k));
+        QCOMPARE(s, QStringLiteral("public"));
+        QCOMPARE(o, QStringLiteral("customers"));
+        QCOMPARE(k, QStringLiteral("table"));
+    }
+
+    void sqlEditorContextMenuAndCtrlClickForRoutines() {
+        auto snap = std::make_shared<MetadataSnapshot>();
+        snap->profileId = QStringLiteral("og-1");
+        snap->driver = DatabaseKind::OpenGauss;
+        snap->database = QStringLiteral("test");
+        snap->schema = QStringLiteral("public");
+        snap->searchPath = QStringList{QStringLiteral("public")};
+        snap->verified = true;
+        snap->refreshedMs = 1;
+
+        MetadataObject tbl;
+        tbl.database = QStringLiteral("test");
+        tbl.schema = QStringLiteral("public");
+        tbl.name = QStringLiteral("customers");
+        tbl.kind = QStringLiteral("table");
+        tbl.key = QStringLiteral("table:public:customers");
+        snap->objects.append(tbl);
+
+        MetadataObject trigFn;
+        trigFn.database = QStringLiteral("test");
+        trigFn.schema = QStringLiteral("public");
+        trigFn.name = QStringLiteral("audit_customers_trigger");
+        trigFn.kind = QStringLiteral("function");
+        trigFn.type = QStringLiteral("trigger");
+        trigFn.minArgs = 0;
+        trigFn.maxArgs = 0;
+        trigFn.key = QStringLiteral("fn:public:16384");
+        snap->objects.append(trigFn);
+
+        SqlEditor editor;
+        ConnectionProfile og;
+        og.id = QStringLiteral("og-1");
+        og.driver = DatabaseKind::OpenGauss;
+        og.database = QStringLiteral("test");
+        editor.setDatabaseContext(og, QStringLiteral("test"), QStringLiteral("public"));
+        editor.setMetadataSnapshot(snap);
+        const QString ddl = QStringLiteral(
+            "CREATE TRIGGER trg_audit_customers\n"
+            "    AFTER INSERT ON customers\n"
+            "    FOR EACH ROW\n"
+            "    EXECUTE PROCEDURE audit_customers_trigger()");
+        editor.setPlainText(ddl);
+        editor.resize(640, 240);
+        editor.show();
+        QApplication::processEvents();
+
+        struct NavEvent { QString schema, object, kind; bool openDesign; };
+        QVector<NavEvent> events;
+        connect(&editor, &SqlEditor::objectNavigationRequested, this,
+                [&](const QString &s, const QString &o, bool openDesign, const QString &k) {
+                    events.append(NavEvent{s, o, k, openDesign});
+                });
+
+        auto centerAt = [&](int pos) {
+            QTextCursor c = editor.textCursor();
+            c.setPosition(pos);
+            return editor.cursorRect(c).center();
+        };
+
+        const int fnPos = ddl.indexOf(QStringLiteral("audit_customers_trigger")) + 5;
+        QTest::mousePress(editor.viewport(), Qt::LeftButton, Qt::ControlModifier, centerAt(fnPos));
+        QCOMPARE(int(events.size()), 1);
+        QCOMPARE(events.last().schema, QStringLiteral("public"));
+        QCOMPARE(events.last().object, QStringLiteral("audit_customers_trigger"));
+        QCOMPARE(events.last().kind, QStringLiteral("function"));
+        QCOMPARE(events.last().openDesign, true);
+
+        const int tblPos = ddl.indexOf(QStringLiteral("ON customers")) + 6;
+        QTest::mousePress(editor.viewport(), Qt::LeftButton, Qt::ControlModifier, centerAt(tblPos));
+        QCOMPARE(int(events.size()), 2);
+        QCOMPARE(events.last().object, QStringLiteral("customers"));
+        QCOMPARE(events.last().kind, QStringLiteral("table"));
+        QCOMPARE(events.last().openDesign, false);
+
+        QTest::mousePress(editor.viewport(), Qt::LeftButton, Qt::ControlModifier | Qt::ShiftModifier, centerAt(tblPos));
+        QCOMPARE(int(events.size()), 3);
+        QCOMPARE(events.last().object, QStringLiteral("customers"));
+        QCOMPARE(events.last().kind, QStringLiteral("table"));
+        QCOMPARE(events.last().openDesign, true);
+
+        // Context menu on trigger function: only 查看定义 (F12), no 浏览表数据 / 导入数据.
+        QTextCursor cur = editor.textCursor();
+        cur.setPosition(fnPos);
+        editor.setTextCursor(cur);
+        bool sawInspect = false, sawBrowse = false, sawImport = false;
+        QString inspectText;
+        QTimer menuTimer;
+        menuTimer.setSingleShot(true);
+        connect(&menuTimer, &QTimer::timeout, &editor, [&] {
+            if (auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget())) {
+                for (auto *act : menu->actions()) {
+                    const QString obj = act->objectName();
+                    if (obj == QLatin1String("editorInspectTableStructure")) {
+                        sawInspect = true;
+                        inspectText = act->text();
+                    } else if (obj == QLatin1String("editorBrowseTableData")) {
+                        sawBrowse = true;
+                    } else if (obj == QLatin1String("editorImportTableData")) {
+                        sawImport = true;
+                    }
+                }
+                menu->close();
+            }
+        });
+        menuTimer.start(0);
+        QContextMenuEvent ev(QContextMenuEvent::Keyboard, centerAt(fnPos),
+                             editor.viewport()->mapToGlobal(centerAt(fnPos)));
+        QApplication::sendEvent(&editor, &ev);
+        QVERIFY(sawInspect);
+        QCOMPARE(inspectText, QStringLiteral("查看定义"));
+        QVERIFY(!sawBrowse);
+        QVERIFY(!sawImport);
+    }
+
+    void triggerHeaderBarFirebirdOracleAndCollapse() {
+        auto posOf = [](QGridLayout *grid, QWidget *w) -> QPair<int, int> {
+            const int idx = grid ? grid->indexOf(w) : -1;
+            if (idx < 0)
+                return {-1, -1};
+            int r = -1, c = -1, rs = 0, cs = 0;
+            grid->getItemPosition(idx, &r, &c, &rs, &cs);
+            return {r, c};
+        };
+
+        // 1. Firebird 4 table vs database scope switch.
+        TriggerHeaderBar fbBar;
+        ConnectionProfile fb;
+        fb.driver = DatabaseKind::Firebird;
+        fb.serverVersion = QStringLiteral("4.0");
+        SourceDefinition fbDef;
+        fbDef.node.kind = QStringLiteral("trigger");
+        fbDef.node.object = QStringLiteral("TRG_FB");
+        fbDef.node.key = QStringLiteral("ORDERS");
+        fbDef.sql = QStringLiteral("CREATE TRIGGER TRG_FB FOR ORDERS ACTIVE BEFORE INSERT POSITION 1 AS BEGIN END");
+        fbBar.setContext(fb, fbDef, true);
+        auto *fbForm = fbBar.findChild<QWidget *>(QStringLiteral("triggerHeaderForm"));
+        auto *fbGrid = fbForm->findChild<QGridLayout *>();
+        QVERIFY(fbGrid != nullptr);
+        QCOMPARE(posOf(fbGrid, fbBar.findChild<QWidget *>(QStringLiteral("triggerScopeSelect"))), qMakePair(0, 1));
+        QCOMPARE(posOf(fbGrid, fbBar.findChild<QWidget *>(QStringLiteral("triggerTableInput"))), qMakePair(0, 4));
+        QCOMPARE(posOf(fbGrid, fbBar.findChild<QWidget *>(QStringLiteral("triggerTimingSelect"))), qMakePair(0, 7));
+        QCOMPARE(posOf(fbGrid, fbBar.findChild<QWidget *>(QStringLiteral("triggerStateSelect"))), qMakePair(1, 7));
+        QCOMPARE(posOf(fbGrid, fbBar.findChild<QWidget *>(QStringLiteral("triggerPositionSpin"))), qMakePair(2, 1));
+        QCOMPARE(posOf(fbGrid, fbBar.findChild<QWidget *>(QStringLiteral("triggerSecuritySelect"))), qMakePair(2, 4));
+        QCOMPARE(posOf(fbGrid, fbBar.findChild<QWidget *>(QStringLiteral("triggerCommentInput"))), qMakePair(3, 1));
+
+        // Switch scope to database (new trigger so scope combo is enabled).
+        fbBar.setContext(fb, fbDef, false);
+        auto *scopeCombo = fbBar.findChild<QComboBox *>(QStringLiteral("triggerScopeSelect"));
+        QVERIFY(scopeCombo != nullptr);
+        const int dbIdx = scopeCombo->findData(QStringLiteral("database"));
+        QVERIFY(dbIdx >= 0);
+        scopeCombo->setCurrentIndex(dbIdx);
+        QCOMPARE(fbGrid->indexOf(fbBar.findChild<QWidget *>(QStringLiteral("triggerTableInput"))), -1);
+        QCOMPARE(fbGrid->indexOf(fbBar.findChild<QWidget *>(QStringLiteral("triggerTimingSelect"))), -1);
+        QCOMPARE(posOf(fbGrid, scopeCombo), qMakePair(0, 1));
+        auto *dbEvWrap = fbBar.findChild<QWidget *>(QStringLiteral("triggerDbEventSelect"))->parentWidget();
+        QCOMPARE(posOf(fbGrid, dbEvWrap), qMakePair(0, 4));
+        QCOMPARE(posOf(fbGrid, fbBar.findChild<QWidget *>(QStringLiteral("triggerStateSelect"))), qMakePair(0, 7));
+        QCOMPARE(posOf(fbGrid, fbBar.findChild<QWidget *>(QStringLiteral("triggerPositionSpin"))), qMakePair(1, 1));
+        QCOMPARE(posOf(fbGrid, fbBar.findChild<QWidget *>(QStringLiteral("triggerSecuritySelect"))), qMakePair(1, 4));
+
+        // 2. Oracle (no state field) expands tableEventWrap_ across all 3 logical slots (colSpan == 7).
+        TriggerHeaderBar oraBar;
+        ConnectionProfile ora;
+        ora.driver = DatabaseKind::Oracle;
+        SourceDefinition oraDef;
+        oraDef.node.kind = QStringLiteral("trigger");
+        oraDef.node.schema = QStringLiteral("HR");
+        oraDef.node.object = QStringLiteral("TRG_EMP");
+        oraDef.node.key = QStringLiteral("EMPLOYEES");
+        oraDef.sql = QStringLiteral("CREATE TRIGGER HR.TRG_EMP AFTER INSERT ON HR.EMPLOYEES FOR EACH ROW BEGIN NULL; END;");
+        oraBar.setContext(ora, oraDef, true);
+        auto *oraGrid = oraBar.findChild<QWidget *>(QStringLiteral("triggerHeaderForm"))->findChild<QGridLayout *>();
+        QWidget *oraEvWrap = nullptr;
+        for (auto *cb : oraBar.findChildren<QCheckBox *>()) {
+            if (cb->text() == QLatin1String("INSERT")) {
+                oraEvWrap = cb->parentWidget();
+                break;
+            }
+        }
+        QVERIFY(oraEvWrap != nullptr);
+        int er = -1, ec = -1, ers = 0, ecs = 0;
+        oraGrid->getItemPosition(oraGrid->indexOf(oraEvWrap), &er, &ec, &ers, &ecs);
+        QCOMPARE(er, 1);
+        QCOMPARE(ec, 1);
+        QCOMPARE(ecs, 7);
+
+        // 3. Collapse / expand toggle updates indicator arrow and form visibility.
+        auto *collapseBtn = oraBar.findChild<QAbstractButton *>(QStringLiteral("triggerHeaderCollapse"));
+        auto *oraForm = oraBar.findChild<QWidget *>(QStringLiteral("triggerHeaderForm"));
+        QVERIFY(collapseBtn != nullptr && oraForm != nullptr);
+        QVERIFY(!oraForm->isHidden());
+        QVERIFY(collapseBtn->text().startsWith(QStringLiteral("▾")));
+        collapseBtn->click();
+        QVERIFY(oraForm->isHidden());
+        QVERIFY(collapseBtn->text().startsWith(QStringLiteral("▸")));
+        collapseBtn->click();
+        QVERIFY(!oraForm->isHidden());
+        QVERIFY(collapseBtn->text().startsWith(QStringLiteral("▾")));
+    }
+
+    void sourcePaneWiringAndFindSourceEditorRoutineReuse() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        MainWindow win(dir.path(), nullptr, nullptr, false);
+
+        ConnectionProfile og;
+        og.id = QStringLiteral("og-reuse-test");
+        og.name = QStringLiteral("OG Reuse");
+        og.driver = DatabaseKind::OpenGauss;
+        og.database = QStringLiteral("test");
+        win.profiles_.append(og);
+
+        CatalogNode fnWithOid;
+        fnWithOid.kind = QStringLiteral("function");
+        fnWithOid.database = QStringLiteral("test");
+        fnWithOid.schema = QStringLiteral("public");
+        fnWithOid.object = fnWithOid.name = QStringLiteral("audit_customers_trigger");
+        fnWithOid.key = QStringLiteral("16455");
+
+        auto *pane = win.createSourcePane(og, fnWithOid, true);
+        QVERIFY(pane != nullptr);
+        pane->baseline.exists = true;
+
+        CatalogNode fnWithoutOid = fnWithOid;
+        fnWithoutOid.key.clear();
+        QCOMPARE(win.findSourceEditor(og.id, fnWithoutOid, false), pane);
+
+        CatalogNode otherFn = fnWithoutOid;
+        otherFn.object = otherFn.name = QStringLiteral("other_fn");
+        QVERIFY(win.findSourceEditor(og.id, otherFn, false) == nullptr);
+
+        CatalogNode tableSameName = fnWithoutOid;
+        tableSameName.kind = QStringLiteral("table");
+        QVERIFY(win.findSourceEditor(og.id, tableSameName, false) == nullptr);
+    }
+
+    void dataGeneratorErrorDialogPlPgSqlButtonAndCallback() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ConnectionProfile og;
+        og.id = QStringLiteral("og-dg-err");
+        og.name = QStringLiteral("OG");
+        og.driver = DatabaseKind::OpenGauss;
+        og.database = QStringLiteral("test");
+        QVector<ConnectionProfile> profiles{og};
+        QueryService service;
+        DataGeneratorPane pane(&profiles, {}, service, dir.path(), {}, {}, {});
+
+        QString capturedProfileId;
+        CatalogNode capturedRef, capturedTable;
+        pane.setOpenObjectDefinitionHandler(
+            [&](const QString &pid, const CatalogNode &refNode, const CatalogNode &tblNode) {
+                capturedProfileId = pid;
+                capturedRef = refNode;
+                capturedTable = tblNode;
+            });
+
+        CatalogNode failedTable;
+        failedTable.kind = QStringLiteral("table");
+        failedTable.database = QStringLiteral("test");
+        failedTable.schema = QStringLiteral("public");
+        failedTable.object = failedTable.name = QStringLiteral("customers");
+
+        const QString errText = QStringLiteral(
+            "表 customers 生成失败：[*.*.0.1:58863/*.*.0.1:25432] ERROR: column \"new_data\" is of type jsonb but expression is of type json\n"
+            "  建议：You will need to rewrite or cast the expression.\n"
+            "  在位置：referenced column: new_data\n"
+            "PL/pgSQL function audit_customers_trigger() line 4 at SQL statement");
+
+        QString refBtnText, tblBtnText;
+        QTimer timer;
+        connect(&timer, &QTimer::timeout, &pane, [&] {
+            if (auto *dlg = qobject_cast<quesail::ui::MessageDialog *>(QApplication::activeModalWidget())) {
+                auto *refBtn = dlg->findChild<QPushButton *>(QStringLiteral("dgOpenErrorObjectBtn"));
+                auto *tblBtn = dlg->findChild<QPushButton *>(QStringLiteral("dgOpenErrorTableBtn"));
+                refBtnText = refBtn ? refBtn->text() : QString{};
+                tblBtnText = tblBtn ? tblBtn->text() : QString{};
+                timer.stop();
+                if (refBtn)
+                    refBtn->click();
+                else
+                    dlg->accept();
+            }
+        });
+        timer.start(10);
+        pane.showGenerationErrorDialog(
+            QStringLiteral("多表数据生成失败"), errText, og.id, failedTable, std::nullopt);
+        timer.stop();
+
+        QCOMPARE(refBtnText, QStringLiteral("查看对象定义：audit_customers_trigger"));
+        QCOMPARE(tblBtnText, QStringLiteral("打开表设计：customers"));
+        QCOMPARE(capturedProfileId, og.id);
+        QCOMPARE(capturedRef.kind, QStringLiteral("function"));
+        QCOMPARE(capturedRef.schema, QStringLiteral("public"));
+        QCOMPARE(capturedRef.object, QStringLiteral("audit_customers_trigger"));
+        QVERIFY(capturedRef.key.isEmpty());
+        QCOMPARE(capturedTable.object, QStringLiteral("customers"));
     }
 };
 

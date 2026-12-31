@@ -92,10 +92,17 @@ private slots:
         QCOMPARE(clicks, 1);
         QVERIFY(card.isHidden());
 
-        // Shown via present(..., onLocate) as well.
-        card.present(QStringLiteral("fn_add (函数)"), QStringLiteral("returns int"),
-                     QStringLiteral("Line 2"), false, QRect(10, 10, 20, 20), {}, [&] { ++clicks; });
+        // Shown via present(..., onLocate) as well, with crisp icon & adaptive width.
+        card.present(QStringLiteral("orders (表)"), QStringLiteral("table"),
+                     QStringLiteral("第 1 行 · 第 18 列"), false, QRect(10, 10, 20, 20), {}, [&] { ++clicks; });
         QVERIFY(!btn->isHidden());
+        QVERIFY(btn->iconSize().width() >= 16 && btn->iconSize().height() >= 16);
+        QCOMPARE(btn->toolButtonStyle(), Qt::ToolButtonTextBesideIcon);
+        QVERIFY(!btn->text().isEmpty());
+        auto *copyBtn = card.findChild<QPushButton *>(QStringLiteral("copySqlDiagnostic"));
+        QVERIFY(copyBtn != nullptr);
+        QVERIFY(!copyBtn->icon().isNull());
+        QVERIFY(card.width() >= 280 && card.width() < 420);
         btn->click();
         QCOMPARE(clicks, 2);
 

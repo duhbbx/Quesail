@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "chrome_buttons.hpp"
 #include "editor.hpp"
+#include "message_dialog.hpp"
 #include "query_messages.hpp"
 #include "query_pane.hpp"
 #include "single_line_status_label.hpp"
@@ -20,6 +21,7 @@
 #include <QMainWindow>
 #include <QStatusBar>
 #include <QScopeGuard>
+#include <QScrollArea>
 #include <QScrollBar>
 #include <QStyleOptionViewItem>
 #include <QTabBar>
@@ -1031,7 +1033,49 @@ private slots:
         QApplication::processEvents();
         QVERIFY(reopenBtn->isEnabled());
         QCOMPARE(reopenBtn->text(), QStringLiteral("恢复任务窗口"));
+
+        // Failed task with a live workspacePane origin: clicking toast 查看详情 must open failure detail dialog.
+        const QString failWithOriginId = tasks.trackExternal({QStringLiteral("批量生成失败"), QStringLiteral("s"), {}, {}});
+        center.rememberOrigin(failWithOriginId, pane, true);
+        TaskResult failWithOriginRes;
+        failWithOriginRes.error = QStringLiteral("boom");
+        tasks.finishExternal(failWithOriginId, failWithOriginRes);
+        QApplication::processEvents();
+        auto* toastDetailBtn = win.findChild<QPushButton*>(QStringLiteral("taskToastDetailBtn"));
+        QVERIFY(toastDetailBtn != nullptr);
+        QCOMPARE(toastDetailBtn->text(), QStringLiteral("查看详情"));
+        toastDetailBtn->click();
+        QApplication::processEvents();
+        auto* toastDetailDlg = win.findChild<QDialog*>(QStringLiteral("taskFailureDetailDialog"));
+        QVERIFY(toastDetailDlg && toastDetailDlg->isVisible());
+        toastDetailDlg->accept();
+        QApplication::processEvents();
+
+        // Restoring a task window must not un-maximize an already maximized window.
+        win.setWindowState(win.windowState() | Qt::WindowMaximized);
+        QApplication::processEvents();
+        center.showTask(liveId);
+        QApplication::processEvents();
+        reopenBtn->click();
+        QApplication::processEvents();
+        QVERIFY(win.windowState().testFlag(Qt::WindowMaximized));
         tasks.finishExternal(liveId, {});
+
+        // MessageDialog with wide action buttons must size messageScroll to the full dialog width.
+        quesail::ui::MessageDialog msgDlg(
+            QMessageBox::Warning,
+            QStringLiteral("多表数据生成失败"),
+            QStringLiteral("ERROR: column \"new_data\" is of type jsonb but expression is of type json\nPL/pgSQL function audit_customers_trigger() line 4 at SQL statement"),
+            QMessageBox::Ok, &win);
+        msgDlg.addButton(QStringLiteral("查看对象定义：audit_customers_trigger"), QMessageBox::ActionRole);
+        msgDlg.addButton(QStringLiteral("打开表设计：customers"), QMessageBox::ActionRole);
+        msgDlg.show();
+        QApplication::processEvents();
+        auto* scroll = msgDlg.findChild<QScrollArea*>(QStringLiteral("messageScroll"));
+        QVERIFY(scroll != nullptr);
+        QVERIFY2(scroll->width() >= msgDlg.width() - 4,
+                 qPrintable(QStringLiteral("scroll=%1 dialog=%2").arg(scroll->width()).arg(msgDlg.width())));
+        msgDlg.close();
     }
 
     void inlineExplainStatementDisplaysInPlanView() {

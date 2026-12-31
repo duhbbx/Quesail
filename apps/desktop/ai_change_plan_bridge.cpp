@@ -5,6 +5,7 @@
 #include "change_plan_card.hpp"
 #include "chrome_buttons.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/semantic_graph_queries.hpp"
 #include "quick_action_icons.hpp"
 
 #include <QFrame>
@@ -132,6 +133,28 @@ void embedReviewChangePlanCard(QFrame *reviewCard,
     auto *card = createAiChangePlanCard(plan, callbacks, reviewCard);
     const int insertPos = layout->count() > 0 ? layout->count() - 1 : 0;
     layout->insertWidget(insertPos, card);
+}
+
+QJsonObject buildAiSemanticGraphRagJson(const SemanticGraph *graph,
+                                        const QString &profileId,
+                                        DatabaseKind driver,
+                                        const QString &database,
+                                        const QString &schema,
+                                        const QString &selection,
+                                        const QString &currentSql,
+                                        const QString &question) {
+    if (!graph || profileId.trimmed().isEmpty())
+        return {};
+    const QString seed = !selection.trimmed().isEmpty() ? selection
+                       : !currentSql.trimmed().isEmpty() ? currentSql
+                       : question;
+    if (seed.trimmed().isEmpty())
+        return {};
+    const SemanticRagContext rag = buildSemanticRagContextForSql(
+        *graph, profileId, driver, database, schema, seed, 2, 24);
+    if (rag.contextNodes.isEmpty())
+        return {};
+    return rag.toJson(*graph);
 }
 
 } // namespace quesail::ui

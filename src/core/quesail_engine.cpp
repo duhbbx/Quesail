@@ -4,6 +4,7 @@
 
 #include "quesail/json_integer.hpp"
 #include "quesail/metadata_cache.hpp"
+#include "quesail/object_dependencies.hpp"
 #include "quesail/pii_compliance_scanner.hpp"
 #include "quesail/rpc_contract_adapters.hpp"
 #include "quesail/rpc_contracts_generated.hpp"
@@ -87,6 +88,63 @@ EntityKind parseEntityKindKey(const QString &raw) {
     return EntityKind::Table;
 }
 
+QJsonObject serializeStorageAspect(const StorageAspect &storage) {
+    return QJsonObject{
+        {QStringLiteral("totalBytes"), static_cast<double>(storage.totalBytes)},
+        {QStringLiteral("dataBytes"), static_cast<double>(storage.dataBytes)},
+        {QStringLiteral("indexBytes"), static_cast<double>(storage.indexBytes)},
+        {QStringLiteral("freeBytes"), static_cast<double>(storage.freeBytes)},
+        {QStringLiteral("estimatedRows"), static_cast<double>(storage.estimatedRows)},
+        {QStringLiteral("capturedAtMs"), static_cast<double>(storage.capturedAtMs)},
+    };
+}
+
+QString governanceSensitivityKey(GovernanceSensitivity level) {
+    if (level == GovernanceSensitivity::Critical)
+        return QStringLiteral("critical");
+    if (level == GovernanceSensitivity::High)
+        return QStringLiteral("high");
+    if (level == GovernanceSensitivity::Medium)
+        return QStringLiteral("medium");
+    if (level == GovernanceSensitivity::Low)
+        return QStringLiteral("low");
+    return QStringLiteral("none");
+}
+
+QJsonObject serializeGovernanceAspect(const GovernanceAspect &gov) {
+    return QJsonObject{
+        {QStringLiteral("highestRisk"), governanceSensitivityKey(gov.highestRisk)},
+        {QStringLiteral("findingKinds"), QJsonArray::fromStringList(gov.findingKinds)},
+        {QStringLiteral("matchedRows"), static_cast<double>(gov.matchedRows)},
+        {QStringLiteral("scannedAtIso"), gov.scannedAtIso},
+    };
+}
+
+QString semanticEdgeKindKey(SemanticEdgeKind kind) {
+    if (kind == SemanticEdgeKind::Contains)
+        return QStringLiteral("contains");
+    if (kind == SemanticEdgeKind::ForeignKey)
+        return QStringLiteral("foreign_key");
+    if (kind == SemanticEdgeKind::ViewSource)
+        return QStringLiteral("view_source");
+    if (kind == SemanticEdgeKind::RoutineReference)
+        return QStringLiteral("routine_reference");
+    if (kind == SemanticEdgeKind::ScriptReference)
+        return QStringLiteral("script_reference");
+    return QStringLiteral("object_reference");
+}
+
+QJsonObject serializeSemanticEdge(const SemanticEdge &e) {
+    QJsonObject obj{
+        {QStringLiteral("from"), e.fromKey},
+        {QStringLiteral("to"), e.toKey},
+        {QStringLiteral("kind"), semanticEdgeKindKey(e.kind)},
+    };
+    if (!e.label.isEmpty())
+        obj.insert(QStringLiteral("label"), e.label);
+    return obj;
+}
+
 QJsonObject serializeImpactReport(const SemanticImpactReport &report) {
     QStringList names;
     const int total = int(report.affected.size());
@@ -99,7 +157,8 @@ QJsonObject serializeImpactReport(const SemanticImpactReport &report) {
         if (!name.isEmpty() && !names.contains(name))
             names.append(name);
     }
-    return QJsonObject{
+    QJsonObject obj{
+        {QStringLiteral("graphRevision"), static_cast<double>(report.graphRevision)},
         {QStringLiteral("totalAffected"), report.totalAffected()},
         {QStringLiteral("foreignKeyCount"), report.foreignKeyCount},
         {QStringLiteral("viewCount"), report.viewCount},
@@ -108,6 +167,11 @@ QJsonObject serializeImpactReport(const SemanticImpactReport &report) {
         {QStringLiteral("truncated"), report.truncated},
         {QStringLiteral("affectedNames"), QJsonArray::fromStringList(names)},
     };
+    if (report.targetStorage.present)
+        obj.insert(QStringLiteral("targetStorage"), serializeStorageAspect(report.targetStorage));
+    if (report.targetGovernance.present)
+        obj.insert(QStringLiteral("targetGovernance"), serializeGovernanceAspect(report.targetGovernance));
+    return obj;
 }
 
 } // namespace
@@ -133,6 +197,10 @@ QString engineEventKindKey(EngineEventKind kind) {
         return QStringLiteral("daemon_started");
     if (kind == EngineEventKind::DaemonStopped)
         return QStringLiteral("daemon_stopped");
+    if (kind == EngineEventKind::DependenciesIngested)
+        return QStringLiteral("dependencies_ingested");
+    if (kind == EngineEventKind::ScriptIndexed)
+        return QStringLiteral("script_indexed");
     return QStringLiteral("metadata_ingested");
 }
 
@@ -247,6 +315,52 @@ void QuesailEngine::attachComplianceReport(const QString &profileId, const Compl
                      {QStringLiteral("findingCount"), int(report.findings.size())},
                      {QStringLiteral("graphRevision"), static_cast<qint64>(impl_->graph.revision())},
                  });
+}
+
+void QuesailEngine::ingestCatalogDependencies(const QString &profileId,
+                                              DatabaseKind driver,
+                                              const CatalogDependencyResult &deps,
+                                              const QString &sourceScopeKey) {
+    const quint64 rev = impl_->graph.ingestCatalogDependencies(profileId, driver, deps, sourceScopeKey);
+    publishEvent(EngineEventKind::DependenciesIngested,
+                 profileId,
+                 QStringLiteral("Ingested catalog dependencies (%1 edges)").arg(int(deps.edges.size())),
+                 QJsonObject{
+                     {QStringLiteral("edgeCount"), int(deps.edges.size())},
+                     {QStringLiteral("graphRevision"), static_cast<qint64>(rev)},
+                 });
+}
+
+void QuesailEngine::ingestSqlScript(const QString &profileId,
+                                    DatabaseKind driver,
+                                    const QString &database,
+                                    const QString &schema,
+                                    const QString &scriptId,
+                                    const QString &sql) {
+    const quint64 rev = impl_->graph.ingestSqlScript(profileId, driver, database, schema, scriptId, sql);
+    publishEvent(EngineEventKind::ScriptIndexed,
+                 profileId,
+                 QStringLiteral("Indexed SQL script: %1").arg(scriptId),
+                 QJsonObject{
+                     {QStringLiteral("scriptId"), scriptId},
+                     {QStringLiteral("graphRevision"), static_cast<qint64>(rev)},
+                 });
+}
+
+void QuesailEngine::removeSqlScript(const QString &profileId, const QString &scriptId) {
+    const quint64 rev = impl_->graph.removeSqlScript(profileId, scriptId);
+    publishEvent(EngineEventKind::ScriptIndexed,
+                 profileId,
+                 QStringLiteral("Removed SQL script: %1").arg(scriptId),
+                 QJsonObject{
+                     {QStringLiteral("scriptId"), scriptId},
+                     {QStringLiteral("removed"), true},
+                     {QStringLiteral("graphRevision"), static_cast<qint64>(rev)},
+                 });
+}
+
+SemanticGraphStats QuesailEngine::graphStats() const {
+    return impl_->graph.stats();
 }
 
 ChangePlan QuesailEngine::verifyChangePlan(const ChangePlanRequest &request) {
@@ -462,6 +576,98 @@ QJsonObject QuesailEngine::dispatchJsonRpc(const QJsonObject &request) {
         const int maxNodes = static_cast<int>(quesail::jsonInteger(params.value(QStringLiteral("maxNodes")), 48));
         const SemanticRagContext ctx = buildRagContextForSql(profileId, driver, database, schema, sql, maxHops, maxNodes);
         return makeRpcResult(id, ctx.toJson(impl_->graph));
+    }
+
+    if (method == QLatin1String("engine.graph_stats")) {
+        return makeRpcResult(id, impl_->graph.stats().toJson());
+    }
+
+    if (method == QLatin1String("engine.summarize_entity")) {
+        EntityId target;
+        target.profileId = params.value(QStringLiteral("profileId")).toString();
+        target.database = params.value(QStringLiteral("database")).toString();
+        target.schema = params.value(QStringLiteral("schema")).toString();
+        target.kind = parseEntityKindKey(params.value(QStringLiteral("kind")).toString());
+        target.name = params.value(QStringLiteral("name")).toString();
+        target.column = params.value(QStringLiteral("column")).toString();
+        const EntitySemanticSummary summary = impl_->graph.summarizeEntity(target);
+        QJsonArray upArr;
+        for (int i = 0; i < int(summary.upstreamSources.size()); ++i)
+            upArr.append(serializeSemanticEdge(summary.upstreamSources.at(i)));
+        QJsonArray depArr;
+        for (int i = 0; i < int(summary.directDependents.size()); ++i)
+            depArr.append(serializeSemanticEdge(summary.directDependents.at(i)));
+        QJsonArray originsArr;
+        if (target.kind == EntityKind::Column) {
+            const QVector<EntityId> origins = impl_->graph.traceViewColumnOrigins(target, 4);
+            for (int i = 0; i < int(origins.size()); ++i) {
+                const EntityId &o = origins.at(i);
+                originsArr.append(QJsonObject{
+                    {QStringLiteral("database"), o.database},
+                    {QStringLiteral("schema"), o.schema},
+                    {QStringLiteral("name"), o.name},
+                    {QStringLiteral("column"), o.column},
+                    {QStringLiteral("key"), o.canonicalKey()},
+                });
+            }
+        }
+        QJsonObject out{
+            {QStringLiteral("found"), summary.node.has_value()},
+            {QStringLiteral("graphRevision"), static_cast<double>(summary.graphRevision)},
+            {QStringLiteral("upstreamSources"), upArr},
+            {QStringLiteral("directDependents"), depArr},
+            {QStringLiteral("viewColumnOrigins"), originsArr},
+        };
+        if (summary.node.has_value()) {
+            const SemanticNode &n = *summary.node;
+            out.insert(QStringLiteral("node"), QJsonObject{
+                {QStringLiteral("key"), n.canonicalKey},
+                {QStringLiteral("kind"), entityKindKey(n.id.kind)},
+                {QStringLiteral("name"), n.id.name},
+                {QStringLiteral("column"), n.id.column},
+                {QStringLiteral("type"), n.displayType},
+                {QStringLiteral("comment"), n.comment},
+                {QStringLiteral("nullable"), n.nullable},
+                {QStringLiteral("primaryKey"), n.isPrimaryKey},
+            });
+            if (n.storage.present)
+                out.insert(QStringLiteral("storage"), serializeStorageAspect(n.storage));
+            if (n.governance.present)
+                out.insert(QStringLiteral("governance"), serializeGovernanceAspect(n.governance));
+        }
+        return makeRpcResult(id, out);
+    }
+
+    if (method == QLatin1String("engine.ingest_script")) {
+        const QString profileId = params.value(QStringLiteral("profileId")).toString();
+        const DatabaseKind driver = parseEngineDriverKey(params.value(QStringLiteral("driver")).toString());
+        const QString database = params.value(QStringLiteral("database")).toString();
+        const QString schema = params.value(QStringLiteral("schema")).toString();
+        const QString scriptId = params.value(QStringLiteral("scriptId")).toString();
+        const QString sql = params.value(QStringLiteral("sql")).toString();
+        if (profileId.trimmed().isEmpty() || scriptId.trimmed().isEmpty()) {
+            return makeRpcError(id, static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                QStringLiteral("profileId and scriptId are required"));
+        }
+        ingestSqlScript(profileId, driver, database, schema, scriptId, sql);
+        return makeRpcResult(id, QJsonObject{
+            {QStringLiteral("ok"), true},
+            {QStringLiteral("graphRevision"), static_cast<double>(impl_->graph.revision())},
+        });
+    }
+
+    if (method == QLatin1String("engine.remove_script")) {
+        const QString profileId = params.value(QStringLiteral("profileId")).toString();
+        const QString scriptId = params.value(QStringLiteral("scriptId")).toString();
+        if (profileId.trimmed().isEmpty() || scriptId.trimmed().isEmpty()) {
+            return makeRpcError(id, static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                QStringLiteral("profileId and scriptId are required"));
+        }
+        removeSqlScript(profileId, scriptId);
+        return makeRpcResult(id, QJsonObject{
+            {QStringLiteral("ok"), true},
+            {QStringLiteral("graphRevision"), static_cast<double>(impl_->graph.revision())},
+        });
     }
 
     if (method == QLatin1String(rpc::kMethodVerifyChangePlan)) {

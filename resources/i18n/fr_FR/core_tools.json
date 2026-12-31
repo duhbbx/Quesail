@@ -1458,6 +1458,7 @@
     "暂存文件失败": "Échec de l'indexation des fichiers",
     "暂存文件超过源文件大小。请选择重新传输。": "Le fichier temporaire dépasse la taille du fichier source. Veuillez choisir de retransférer.",
     "暂无图表数据": "Aucune donnée de graphique",
+    "暂无表格数据": "Aucune donnée tabulaire",
     "曲线": "Courbe",
     "更新包文件不存在：%1": "Fichier du paquet de mise à jour introuvable : %1",
     "更新操作需要提供表头列与至少一个匹配主键列。": "L'opération de mise à jour nécessite des colonnes d'en-tête et au moins une colonne de clé primaire correspondante.",

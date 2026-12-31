@@ -486,9 +486,11 @@ void ObjectsPane::setNodes(const QVector<quesail::CatalogNode> &nodes,
           << textItem(status.isEmpty() ? QStringLiteral("—") : status)
           << textItem(comment.isEmpty() ? QStringLiteral("—") : comment);
     } else {
+      const QString comment = node.comment.simplified();
       row << textItem(kindTitle(node.kind))
           << textItem(node.schema.isEmpty() ? node.database : node.schema)
-          << textItem(node.detail);
+          << textItem(node.detail)
+          << textItem(comment.isEmpty() ? QStringLiteral("—") : comment);
     }
     model_->appendRow(row);
     if (sameObject(node, previous))
@@ -515,7 +517,8 @@ void ObjectsPane::retranslateHeaders() {
   } else {
     labels << quesail::trText(QStringLiteral("类型"))
            << quesail::trText(QStringLiteral("Schema / 数据库"))
-           << quesail::trText(QStringLiteral("说明 / 参数"));
+           << quesail::trText(QStringLiteral("说明 / 参数"))
+           << quesail::trText(QStringLiteral("注释"));
   }
   model_->setColumnCount(labels.size());
   model_->setHorizontalHeaderLabels(labels);
@@ -534,7 +537,7 @@ void ObjectsPane::configureColumns() {
   } else if (showTriggerDetails_) {
     widths << 160 << 190 << 96 << 220;
   } else {
-    widths << 84 << 140 << 165;
+    widths << 84 << 140 << 165 << 220;
   }
   for (int i = 0; i < widths.size(); ++i)
     list_->setColumnWidth(i, widths.at(i));
@@ -587,7 +590,8 @@ void ObjectsPane::updateSelection() {
                      (scope_->count() > 1 || scope_->itemData(0).isValid()));
   refresh_->setEnabled(!busy_ && !profileId.isEmpty());
   const bool changed = !sameObject(node, inspectedNode_);
-  const bool propertiesChanged = node.tableProperties != inspectedNode_.tableProperties ||
+  const bool propertiesChanged = node.comment != inspectedNode_.comment ||
+                                 node.tableProperties != inspectedNode_.tableProperties ||
                                  node.detail != inspectedNode_.detail;
   inspectedNode_ = node;
   if (changed) resetInspection();

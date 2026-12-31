@@ -191,6 +191,7 @@ MessageDialog::MessageDialog(QMessageBox::Icon icon, const QString& title, const
     layout->addWidget(body_);
 
     auto* footer = new QWidget(this);
+    footer_ = footer;
     footer->setObjectName("messageFooter");
     footer->setAttribute(Qt::WA_StyledBackground);
     auto* actions = new QHBoxLayout(footer);
@@ -363,14 +364,19 @@ void MessageDialog::setVisible(bool visible) {
         QDialog::setVisible(visible);
         return;
     }
+    ensurePolished();
+    if (footer_ && footer_->layout())
+        footer_->layout()->activate();
     const auto* display = parentWidget() ? parentWidget()->screen() : QGuiApplication::primaryScreen();
     const auto available = display ? display->availableGeometry().size() : QSize(800, 600);
-    const int width = qMin(available.width() - 24, qMax(466, layout()->minimumSize().width()));
-    body_->setFixedWidth(width);
-    const int paragraphWidth = width - 40;
-    const int bodyHeight = text_->heightForWidth(paragraphWidth) + 17 +
+    const int footerWidth = footer_ ? footer_->sizeHint().width() : 0;
+    const int maxWidth = qMax(466, available.width() - 48);
+    const int width = qMin(maxWidth, qMax(466, qMax(layout()->minimumSize().width(), footerWidth)));
+    body_->setMinimumWidth(width);
+    const int paragraphWidth = qMax(200, width - 48);
+    const int bodyHeight = text_->heightForWidth(paragraphWidth) + 26 +
         (informative_->isHidden() ? 0 : informative_->heightForWidth(paragraphWidth) + 8);
-    body_->setFixedHeight(qBound(40, bodyHeight, qMax(40, available.height() / 2 - 80)));
+    body_->setFixedHeight(qBound(48, bodyHeight, qMax(120, available.height() / 2 - 80)));
     QPushButton* primary = nullptr;
     for (auto* candidate : buttons_->buttons()) {
         const auto role = buttons_->buttonRole(candidate);

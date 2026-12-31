@@ -383,7 +383,7 @@ void PiiCompliancePane::buildUi(const QString &initialProfileId,
                                              QStringLiteral("piiComplianceExportJsonBtn"),
                                              configCard_);
 
-    statusLabel_ = new QLabel(quesail::trText(QStringLiteral("就绪：选择目标连接并执行只读抽样扫描")), configCard_);
+    statusLabel_ = new quesail::ui::SingleLineStatusLabel(quesail::trText(QStringLiteral("就绪：选择目标连接并执行只读抽样扫描")), configCard_);
     statusLabel_->setObjectName(QStringLiteral("piiComplianceStatusLabel"));
 
     row3->addWidget(startScanBtn_);
@@ -754,12 +754,12 @@ void PiiCompliancePane::applyScanReport(const quesail::ComplianceScanReport &rep
         findingsModel_->setFindings(report.findings);
 
     if (!report.error.isEmpty()) {
-        statusLabel_->setText(quesail::trText(QStringLiteral("扫描失败：%1")).arg(report.error));
+        quesail::ui::setStatusLabelText(statusLabel_, quesail::trText(QStringLiteral("扫描失败：%1")).arg(report.error), quesail::ui::StatusTone::Error);
     } else if (report.cancelled) {
-        statusLabel_->setText(
+        quesail::ui::setStatusLabelText(statusLabel_,
             quesail::trText(QStringLiteral("已取消：完成 %1 张表，命中 %2 个风险列"))
                 .arg(report.tablesScanned)
-                .arg(int(report.findings.size())));
+                .arg(int(report.findings.size())), quesail::ui::StatusTone::Warning);
     } else {
         statusLabel_->setText(
             quesail::trText(QStringLiteral("扫描完成：共 %1 张表、%2 行抽样，命中 %3 个风险项"))

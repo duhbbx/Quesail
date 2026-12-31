@@ -210,7 +210,7 @@ void MainWindow::openObjectDefinitionFromError(const QString &profileId,
                     resolved.object = obj.name;
                     resolved.database = objDb;
                     resolved.schema = objSchema;
-                    if (!obj.key.isEmpty())
+                    if (!obj.key.isEmpty() && !quesail::isRoutineObject(obj.kind))
                         resolved.key = obj.key;
                 }
             }
@@ -481,6 +481,19 @@ void MainWindow::openBiDashboard() {
     const QString storePath = QDir(dataDirectory_).filePath(QStringLiteral("bi-dashboards.json"));
     auto *pane = new BiDashboardPane(storePath);
     pane->connectionsProvider = [this] { return profiles_; };
+    pane->openSqlInQueryHandler = [this](const QString &connId, const QString &schema,
+                                         const QString &sql, const QString &title) {
+        newQuery(sql, connId, {}, quesail::WorkspaceTabKind::Query, schema, true);
+        if (!title.isEmpty() && tabs_->currentIndex() >= 0)
+            tabs_->setTabText(tabs_->currentIndex(), title);
+    };
+    pane->aiPromptHandler = [this](const QString &prompt) {
+        openAiAssistant();
+        if (aiAssistant_) {
+            if (auto *input = aiAssistant_->findChild<QPlainTextEdit *>())
+                input->setPlainText(quesail::trText(QStringLiteral("请为 BI 看板生成多卡片 SQL 方案：\n%1")).arg(prompt));
+        }
+    };
     const int index = addTranslatedWorkspaceTab(pane, QStringLiteral("BI 看板"));
     tabs_->setCurrentIndex(index);
 }
@@ -801,7 +814,10 @@ void MainWindow::dropNamespaceDialog(QTreeWidgetItem *item, bool cascade) {
         return;
     }
     auto depProfile = profile; const bool canCheckDeps = connectionController_->prepareSilentCredentials(depProfile); NamespaceDropDialog dialog(profile.driver, kind, name, sql, this, cascade, preferences_.requireNameConfirmOnDrop, depProfile, canCheckDeps);
-    dialog.setSubmit([&, driver = profile.driver] {
+    dialog.setSqlBuilder([&](bool useCascade) {
+        return quesail::dropNamespaceSql(profile, kind, name, useCascade);
+    });
+    dialog.setSubmitWithCascade([&, driver = profile.driver](bool useCascade) {
         if (service_.busy() || namespaceDeletion_) return false;
         const auto current = std::find_if(profiles_.begin(), profiles_.end(),
                                           [&](const auto& entry) { return entry.id == id; });
@@ -812,7 +828,7 @@ void MainWindow::dropNamespaceDialog(QTreeWidgetItem *item, bool cascade) {
             target.driver != quesail::DatabaseKind::DuckDb && !node.database.isEmpty())
             target.database = node.database;
         namespaceDeletion_ = NamespaceDeletion{target, kind, name, QUuid::createUuid().toString(),
-                                               false, cascade, node.key, &dialog};
+                                               false, useCascade, node.key, &dialog};
         if (database) querySessions_->disconnectDatabase(id, name);
         startPendingNamespaceDrop();
         return true;

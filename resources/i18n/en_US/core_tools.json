@@ -1458,6 +1458,7 @@
     "暂存文件失败": "Failed to stage files",
     "暂存文件超过源文件大小。请选择重新传输。": "The staged file exceeds the source file size. Please choose to retransfer.",
     "暂无图表数据": "No chart data available",
+    "暂无表格数据": "No table data",
     "曲线": "Curve",
     "更新包文件不存在：%1": "Update package file not found: %1",
     "更新操作需要提供表头列与至少一个匹配主键列。": "The update operation requires header columns and at least one matching primary key column.",

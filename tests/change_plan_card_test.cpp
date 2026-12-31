@@ -404,6 +404,26 @@ private slots:
         QCOMPARE(confirmSpy.count(), 1);
         QCOMPARE(rejectSpy.count(), 1);
     }
+
+    void aiSemanticGraphRagExtractsBoundedSubgraphForSql() {
+        SemanticGraph graph;
+        populateSampleGraph(graph);
+
+        const QJsonObject rag = buildAiSemanticGraphRagJson(
+            &graph, QStringLiteral("p1"), DatabaseKind::PostgreSQL,
+            QStringLiteral("app_db"), QStringLiteral("public"),
+            QStringLiteral("SELECT id, email FROM users;"), {}, {});
+        QVERIFY(!rag.isEmpty());
+        QVERIFY(rag.contains(QStringLiteral("nodes")));
+        QVERIFY(rag.value(QStringLiteral("nodes")).toArray().size() >= 1);
+
+        // Null graph safely yields empty JSON
+        const QJsonObject empty = buildAiSemanticGraphRagJson(
+            nullptr, QStringLiteral("p1"), DatabaseKind::PostgreSQL,
+            QStringLiteral("app_db"), QStringLiteral("public"),
+            QStringLiteral("SELECT id FROM users;"), {}, {});
+        QVERIFY(empty.isEmpty());
+    }
 };
 
 QTEST_MAIN(ChangePlanCardTest)

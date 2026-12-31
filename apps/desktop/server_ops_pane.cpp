@@ -389,9 +389,9 @@ void ServerOpsPane::runRemoteCommand(const QString &profileId, const QString &co
     }, [this, done = std::move(done)](std::optional<quesail::SshExecResult> result, const QString &error) {
         stopBtn_->setEnabled(false);
         if (!result)
-            statusLabel_->setText(error);
+            quesail::ui::setStatusLabelText(statusLabel_, error, quesail::ui::StatusTone::Error);
         else
-            statusLabel_->setText(quesail::trText(QString("命令完成（退出码 %1）")).arg(result->exitStatus));
+            quesail::ui::setStatusLabelText(statusLabel_, quesail::trText(QString("命令完成（退出码 %1）")).arg(result->exitStatus), result->exitStatus == 0 ? quesail::ui::StatusTone::Success : quesail::ui::StatusTone::Warning);
         if (done) done(std::move(result), error);
     });
 }
@@ -413,7 +413,7 @@ void ServerOpsPane::readRemoteFile(const QString &profileId, const QString &path
         return quesail::sharedSshSessionPool().readFile(profile, path, token);
     }, [this, path, done = std::move(done)](std::optional<quesail::SftpFileSnapshot> snap, const QString &error) {
         stopBtn_->setEnabled(false);
-        statusLabel_->setText(snap ? quesail::trText(QStringLiteral("已读取 %1")).arg(path) : error);
+        quesail::ui::setStatusLabelText(statusLabel_, snap ? quesail::trText(QStringLiteral("已读取 %1")).arg(path) : error, snap ? quesail::ui::StatusTone::Success : quesail::ui::StatusTone::Error);
         if (done) done(std::move(snap), error);
     });
 }
@@ -436,7 +436,7 @@ void ServerOpsPane::writeRemoteFile(const QString &profileId, const QString &pat
         return true;
     }, [this, path, done = std::move(done)](std::optional<bool> ok, const QString &error) {
         stopBtn_->setEnabled(false);
-        statusLabel_->setText(ok ? quesail::trText(QStringLiteral("已保存 %1")).arg(path) : error);
+        quesail::ui::setStatusLabelText(statusLabel_, ok ? quesail::trText(QStringLiteral("已保存 %1")).arg(path) : error, ok ? quesail::ui::StatusTone::Success : quesail::ui::StatusTone::Error);
         if (done) done(ok.value_or(false), error);
     });
 }

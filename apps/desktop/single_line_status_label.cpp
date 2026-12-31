@@ -18,10 +18,67 @@
 #include <QPainter>
 #include <QPaintEvent>
 #include <QPlainTextEdit>
+#include <QPointer>
+#include <QStyle>
+#include <QTimer>
 #include <QToolTip>
 #include <QVBoxLayout>
 
 namespace quesail::ui {
+namespace {
+
+constexpr int kCopyIconSize = 18;
+constexpr int kCopyIconGap = 4;
+constexpr int kIndicatorDotSize = 6;
+constexpr int kIndicatorReserve = 12;
+
+StatusTone statusToneFromKey(const QString &key) {
+    const QString lower = key.trimmed().toLower();
+    if (lower == QLatin1String("error") || lower == QLatin1String("danger"))
+        return StatusTone::Error;
+    if (lower == QLatin1String("warning"))
+        return StatusTone::Warning;
+    if (lower == QLatin1String("success"))
+        return StatusTone::Success;
+    if (lower == QLatin1String("info"))
+        return StatusTone::Info;
+    if (lower == QLatin1String("muted"))
+        return StatusTone::Muted;
+    return StatusTone::Normal;
+}
+
+QString statusToneKey(StatusTone tone) {
+    switch (tone) {
+    case StatusTone::Error: return QStringLiteral("error");
+    case StatusTone::Warning: return QStringLiteral("warning");
+    case StatusTone::Success: return QStringLiteral("success");
+    case StatusTone::Info: return QStringLiteral("info");
+    case StatusTone::Muted: return QStringLiteral("muted");
+    case StatusTone::Normal:
+    default: return QStringLiteral("normal");
+    }
+}
+
+void drawCopyIcon(QPainter &painter, const QRect &rect, const QColor &color) {
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    QPen pen(color, 1.25);
+    pen.setJoinStyle(Qt::RoundJoin);
+    painter.setPen(pen);
+    painter.setBrush(Qt::NoBrush);
+    const QRectF c = QRectF(rect).adjusted(4.0, 4.0, -4.0, -4.0);
+    const QRectF backRect(c.left(), c.top(), c.width() * 0.72, c.height() * 0.72);
+    const QRectF frontRect(c.left() + c.width() * 0.28, c.top() + c.height() * 0.28,
+                           c.width() * 0.72, c.height() * 0.72);
+    painter.drawRoundedRect(frontRect, 1.2, 1.2);
+    painter.drawLine(QPointF(backRect.left(), backRect.bottom()),
+                     QPointF(backRect.left(), backRect.top()));
+    painter.drawLine(QPointF(backRect.left(), backRect.top()),
+                     QPointF(backRect.right(), backRect.top()));
+    painter.restore();
+}
+
+} // namespace
 
 QString flattenSingleLineStatusText(const QString &raw) {
     if (raw.isEmpty())
@@ -48,11 +105,33 @@ QString flattenSingleLineStatusText(const QString &raw) {
 void setStatusLabelTone(QLabel *label, const QString &tone) {
     if (!label)
         return;
+    const QString normalized = statusToneKey(statusToneFromKey(tone));
     const QString prev = label->property("statusTone").toString();
-    if (prev == tone)
+    if (prev == normalized)
         return;
-    label->setProperty("statusTone", tone);
+    label->setProperty("statusTone", normalized);
+    if (!dynamic_cast<SingleLineStatusLabel *>(label)) {
+        if (auto *s = label->style()) {
+            s->unpolish(label);
+            s->polish(label);
+        }
+    }
     label->update();
+}
+
+void setStatusLabelTone(QLabel *label, StatusTone tone) {
+    setStatusLabelTone(label, statusToneKey(tone));
+}
+
+void setStatusLabelText(QLabel *label, const QString &text, StatusTone tone) {
+    if (!label)
+        return;
+    if (auto *status = dynamic_cast<SingleLineStatusLabel *>(label)) {
+        status->setStatus(text, tone);
+        return;
+    }
+    label->setText(text);
+    setStatusLabelTone(label, tone);
 }
 
 SingleLineStatusLabel::SingleLineStatusLabel(QWidget *parent)
@@ -60,6 +139,7 @@ SingleLineStatusLabel::SingleLineStatusLabel(QWidget *parent)
     setWordWrap(false);
     setTextFormat(Qt::PlainText);
     setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    setMouseTracking(true);
 }
 
 SingleLineStatusLabel::SingleLineStatusLabel(const QString &text, QWidget *parent)
@@ -67,6 +147,82 @@ SingleLineStatusLabel::SingleLineStatusLabel(const QString &text, QWidget *paren
     setWordWrap(false);
     setTextFormat(Qt::PlainText);
     setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    setMouseTracking(true);
+}
+
+void SingleLineStatusLabel::setStatus(const QString &text, StatusTone tone) {
+    copiedFlash_ = false;
+    ++copyFlashSeq_;
+    setText(text);
+    setStatusLabelTone(this, tone);
+    updateGeometry();
+    update();
+}
+
+void SingleLineStatusLabel::setError(const QString &text) {
+    setStatus(text, StatusTone::Error);
+}
+
+void SingleLineStatusLabel::setWarning(const QString &text) {
+    setStatus(text, StatusTone::Warning);
+}
+
+void SingleLineStatusLabel::setSuccess(const QString &text) {
+    setStatus(text, StatusTone::Success);
+}
+
+void SingleLineStatusLabel::setInfo(const QString &text) {
+    setStatus(text, StatusTone::Info);
+}
+
+void SingleLineStatusLabel::setMuted(const QString &text) {
+    setStatus(text, StatusTone::Muted);
+}
+
+StatusTone SingleLineStatusLabel::statusTone() const {
+    return statusToneFromKey(property("statusTone").toString());
+}
+
+bool SingleLineStatusLabel::hasCopyAction() const {
+    if (text().isEmpty())
+        return false;
+    const StatusTone tone = statusTone();
+    return tone == StatusTone::Error || tone == StatusTone::Warning;
+}
+
+int SingleLineStatusLabel::availableTextWidth() const {
+    int avail = qMax(0, contentsRect().width());
+    if (hasCopyAction()) {
+        int reserve = kIndicatorReserve + kCopyIconGap + kCopyIconSize;
+        if (copiedFlash_)
+            reserve += kCopyIconGap + fontMetrics().horizontalAdvance(quesail::trText(QStringLiteral("已复制")));
+        avail = qMax(0, avail - reserve);
+    }
+    return avail;
+}
+
+QRect SingleLineStatusLabel::copyButtonRect() const {
+    if (!hasCopyAction())
+        return {};
+    const QRect r = contentsRect();
+    const QString flat = flattenSingleLineStatusText(text());
+    const int availW = availableTextWidth();
+    const QString elided = fontMetrics().elidedText(flat, Qt::ElideRight, availW);
+    const int textW = fontMetrics().horizontalAdvance(elided);
+    const int hAlign = int(alignment() & Qt::AlignHorizontal_Mask);
+    int textRight = r.left() + kIndicatorReserve + textW;
+    if (hAlign == Qt::AlignRight)
+        textRight = r.right() - kCopyIconSize - kCopyIconGap;
+    else if (hAlign == Qt::AlignHCenter)
+        textRight = qMin(r.right() - kCopyIconSize - kCopyIconGap, r.left() + kIndicatorReserve + (r.width() - kIndicatorReserve + textW) / 2);
+    int x = qMin(r.right() - kCopyIconSize + 1, textRight + kCopyIconGap);
+    if (copiedFlash_) {
+        const int badgeW = kCopyIconGap + fontMetrics().horizontalAdvance(quesail::trText(QStringLiteral("已复制")));
+        x = qMin(x, r.right() - kCopyIconSize - badgeW + 1);
+    }
+    x = qMax(r.left() + kIndicatorReserve, x);
+    const int y = r.top() + (r.height() - kCopyIconSize) / 2;
+    return QRect(x, y, kCopyIconSize, kCopyIconSize);
 }
 
 int SingleLineStatusLabel::singleLineHeight() const {
@@ -77,10 +233,9 @@ int SingleLineStatusLabel::singleLineHeight() const {
 bool SingleLineStatusLabel::isContentInteractive(const QString &raw, const QString &flat) const {
     if (raw.isEmpty())
         return false;
-    if (raw.contains(QLatin1Char('\n')))
+    if (hasCopyAction() || raw.contains(QLatin1Char('\n')))
         return true;
-    const int avail = qMax(0, contentsRect().width());
-    return fontMetrics().horizontalAdvance(flat) > avail;
+    return fontMetrics().horizontalAdvance(flat) > availableTextWidth();
 }
 
 QSize SingleLineStatusLabel::minimumSizeHint() const {
@@ -92,18 +247,26 @@ QSize SingleLineStatusLabel::sizeHint() const {
     if (flat.isEmpty())
         return QSize(0, singleLineHeight());
     const QMargins m = contentsMargins();
-    const int w = fontMetrics().horizontalAdvance(flat) + m.left() + m.right() + 4;
-    return QSize(qMin(w, 420), singleLineHeight());
+    int extra = 4;
+    if (hasCopyAction())
+        extra += kIndicatorReserve + kCopyIconGap + kCopyIconSize;
+    const int w = fontMetrics().horizontalAdvance(flat) + m.left() + m.right() + extra;
+    return QSize(qMin(w, 460), singleLineHeight());
 }
 
 bool SingleLineStatusLabel::event(QEvent *e) {
     if (e && e->type() == QEvent::ToolTip) {
+        const auto *help = static_cast<QHelpEvent *>(e);
+        if (hasCopyAction() && copyButtonRect().contains(help->pos())) {
+            QToolTip::showText(help->globalPos(), quesail::trText(QStringLiteral("复制完整内容")), this);
+            return true;
+        }
         const QString raw = text();
         const QString flat = flattenSingleLineStatusText(raw);
         if (isContentInteractive(raw, flat)) {
             QString tip = raw.left(4000);
             tip += QStringLiteral("\n\n") + quesail::trText(QStringLiteral("点击查看或复制完整内容"));
-            QToolTip::showText(static_cast<QHelpEvent *>(e)->globalPos(), tip, this);
+            QToolTip::showText(help->globalPos(), tip, this);
             return true;
         }
     }
@@ -115,11 +278,11 @@ void SingleLineStatusLabel::paintEvent(QPaintEvent *event) {
     const QString raw = text();
     const QString flat = flattenSingleLineStatusText(raw);
     const QRect r = contentsRect();
-    const int availW = qMax(0, r.width());
+    const int availW = availableTextWidth();
     const QFontMetrics fm = fontMetrics();
     const QString elided = fm.elidedText(flat, Qt::ElideRight, availW);
 
-    const bool interactive = !raw.isEmpty() && (raw.contains(QLatin1Char('\n')) || elided != flat);
+    const bool interactive = !raw.isEmpty() && (hasCopyAction() || raw.contains(QLatin1Char('\n')) || elided != flat);
     if (interactive != pointerHandActive_) {
         pointerHandActive_ = interactive;
         setCursor(interactive ? Qt::PointingHandCursor : Qt::ArrowCursor);
@@ -129,30 +292,119 @@ void SingleLineStatusLabel::paintEvent(QPaintEvent *event) {
         return;
 
     const auto &c = quesail::activeThemeSpec().colors;
-    const QString tone = property("statusTone").toString();
+    const StatusTone tone = statusTone();
     QColor penColor;
-    if (tone == QLatin1String("error")) {
+    switch (tone) {
+    case StatusTone::Error:
         penColor = QColor(c.danger);
-    } else if (tone == QLatin1String("warning")) {
+        break;
+    case StatusTone::Warning:
         penColor = QColor(c.warning);
-    } else if (tone == QLatin1String("success")) {
+        break;
+    case StatusTone::Success:
         penColor = QColor(c.success);
-    } else {
+        break;
+    case StatusTone::Info:
+        penColor = QColor(c.accent);
+        break;
+    case StatusTone::Muted:
+        penColor = QColor(c.textMuted);
+        break;
+    case StatusTone::Normal:
+    default:
         penColor = palette().color(isEnabled() ? QPalette::Active : QPalette::Disabled,
                                    foregroundRole());
+        break;
     }
 
     int hAlign = int(alignment() & Qt::AlignHorizontal_Mask);
     if (hAlign == 0)
         hAlign = Qt::AlignLeft;
 
+    QRect textRect = r;
+    if (hasCopyAction()) {
+        textRect.setLeft(r.left() + kIndicatorReserve);
+        textRect.setWidth(availW);
+    }
+
     QPainter painter(this);
+    if (hasCopyAction()) {
+        painter.save();
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(penColor);
+        const qreal dotY = r.top() + (r.height() - kIndicatorDotSize) / 2.0;
+        painter.drawEllipse(QRectF(r.left() + 1.0, dotY, kIndicatorDotSize, kIndicatorDotSize));
+        painter.restore();
+    }
     painter.setPen(penColor);
-    painter.drawText(r, hAlign | Qt::AlignVCenter | Qt::TextSingleLine, elided);
+    painter.drawText(textRect, hAlign | Qt::AlignVCenter | Qt::TextSingleLine, elided);
+
+    if (hasCopyAction()) {
+        const QRect btnRect = copyButtonRect();
+        if (copyHovered_) {
+            painter.save();
+            painter.setRenderHint(QPainter::Antialiasing, true);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(QColor(c.bgHover));
+            painter.drawRoundedRect(btnRect, 3.0, 3.0);
+            painter.restore();
+        }
+        drawCopyIcon(painter, btnRect, copiedFlash_ ? QColor(c.success) : penColor);
+        if (copiedFlash_) {
+            const QString badge = quesail::trText(QStringLiteral("已复制"));
+            const QRect badgeRect(btnRect.right() + kCopyIconGap, r.top(),
+                                  fm.horizontalAdvance(badge) + 2, r.height());
+            painter.setPen(QColor(c.success));
+            painter.drawText(badgeRect, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, badge);
+        }
+    }
+}
+
+void SingleLineStatusLabel::mouseMoveEvent(QMouseEvent *e) {
+    if (e && hasCopyAction()) {
+        const bool hovered = copyButtonRect().contains(e->pos());
+        if (hovered != copyHovered_) {
+            copyHovered_ = hovered;
+            update();
+        }
+    }
+    QLabel::mouseMoveEvent(e);
+}
+
+void SingleLineStatusLabel::leaveEvent(QEvent *e) {
+    if (copyHovered_) {
+        copyHovered_ = false;
+        update();
+    }
+    QLabel::leaveEvent(e);
+}
+
+void SingleLineStatusLabel::copyFullText() {
+    const QString raw = text();
+    if (raw.isEmpty())
+        return;
+    if (auto *cb = QApplication::clipboard())
+        cb->setText(raw);
+    copiedFlash_ = true;
+    const quint64 seq = ++copyFlashSeq_;
+    update();
+    QPointer<SingleLineStatusLabel> guard(this);
+    QTimer::singleShot(1500, this, [guard, seq] {
+        if (!guard || guard->copyFlashSeq_ != seq)
+            return;
+        guard->copiedFlash_ = false;
+        guard->update();
+    });
 }
 
 void SingleLineStatusLabel::mouseReleaseEvent(QMouseEvent *e) {
     if (e && e->button() == Qt::LeftButton && rect().contains(e->pos())) {
+        if (hasCopyAction() && copyButtonRect().contains(e->pos())) {
+            copyFullText();
+            e->accept();
+            return;
+        }
         const QString raw = text();
         const QString flat = flattenSingleLineStatusText(raw);
         if (isContentInteractive(raw, flat)) {
@@ -178,8 +430,7 @@ void SingleLineStatusLabel::contextMenuEvent(QContextMenuEvent *e) {
         viewAct = menu.addAction(quesail::trText(QStringLiteral("查看完整内容")));
     QAction *chosen = menu.exec(e->globalPos());
     if (chosen == copyAct) {
-        if (auto *cb = QApplication::clipboard())
-            cb->setText(raw);
+        copyFullText();
     } else if (viewAct && chosen == viewAct) {
         openDetailDialog();
     }
@@ -210,9 +461,17 @@ void SingleLineStatusLabel::openDetailDialog() {
     buttons->addWidget(closeBtn);
     root->addLayout(buttons);
 
-    connect(copyBtn, &QPushButton::clicked, dialog, [fullText] {
+    QPointer<PushButton> copyBtnGuard(copyBtn);
+    connect(copyBtn, &QPushButton::clicked, dialog, [fullText, copyBtnGuard] {
         if (auto *cb = QApplication::clipboard())
             cb->setText(fullText);
+        if (copyBtnGuard) {
+            copyBtnGuard->setText(quesail::trText(QStringLiteral("已复制")));
+            QTimer::singleShot(1500, copyBtnGuard, [copyBtnGuard] {
+                if (copyBtnGuard)
+                    copyBtnGuard->setText(quesail::trText(QStringLiteral("复制")));
+            });
+        }
     });
     connect(closeBtn, &QPushButton::clicked, dialog, &QDialog::accept);
     dialog->show();

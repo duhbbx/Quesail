@@ -280,6 +280,69 @@ private slots:
         QCOMPARE(int(tail.size()), 1);
         QCOMPARE(tail.at(0).kind, EngineEventKind::DaemonStopped);
     }
+
+    void graphStatsSummarizeAndScriptRpcsWorkEndToEnd() {
+        QuesailEngine engine;
+        engine.ingestMetadataSnapshot(makeSampleSnapshot());
+        CatalogDependencyResult deps;
+        CatalogDependencyEdge edge;
+        edge.dependent = {QStringLiteral("view"), QStringLiteral("app"), QStringLiteral("public"), QStringLiteral("v_users"), {}, {}};
+        edge.referenced = {QStringLiteral("table"), QStringLiteral("app"), QStringLiteral("public"), QStringLiteral("users"), {}, {}};
+        deps.edges.append(edge);
+        engine.ingestCatalogDependencies(QStringLiteral("p1"), DatabaseKind::PostgreSQL, deps);
+
+        const QJsonObject ingestResp = engine.dispatchJsonRpc(QJsonObject{
+            {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+            {QStringLiteral("id"), 1},
+            {QStringLiteral("method"), QStringLiteral("engine.ingest_script")},
+            {QStringLiteral("params"), QJsonObject{
+                {QStringLiteral("profileId"), QStringLiteral("p1")},
+                {QStringLiteral("driver"), QStringLiteral("postgresql")},
+                {QStringLiteral("database"), QStringLiteral("app")},
+                {QStringLiteral("schema"), QStringLiteral("public")},
+                {QStringLiteral("scriptId"), QStringLiteral("tab:s1")},
+                {QStringLiteral("sql"), QStringLiteral("SELECT id FROM users")},
+            }},
+        });
+        QVERIFY(ingestResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("ok")).toBool());
+
+        const QJsonObject statsResp = engine.dispatchJsonRpc(QJsonObject{
+            {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+            {QStringLiteral("id"), 2},
+            {QStringLiteral("method"), QStringLiteral("engine.graph_stats")},
+        });
+        const QJsonObject statsObj = statsResp.value(QStringLiteral("result")).toObject();
+        QCOMPARE(statsObj.value(QStringLiteral("scriptCount")).toInt(), 1);
+        QVERIFY(statsObj.value(QStringLiteral("viewSourceEdgeCount")).toInt() >= 1);
+
+        const QJsonObject sumResp = engine.dispatchJsonRpc(QJsonObject{
+            {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+            {QStringLiteral("id"), 3},
+            {QStringLiteral("method"), QStringLiteral("engine.summarize_entity")},
+            {QStringLiteral("params"), QJsonObject{
+                {QStringLiteral("profileId"), QStringLiteral("p1")},
+                {QStringLiteral("database"), QStringLiteral("app")},
+                {QStringLiteral("schema"), QStringLiteral("public")},
+                {QStringLiteral("kind"), QStringLiteral("table")},
+                {QStringLiteral("name"), QStringLiteral("users")},
+            }},
+        });
+        const QJsonObject sumObj = sumResp.value(QStringLiteral("result")).toObject();
+        QVERIFY(sumObj.value(QStringLiteral("found")).toBool());
+        QVERIFY(sumObj.value(QStringLiteral("directDependents")).toArray().size() >= 2);
+
+        const QJsonObject rmResp = engine.dispatchJsonRpc(QJsonObject{
+            {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+            {QStringLiteral("id"), 4},
+            {QStringLiteral("method"), QStringLiteral("engine.remove_script")},
+            {QStringLiteral("params"), QJsonObject{
+                {QStringLiteral("profileId"), QStringLiteral("p1")},
+                {QStringLiteral("scriptId"), QStringLiteral("tab:s1")},
+            }},
+        });
+        QVERIFY(rmResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("ok")).toBool());
+        QCOMPARE(engine.graphStats().scriptCount, 0);
+    }
 };
 
 QTEST_MAIN(QuesailEngineTest)

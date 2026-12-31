@@ -3,8 +3,12 @@
 #include "components.hpp"
 #include "message_dialog.hpp"
 #include "quesail/database_sql.hpp"
+#include "quesail/database_storage_usage.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/pii_compliance_scanner.hpp"
 #include "quesail/repo_lineage_coordinator.hpp"
+#include "quesail/semantic_graph.hpp"
+#include "quesail/semantic_graph_queries.hpp"
 #include "quesail/sql/compiler/refactoring_migration.hpp"
 #include "quesail/sql/compiler/workspace_index.hpp"
 #include "quesail/ui_theme.hpp"
@@ -86,6 +90,8 @@ quesail::sql::compiler::WorkspaceDocKind externalImpactDocKind(
     return DK::DatabaseView;
   case K::Trigger:
     return DK::DatabaseTrigger;
+  case K::WorkspaceScript:
+    return DK::ScriptFile;
   default:
     return DK::DatabaseRoutine;
   }
@@ -98,8 +104,26 @@ std::string externalImpactObjectKind(quesail::ColumnChangeImpactKind kind) {
   case K::Trigger: return "trigger";
   case K::ExternalForeignKey:
   case K::ForeignKey: return "foreign_key";
+  case K::ExternalRoutine: return "routine";
+  case K::WorkspaceScript: return "script";
   default: return "table";
   }
+}
+
+QString semanticDisplayName(const quesail::EntityId &id) {
+  if (id.kind == quesail::EntityKind::Script)
+    return id.name;
+  return id.schema.isEmpty() ? id.name : (id.schema + QLatin1Char('.') + id.name);
+}
+
+quesail::ComplianceRiskLevel toComplianceRisk(quesail::GovernanceSensitivity level) {
+  if (level == quesail::GovernanceSensitivity::Critical)
+    return quesail::ComplianceRiskLevel::Critical;
+  if (level == quesail::GovernanceSensitivity::High)
+    return quesail::ComplianceRiskLevel::High;
+  if (level == quesail::GovernanceSensitivity::Medium)
+    return quesail::ComplianceRiskLevel::Medium;
+  return quesail::ComplianceRiskLevel::Low;
 }
 
 struct LineageColumnChangeItem {
@@ -336,6 +360,101 @@ bool showLineageImpactSummaryDialog(
 
 } // namespace
 
+QVector<quesail::ColumnChangeImpact> collectSemanticColumnImpacts(
+    const quesail::SemanticGraph *graph,
+    const quesail::ConnectionProfile &profile,
+    const quesail::TableDefinition &before,
+    const QVector<quesail::ColumnChangeSpec> &changes) {
+  QVector<quesail::ColumnChangeImpact> out;
+  if (!graph || profile.id.trimmed().isEmpty() || changes.isEmpty() || before.node.object.trimmed().isEmpty())
+    return out;
+
+  const QString effectiveDb = before.node.database.trimmed();
+  const QString effectiveSchema = before.node.schema.trimmed();
+  const QString tableName = before.node.object.trimmed();
+  QSet<QString> seen;
+
+  for (int c = 0; c < int(changes.size()); ++c) {
+    const auto &chg = changes.at(c);
+    if (chg.oldName.trimmed().isEmpty())
+      continue;
+
+    quesail::EntityId colId;
+    colId.profileId = profile.id.trimmed();
+    colId.database = effectiveDb;
+    colId.schema = effectiveSchema;
+    colId.kind = quesail::EntityKind::Column;
+    colId.name = tableName;
+    colId.column = chg.oldName.trimmed();
+
+    auto report = quesail::computeSemanticDropImpact(*graph, colId, 3, 64);
+    if (report.affected.isEmpty() && !effectiveDb.isEmpty()) {
+      quesail::EntityId noDbCol = colId;
+      noDbCol.database.clear();
+      report = quesail::computeSemanticDropImpact(*graph, noDbCol, 3, 64);
+    }
+
+    QString contextNote;
+    if (report.targetStorage.present) {
+      contextNote = quesail::trText(QStringLiteral("总占用")) + QStringLiteral(": ") +
+                    quesail::formatUsageBytes(report.targetStorage.totalBytes);
+      if (report.targetStorage.estimatedRows >= 0) {
+        contextNote += QStringLiteral(" · ") + quesail::trText(QStringLiteral("估算行数")) +
+                       QStringLiteral(": ") + QString::number(report.targetStorage.estimatedRows);
+      }
+    }
+    if (report.targetGovernance.present) {
+      const QString gov = quesail::trText(QStringLiteral("隐私合规扫描")) + QStringLiteral(": ") +
+                          quesail::complianceRiskLevelLabel(toComplianceRisk(report.targetGovernance.highestRisk));
+      contextNote = contextNote.isEmpty() ? gov : (contextNote + QStringLiteral(" · ") + gov);
+    }
+
+    for (int i = 0; i < int(report.affected.size()); ++i) {
+      const auto &entry = report.affected.at(i);
+      if (entry.entity.kind == quesail::EntityKind::Column)
+        continue;
+      quesail::ColumnChangeImpact imp;
+      if (entry.entity.kind == quesail::EntityKind::Script ||
+          entry.relationKind == quesail::SemanticEdgeKind::ScriptReference) {
+        imp.kind = quesail::ColumnChangeImpactKind::WorkspaceScript;
+      } else if (entry.relationKind == quesail::SemanticEdgeKind::ForeignKey) {
+        imp.kind = quesail::ColumnChangeImpactKind::ExternalForeignKey;
+      } else if (entry.entity.kind == quesail::EntityKind::View ||
+                 entry.entity.kind == quesail::EntityKind::MaterializedView) {
+        imp.kind = quesail::ColumnChangeImpactKind::ExternalView;
+      } else if (entry.entity.kind == quesail::EntityKind::Trigger) {
+        imp.kind = quesail::ColumnChangeImpactKind::Trigger;
+      } else if (entry.entity.kind == quesail::EntityKind::Routine) {
+        imp.kind = quesail::ColumnChangeImpactKind::ExternalRoutine;
+      } else {
+        continue;
+      }
+      imp.action = quesail::ColumnChangeImpactAction::ManualReviewRequired;
+      imp.ownerSchema = entry.entity.schema;
+      imp.ownerTable = entry.entity.name;
+      imp.objectName = semanticDisplayName(entry.entity);
+      imp.oldColumn = chg.oldName;
+      imp.newColumn = chg.dropped ? QString{} : chg.newName;
+      imp.isDrop = chg.dropped;
+      const QString dedupKey = QString::number(int(imp.kind)) + QChar(0x1f) +
+                               imp.objectName.toLower() + QChar(0x1f) +
+                               imp.oldColumn.toLower();
+      if (seen.contains(dedupKey))
+        continue;
+      seen.insert(dedupKey);
+      QString summary = quesail::trText(QStringLiteral("依赖对象")) + QStringLiteral(": ") +
+                        imp.objectName;
+      if (!entry.label.isEmpty())
+        summary += QStringLiteral(" (") + entry.label + QLatin1Char(')');
+      if (!contextNote.isEmpty())
+        summary += QStringLiteral(" · ") + contextNote;
+      imp.summary = summary;
+      out.append(std::move(imp));
+    }
+  }
+  return out;
+}
+
 quesail::sql::compiler::RefactoringPlan buildTableDesignCrossObjectPlan(
     const TableDesignCrossObjectInput &input) {
   using namespace quesail::sql::compiler;
@@ -510,21 +629,76 @@ quesail::sql::compiler::RefactoringPlan buildTableDesignCrossObjectPlan(
   for (const auto &ext : input.externalDependents) {
     if (ext.kind != quesail::ColumnChangeImpactKind::ExternalView &&
         ext.kind != quesail::ColumnChangeImpactKind::ExternalForeignKey &&
-        ext.kind != quesail::ColumnChangeImpactKind::Trigger) {
+        ext.kind != quesail::ColumnChangeImpactKind::Trigger &&
+        ext.kind != quesail::ColumnChangeImpactKind::ExternalRoutine &&
+        ext.kind != quesail::ColumnChangeImpactKind::WorkspaceScript) {
       continue;
     }
     const QString objSchema = ext.ownerSchema.isEmpty() ? effectiveSchema : ext.ownerSchema;
     const QString objKind = QString::fromStdString(externalImpactObjectKind(ext.kind));
-    const QString syntheticUri = QStringLiteral("db://%1/%2/%3/%4/%5")
-                                     .arg(input.profile.id, effectiveDb, objSchema,
-                                          objKind, ext.objectName);
+    const auto docKind = (ext.kind == quesail::ColumnChangeImpactKind::WorkspaceScript &&
+                          ext.objectName.startsWith(QLatin1String("tab:")))
+                             ? WorkspaceDocKind::QueryTab
+                             : externalImpactDocKind(ext.kind);
+    const QString syntheticUri = (ext.kind == quesail::ColumnChangeImpactKind::WorkspaceScript)
+                                     ? (QStringLiteral("workspace://") + ext.objectName)
+                                     : QStringLiteral("db://%1/%2/%3/%4/%5")
+                                           .arg(input.profile.id, effectiveDb, objSchema,
+                                                objKind, ext.objectName);
     auto &target = ensureTarget(syntheticUri.toStdString(),
-                                externalImpactDocKind(ext.kind),
+                                docKind,
                                 objSchema.toStdString(),
                                 ext.objectName.toStdString(),
                                 objKind.toStdString());
     if (ext.action == quesail::ColumnChangeImpactAction::ManualReviewRequired)
       target.hasWarning = true;
+  }
+
+  if (input.semanticGraph) {
+    const auto semImpacts = collectSemanticColumnImpacts(
+        input.semanticGraph, input.profile, input.before, changes);
+    for (int i = 0; i < int(semImpacts.size()); ++i) {
+      const auto &imp = semImpacts.at(i);
+      const QString objSchema = imp.ownerSchema.isEmpty() ? effectiveSchema : imp.ownerSchema;
+      const QString objKind = QString::fromStdString(externalImpactObjectKind(imp.kind));
+      const auto docKind = (imp.kind == quesail::ColumnChangeImpactKind::WorkspaceScript &&
+                            imp.objectName.startsWith(QLatin1String("tab:")))
+                               ? WorkspaceDocKind::QueryTab
+                               : externalImpactDocKind(imp.kind);
+      const QString uri = (imp.kind == quesail::ColumnChangeImpactKind::WorkspaceScript)
+                              ? (QStringLiteral("workspace://") + imp.objectName)
+                              : QStringLiteral("db://%1/%2/%3/%4/%5")
+                                    .arg(input.profile.id, effectiveDb, objSchema,
+                                         objKind, imp.objectName);
+      auto &target = ensureTarget(uri.toStdString(), docKind, objSchema.toStdString(),
+                                  imp.objectName.toStdString(), objKind.toStdString());
+      target.hasWarning = true;
+    }
+
+    quesail::EntityId tblId;
+    tblId.profileId = input.profile.id;
+    tblId.database = effectiveDb;
+    tblId.schema = effectiveSchema;
+    tblId.kind = quesail::EntityKind::Table;
+    tblId.name = tableName;
+    if (auto tblNode = input.semanticGraph->findNode(tblId); tblNode.has_value()) {
+      if (tblNode->storage.present) {
+        QString stMsg = quesail::trText(QStringLiteral("总占用")) + QStringLiteral(": ") +
+                        quesail::formatUsageBytes(tblNode->storage.totalBytes);
+        if (tblNode->storage.estimatedRows >= 0) {
+          stMsg += QStringLiteral(" · ") + quesail::trText(QStringLiteral("估算行数")) +
+                   QStringLiteral(": ") + QString::number(tblNode->storage.estimatedRows);
+        }
+        plan.conflicts.push_back({RefactoringConflictSeverity::Warning,
+                                  "semantic.storage_context", stMsg.toStdString(), {}, {}});
+      }
+      if (tblNode->governance.present) {
+        const QString govMsg = quesail::trText(QStringLiteral("隐私合规扫描")) + QStringLiteral(": ") +
+                               quesail::complianceRiskLevelLabel(toComplianceRisk(tblNode->governance.highestRisk));
+        plan.conflicts.push_back({RefactoringConflictSeverity::Warning,
+                                  "semantic.governance_context", govMsg.toStdString(), {}, {}});
+      }
+    }
   }
 
   for (const auto &kv : editsByUri) {

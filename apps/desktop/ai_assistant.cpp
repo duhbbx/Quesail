@@ -4009,8 +4009,8 @@ QJsonArray AiAssistant::messages(const AiQueryContext &context, QString *memoryF
     }
     if (memoryFingerprint)
         *memoryFingerprint = fingerprint;
-    if (context.driver != DatabaseKind::Unknown)
-        input.insert("dialect", databaseKindName(context.driver));
+    if (context.driver != DatabaseKind::Unknown) input.insert("dialect", databaseKindName(context.driver));
+    if (const auto rag = quesail::ui::buildAiSemanticGraphRagJson(semanticGraph_, context.profileId, context.driver, context.database, context.schema, context.selection, context.currentSql, question_->toPlainText()); !rag.isEmpty()) input.insert("semanticGraphContext", rag);
     if (!context.database.isEmpty())
         input.insert("database", isFileDatabase(context.driver) ? QFileInfo(context.database).fileName() : context.database);
     if (!context.schema.isEmpty())

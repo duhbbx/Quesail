@@ -1209,9 +1209,9 @@ bool QueryService::objectDependencies(const ConnectionProfile& profile, const Ca
             result.error = QString::fromUtf8(error.what());
         }
         result.cancelled = token->load();
-        QMetaObject::invokeMethod(this, [this, id, result = std::move(result)] {
+        QMetaObject::invokeMethod(this, [this, id, pid = profile.id, drv = profile.driver, result = std::move(result)] {
             busy_ = false;
-            emit objectDependenciesCompleted(id, result);
+            emit objectDependenciesCompleted(id, result); if (!result.cancelled && result.error.isEmpty()) emit objectDependenciesCaptured(pid, drv, result);
         }, Qt::QueuedConnection);
     }, Qt::QueuedConnection);
     return true;

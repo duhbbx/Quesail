@@ -26,4 +26,13 @@ void openAndLocateObjectInNavigation(MainWindow *window,
                                      const QString &profileId,
                                      const quesail::CachedObjectName &target);
 
+void navigateFromSqlEditor(MainWindow *window,
+                           const QString &profileId,
+                           const QString &database,
+                           const QString &fallbackSchema,
+                           const QString &navSchema,
+                           const QString &navObject,
+                           bool openDesign,
+                           const QString &kind);
+
 } // namespace quesail::ui

@@ -799,6 +799,13 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
     )").arg(c.bgSubtle, c.textSecondary, c.border, c.badgeProdBg, c.badgeProdFg, c.badgeStagingBg,
             c.badgeStagingFg, c.badgeTestBg, c.badgeTestFg, c.badgeDevBg, c.badgeDevFg)
         + QStringLiteral(R"(
+        QLabel[statusTone="error"] { color:%1; }
+        QLabel[statusTone="warning"] { color:%2; }
+        QLabel[statusTone="success"] { color:%3; }
+        QLabel[statusTone="info"] { color:%4; }
+        QLabel[statusTone="muted"] { color:%5; }
+    )").arg(c.danger, c.warning, c.success, c.accent, c.textMuted)
+        + QStringLiteral(R"(
         QFrame#accountBannerRow { background:transparent; border:1px solid transparent; border-radius:3px; }
         QFrame#accountBannerRow QLabel { color:%1; background:transparent; border:0; }
         QFrame#accountBannerRow[accountBannerTone="error"] { background:%2; border-color:%3; }

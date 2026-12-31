@@ -77,6 +77,7 @@ private:
     int maxRounds_ = 0;
     int roundsLeft_ = 0;
     int consecutiveErrors_ = 0;
+    int changePlanPreflightRejects_ = 0;
     bool sqlDispatched_ = false;
     bool active_ = false;
     bool requestWriteReview_ = false;
@@ -90,5 +91,11 @@ AgentToolResult runAgentChangePlanTool(const AgentScope &scope,
                                        const ConnectionProfile *runtime = nullptr,
                                        const SemanticGraph *semanticGraph = nullptr,
                                        bool isProduction = false);
+
+std::optional<AgentToolResult> preflightAgentSqlExecution(const AgentScope &scope,
+                                                          const QString &sql,
+                                                          const ConnectionProfile *runtime = nullptr,
+                                                          const SemanticGraph *semanticGraph = nullptr,
+                                                          bool isProduction = false);
 
 }

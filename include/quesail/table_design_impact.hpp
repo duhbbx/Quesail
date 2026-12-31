@@ -18,7 +18,9 @@ enum class ColumnChangeImpactKind {
     ExternalForeignKey,
     ExternalView,
     ColumnRenamePlan,
-    PartitionKey
+    PartitionKey,
+    ExternalRoutine,
+    WorkspaceScript
 };
 
 enum class ColumnChangeImpactAction {

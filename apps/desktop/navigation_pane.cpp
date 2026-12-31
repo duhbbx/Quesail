@@ -385,7 +385,11 @@ QString catalogItemTooltip(const quesail::CatalogNode &node) {
     const QString summary = health == quesail::CatalogObjectHealth::Normal ? QString{}
         : health == quesail::CatalogObjectHealth::Invalid ? (node.tableProperties.contains(QStringLiteral("invalidReason")) ? quesail::trText(QStringLiteral("对象状态无效")) : quesail::trText(QStringLiteral("对象状态无效，建议重新编译")))
         : quesail::trText(QStringLiteral("对象状态存在告警，建议检查或重新编译"));
-    QStringList parts; if (!quoted.isEmpty()) parts << quoted; if (!summary.isEmpty()) parts << summary; if (!node.detail.trimmed().isEmpty()) parts << node.detail;
+    const QString comment = [&]() {
+        QString c = node.comment.simplified();
+        return c.isEmpty() ? node.tableProperties.value(QStringLiteral("TABLE_COMMENT")).toString().simplified() : c;
+    }();
+    QStringList parts; if (!quoted.isEmpty()) parts << quoted; if (!summary.isEmpty()) parts << summary; if (!node.detail.trimmed().isEmpty()) parts << node.detail; if (!comment.isEmpty() && comment != node.detail.trimmed()) parts << comment;
     return parts.join(QLatin1Char('\n'));
 }
 
@@ -2242,7 +2246,7 @@ void NavigationPane::reconcileCatalogChildren(QTreeWidgetItem *parent, const QVe
         if (previous.comment != node.comment || previous.detail != node.detail || previous.tableProperties != node.tableProperties || previous.expandable != node.expandable)
             child->setData(0, CatalogRole, QVariant::fromValue(node));
         if (previous.expandable != node.expandable) child->setChildIndicatorPolicy(node.expandable ? QTreeWidgetItem::ShowIndicator : QTreeWidgetItem::DontShowIndicatorWhenChildless);
-        if (previous.detail != node.detail || previous.tableProperties != node.tableProperties) {
+        if (previous.comment != node.comment || previous.detail != node.detail || previous.tableProperties != node.tableProperties) {
             child->setToolTip(0, catalogItemTooltip(node));
         }
         if (previous.detail != node.detail && (node.kind == "function" || node.kind == "procedure") && !node.key.isEmpty())

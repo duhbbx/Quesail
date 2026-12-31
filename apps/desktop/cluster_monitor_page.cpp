@@ -150,7 +150,7 @@ void GenericClusterMonitorPage::buildUi() {
             this, [this](int idx) { onAutoIntervalChanged(idx); });
     bar->addWidget(intervalSelect_);
 
-    statusLabel_ = new QLabel(trText(QStringLiteral("就绪")), barCard);
+    statusLabel_ = new quesail::ui::SingleLineStatusLabel(trText(QStringLiteral("就绪")), barCard);
     statusLabel_->setProperty("muted", true);
     bar->addStretch(1);
     bar->addWidget(statusLabel_);
@@ -232,17 +232,17 @@ void GenericClusterMonitorPage::refreshAll() {
             self->busy_ = false;
             self->refreshBtn_->setEnabled(true);
             if (snap.cancelled) {
-                self->statusLabel_->setText(trText(QStringLiteral("已停止")));
+                quesail::ui::setStatusLabelText(self->statusLabel_, trText(QStringLiteral("已停止")), quesail::ui::StatusTone::Warning);
                 return;
             }
             if (!snap.fatalError.isEmpty()) {
                 ++self->consecutiveErrors_;
-                self->statusLabel_->setText(snap.fatalError);
+                quesail::ui::setStatusLabelText(self->statusLabel_, snap.fatalError, quesail::ui::StatusTone::Error);
                 if (shouldPauseMonitorAutoRefresh(true, snap.fatalError, self->consecutiveErrors_)) {
                     self->autoTimer_->stop();
                     self->intervalSelect_->setCurrentIndex(0);
-                    self->statusLabel_->setText(
-                        trText(QStringLiteral("监控已自动暂停：%1")).arg(snap.fatalError));
+                    quesail::ui::setStatusLabelText(self->statusLabel_,
+                        trText(QStringLiteral("监控已自动暂停：%1")).arg(snap.fatalError), quesail::ui::StatusTone::Error);
                 }
                 return;
             }

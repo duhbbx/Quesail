@@ -37,6 +37,8 @@ enum class EngineEventKind : quint8 {
     CapabilityCatalogUpdated = 4,
     DaemonStarted = 5,
     DaemonStopped = 6,
+    DependenciesIngested = 7,
+    ScriptIndexed = 8,
 };
 
 QString engineEventKindKey(EngineEventKind kind);
@@ -90,6 +92,18 @@ public:
     void ingestMetadataSnapshot(const MetadataSnapshot &snapshot, bool includeViewLineage = true);
     void attachStorageSnapshot(const DatabaseStorageSnapshot &snapshot);
     void attachComplianceReport(const QString &profileId, const ComplianceScanReport &report);
+    void ingestCatalogDependencies(const QString &profileId,
+                                   DatabaseKind driver,
+                                   const CatalogDependencyResult &deps,
+                                   const QString &sourceScopeKey = {});
+    void ingestSqlScript(const QString &profileId,
+                         DatabaseKind driver,
+                         const QString &database,
+                         const QString &schema,
+                         const QString &scriptId,
+                         const QString &sql);
+    void removeSqlScript(const QString &profileId, const QString &scriptId);
+    SemanticGraphStats graphStats() const;
     ChangePlan verifyChangePlan(const ChangePlanRequest &request);
     ChangePlanRepairResult verifyAndRepairChangePlan(const ChangePlanRequest &request,
                                                      const ChangePlanRepairCallback &repairFn,

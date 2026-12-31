@@ -902,11 +902,11 @@ void DataComparePane::startCompare() {
         busy_ = false; activeCancel_.reset();
         if (!out->error.isEmpty()) {
             tracked->finish({{}, out->error, {}, {}, false, {}});
-            statusLabel_->setText(QStringLiteral("比对失败")); quesail::ui::MessageDialog::warning(this, QStringLiteral("数据比对失败"), out->error); updateActionStates(); return;
+            quesail::ui::setStatusLabelText(statusLabel_, QStringLiteral("比对失败"), quesail::ui::StatusTone::Error); quesail::ui::MessageDialog::warning(this, QStringLiteral("数据比对失败"), out->error); updateActionStates(); return;
         }
         if (!out->data || out->data->cancelled || cancel->load()) {
             tracked->finish({QStringLiteral("比对已停止"), {}, {}, {}, true, {}});
-            statusLabel_->setText(QStringLiteral("比对已停止")); updateActionStates(); return;
+            quesail::ui::setStatusLabelText(statusLabel_, QStringLiteral("比对已停止"), quesail::ui::StatusTone::Warning); updateActionStates(); return;
         }
         compareResult_ = std::move(*out->data);
         diffModel_->setResult(&compareResult_);
@@ -1214,7 +1214,7 @@ void DataComparePane::applySyncSql() {
             return;
         }
         if (!out->error.isEmpty()) {
-            statusLabel_->setText(quesail::trText(QStringLiteral("同步失败（已提交 %1 条）")).arg(out->appliedStatements));
+            quesail::ui::setStatusLabelText(statusLabel_, quesail::trText(QStringLiteral("同步失败（已提交 %1 条）")).arg(out->appliedStatements), quesail::ui::StatusTone::Error);
             quesail::ui::MessageDialog::warning(
                 this, QStringLiteral("执行同步失败"),
                 quesail::trText(QStringLiteral("%1\n已提交语句：%2 条；未提交批次：%3"))

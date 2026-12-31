@@ -1553,6 +1553,48 @@ private slots:
         QCOMPARE(createResult.value(QStringLiteral("verdict")).toString(), QStringLiteral("needs_approval"));
         QVERIFY(createResult.value(QStringLiteral("rollbackReversible")).toBool());
 
+        // 5. Verify SemanticGraph RPC routes through the same live QuesailEngine instance
+        const QJsonObject scriptResp = sendRpcOverSocket(
+            socket,
+            QJsonObject{
+                {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                {QStringLiteral("id"), QStringLiteral("sg-1")},
+                {QStringLiteral("method"), QStringLiteral("engine.ingest_script")},
+                {QStringLiteral("params"), QJsonObject{
+                    {QStringLiteral("profileId"), QStringLiteral("conn-sqlite-1")},
+                    {QStringLiteral("driver"), QStringLiteral("sqlite")},
+                    {QStringLiteral("database"), dbPath},
+                    {QStringLiteral("scriptId"), QStringLiteral("tab:users_report")},
+                    {QStringLiteral("sql"), QStringLiteral("SELECT id FROM users;")},
+                }},
+            });
+        QVERIFY(scriptResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("ok")).toBool());
+
+        const QJsonObject statsResp = sendRpcOverSocket(
+            socket,
+            QJsonObject{
+                {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                {QStringLiteral("id"), QStringLiteral("sg-2")},
+                {QStringLiteral("method"), QStringLiteral("engine.graph_stats")},
+            });
+        QVERIFY(statsResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("tableCount")).toInt() >= 1);
+        QCOMPARE(statsResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("scriptCount")).toInt(), 1);
+
+        const QJsonObject impactResp = sendRpcOverSocket(
+            socket,
+            QJsonObject{
+                {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                {QStringLiteral("id"), QStringLiteral("sg-3")},
+                {QStringLiteral("method"), QStringLiteral("engine.impact")},
+                {QStringLiteral("params"), QJsonObject{
+                    {QStringLiteral("profileId"), QStringLiteral("conn-sqlite-1")},
+                    {QStringLiteral("database"), dbPath},
+                    {QStringLiteral("kind"), QStringLiteral("table")},
+                    {QStringLiteral("name"), QStringLiteral("users")},
+                }},
+            });
+        QVERIFY(impactResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("scriptCount")).toInt() >= 1);
+
         server.stop();
     }
 };

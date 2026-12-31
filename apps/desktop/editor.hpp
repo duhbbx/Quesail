@@ -13,6 +13,7 @@
 #include "editor_diagnostics.hpp"
 #include "editor_completion.hpp"
 #include "sql_workspace_usages_dialog.hpp"
+struct MetadataAvailabilityInfo;
 #include <functional>
 #include <optional>
 namespace quesail { struct CachedObjectName; struct ObjectIdentifierAtCursor; class SemanticGraph; }
@@ -231,12 +232,17 @@ public:
     void setDiagnosticContext(quesail::DatabaseKind, const QString& database={}, const QString& schema={},
                               bool calciteExtensions=false, quesail::sql::compiler::ServerVersionOptions versions = {});
     void setMetadataSyncState(const QString&);
+    void setMetadataAvailability(const MetadataAvailabilityInfo &info);
+    const MetadataAvailabilityInfo &metadataAvailability() const;
+    void showCompletionInfoBanner(const QString &message, bool attention = false);
+    void showCompletionAvailabilityBanner();
     void setCompletionMetadataPending(bool pending) { completionController_->setMetadataPending(pending); }
     void setScriptIncludeProvider(std::function<QStringList()> provider) { completionController_->setScriptIncludeProvider(std::move(provider)); }
     void setRedisKeys(QVector<QByteArray>);
     void setSearchCompletionContext(SearchCompletionContext);
     void setMetadataSnapshot(quesail::MetadataSnapshotPtr,
-                             QVector<quesail::MetadataSnapshotPtr> related = {});
+                             QVector<quesail::MetadataSnapshotPtr> related = {},
+                             bool isolateDiagnostics = false);
     void setSemanticGraph(const quesail::SemanticGraph *graph) { semanticGraph_ = graph; }
     void setHoverDdlPreviewEnabled(bool enabled) { hoverDdlPreviewEnabled_ = enabled; }
     void setLocateInNavigationEnabled(bool enabled) { canLocateInNavigation_ = enabled; }
@@ -324,6 +330,8 @@ signals:
     void sourceDocumentReplaced();
     void diagnosticsChanged();
     void diagnosticStatusChanged(const QString&);
+    void metadataAvailabilityChanged();
+    void metadataRefreshRequested();
     void multiCursorCountChanged(int count);
     void insertPairHintChanged(const QString&);
     void objectNavigationRequested(const QString& schema, const QString& object, bool openDesign,
@@ -467,6 +475,7 @@ private:
     void refreshDiagnostics();
     QString diagnosticStatus_;
     QString lastEmittedDiagnosticStatus_;
+    std::shared_ptr<MetadataAvailabilityInfo> metadataAvailability_;
     quesail::sql::compiler::ServerVersionOptions serverVersions_;
     quesail::DatabaseKind diagnosticKind_ = quesail::DatabaseKind::Unknown;
     QString diagnosticDatabase_, diagnosticSchema_;

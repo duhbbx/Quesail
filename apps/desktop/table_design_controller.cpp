@@ -6,6 +6,7 @@
 #include "quesail/query_service.hpp"
 #include "quesail/database_tools.hpp"
 #include "quesail/table_design_impact.hpp"
+#include "semantic_graph_workspace_indexer.hpp"
 #include "table_design_rename_impact.hpp"
 #include "database_job.hpp"
 
@@ -35,6 +36,9 @@ QString impactKindLabel(quesail::ColumnChangeImpactKind kind) {
     case K::ExternalForeignKey: return quesail::trText(QStringLiteral("跨表外键"));
     case K::ExternalView: return quesail::trText(QStringLiteral("依赖视图"));
     case K::ColumnRenamePlan: return quesail::trText(QStringLiteral("字段改名调度"));
+    case K::PartitionKey: return quesail::trText(QStringLiteral("分区键"));
+    case K::ExternalRoutine: return quesail::trText(QStringLiteral("存储过程"));
+    case K::WorkspaceScript: return quesail::trText(QStringLiteral("本地脚本"));
     }
     return {};
 }
@@ -224,8 +228,16 @@ TableDesignController::TableDesignController(TablePane &pane, quesail::QueryServ
             return;
         const auto profile = resolveProfile_();
         if (!profile) return;
-        const auto report = quesail::analyzeTableColumnChangeImpacts(
+        auto report = quesail::analyzeTableColumnChangeImpacts(
             profile->driver, pane_.originalDefinition(), pane_.definition());
+        if (const auto *semGraph = quesail::ui::workspaceSemanticGraphForWindow(pane_.window())) {
+            const auto colChanges = quesail::detectTableColumnChanges(
+                profile->driver, pane_.originalDefinition(), pane_.definition());
+            const auto semImpacts = quesail::desktop::collectSemanticColumnImpacts(
+                semGraph, *profile, pane_.originalDefinition(), colChanges);
+            for (int i = 0; i < int(semImpacts.size()); ++i)
+                report.impacts.push_back(semImpacts.at(i));
+        }
         if (!report.isEmpty()) {
             emit statusChanged(
                 quesail::trText(QStringLiteral("字段删除或重命名会影响 %1 个关联对象，保存时可自动同步"))
@@ -331,6 +343,13 @@ void TableDesignController::save() {
     const auto draft = pane_.definition();
     const auto colChanges = quesail::detectTableColumnChanges(profile->driver, before, draft);
     auto localReport = quesail::analyzeTableColumnChangeImpacts(profile->driver, before, draft);
+    const quesail::SemanticGraph *semGraph = quesail::ui::workspaceSemanticGraphForWindow(pane_.window());
+    if (semGraph && !colChanges.isEmpty()) {
+        const auto semImpacts = quesail::desktop::collectSemanticColumnImpacts(
+            semGraph, *profile, before, colChanges);
+        for (int i = 0; i < int(semImpacts.size()); ++i)
+            localReport.impacts.push_back(semImpacts.at(i));
+    }
 
     if (colChanges.isEmpty()) {
         proceedSave(*profile, draft);
@@ -361,7 +380,7 @@ void TableDesignController::save() {
                                       ? pane_.triggerSql->compilerMetadataSnapshot()
                                       : quesail::MetadataSnapshotPtr{};
 
-    auto handleOutcome = [guard, profileCopy, before, draft, metadataSnapshot](
+    auto handleOutcome = [guard, profileCopy, before, draft, metadataSnapshot, semGraph](
                              quesail::TableColumnImpactReport report,
                              const QVector<quesail::ColumnChangeImpact> &externalDeps,
                              bool hasCrossImpact) {
@@ -372,6 +391,7 @@ void TableDesignController::save() {
         crossInput.after = draft;
         crossInput.metadata = metadataSnapshot;
         crossInput.externalDependents = externalDeps;
+        crossInput.semanticGraph = semGraph;
         if (report.isEmpty() && !hasCrossImpact) {
             guard->proceedSave(profileCopy, draft);
             return;
@@ -428,7 +448,7 @@ void TableDesignController::save() {
         QVector<quesail::ColumnChangeImpact> externalDeps;
         bool hasCrossImpact = false;
     };
-    runDatabaseJob(&pane_, [target, profileCopy, before, draft, metadataSnapshot, changedPairs, token, checkExternal] {
+    runDatabaseJob(&pane_, [target, profileCopy, before, draft, metadataSnapshot, semGraph, changedPairs, token, checkExternal] {
         InspectResult res;
         if (checkExternal && !token->load()) {
             try {
@@ -444,6 +464,7 @@ void TableDesignController::save() {
             crossInput.after = draft;
             crossInput.metadata = metadataSnapshot;
             crossInput.externalDependents = res.externalDeps;
+            crossInput.semanticGraph = semGraph;
             const auto crossPlan = quesail::desktop::buildTableDesignCrossObjectPlan(crossInput);
             res.hasCrossImpact = quesail::desktop::hasTableDesignCrossObjectImpact(crossPlan);
         }
@@ -462,7 +483,18 @@ void TableDesignController::save() {
             extDeps = result->externalDeps;
             hasCrossImpact = result->hasCrossImpact;
             for (const auto &ext : extDeps) {
-                localReport.impacts.push_back(ext);
+                bool duplicate = false;
+                for (int i = 0; i < int(localReport.impacts.size()); ++i) {
+                    const auto &cur = localReport.impacts.at(i);
+                    if (cur.kind == ext.kind &&
+                        cur.objectName.compare(ext.objectName, Qt::CaseInsensitive) == 0 &&
+                        cur.oldColumn.compare(ext.oldColumn, Qt::CaseInsensitive) == 0) {
+                        duplicate = true;
+                        break;
+                    }
+                }
+                if (!duplicate)
+                    localReport.impacts.push_back(ext);
             }
         }
         handleOutcome(localReport, extDeps, hasCrossImpact);

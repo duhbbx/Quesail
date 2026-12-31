@@ -313,7 +313,7 @@ FederatedQueryPane::FederatedQueryPane(
     barLayout->addWidget(runButton_);
     barLayout->addWidget(stopButton_);
 
-    statusLabel_ = new QLabel(QStringLiteral("就绪：绑定至少一个 SQLite / PostgreSQL / MySQL 源表后运行查询"), queryBar);
+    statusLabel_ = new quesail::ui::SingleLineStatusLabel(QStringLiteral("就绪：绑定至少一个 SQLite / PostgreSQL / MySQL 源表后运行查询"), queryBar);
     statusLabel_->setObjectName("muted");
     barLayout->addWidget(statusLabel_, 1);
 
@@ -806,12 +806,12 @@ void FederatedQueryPane::runFederatedQuery() {
 
         if (outcome->cancelled) {
             trackedTask->finish({QStringLiteral("联邦查询已停止"), {}, {}, {}, true, {}});
-            statusLabel_->setText(QStringLiteral("联邦查询已停止"));
+            quesail::ui::setStatusLabelText(statusLabel_, QStringLiteral("联邦查询已停止"), quesail::ui::StatusTone::Warning);
             return;
         }
         if (!outcome->error.isEmpty()) {
             trackedTask->finish({{}, outcome->error, {}, {}, false, {}});
-            statusLabel_->setText(quesail::trText(QStringLiteral("查询失败：%1")).arg(outcome->error.section(QLatin1Char('\n'), 0, 0)));
+            quesail::ui::setStatusLabelText(statusLabel_, quesail::trText(QStringLiteral("查询失败：%1")).arg(outcome->error.section(QLatin1Char('\n'), 0, 0)), quesail::ui::StatusTone::Error);
             quesail::ui::MessageDialog::warning(this, QStringLiteral("联邦查询失败"), outcome->error);
             return;
         }

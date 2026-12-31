@@ -7,6 +7,7 @@ set(quesail_desktop_ui_sources
     apps/desktop/git_repo_registry.cpp
     apps/desktop/saved_sql_target_store.cpp
     apps/desktop/chrome_buttons.cpp
+    apps/desktop/diagnostic_card.cpp
     apps/desktop/context_select.cpp
     apps/desktop/editor_perf_helpers.cpp
     apps/desktop/env_watermark_overlay.cpp
@@ -117,10 +118,12 @@ if(QUESAIL_ENABLE_PCH)
 endif()
 
 set(quesail_desktop_editor_sources
+    apps/desktop/bi_dashboard_dialogs.cpp
     apps/desktop/bi_dashboard_pane.cpp
     apps/desktop/cell_inspector_drawer.cpp
     apps/desktop/cell_inspector_smart_tabs.cpp
     apps/desktop/geo_preview_widget.cpp
+    apps/desktop/chart_painter.cpp
     apps/desktop/chart_view_widget.cpp
     apps/desktop/editor.cpp
     apps/desktop/editor_multicursor.cpp
@@ -385,6 +388,7 @@ set(quesail_desktop_library_sources
     apps/desktop/cql_index_dialog.cpp
     apps/desktop/cql_table_dialog.cpp
     apps/desktop/data_generator_pane.cpp
+    apps/desktop/data_generator_rule_helpers.cpp
     apps/desktop/data_grid_model.cpp
     apps/desktop/data_pane.cpp
     apps/desktop/data_pane_enhancements.cpp
@@ -458,6 +462,7 @@ set(quesail_desktop_library_sources
     apps/desktop/dba_health_report_pane.cpp
     apps/desktop/dba_health_report_dialog.cpp
     apps/desktop/database_storage_monitor.cpp
+    apps/desktop/semantic_graph_workspace_indexer.cpp
     apps/desktop/database_storage_pane.cpp
     apps/desktop/storage_waste_pane.cpp
     apps/desktop/pii_compliance_pane.cpp

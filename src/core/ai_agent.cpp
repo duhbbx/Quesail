@@ -176,6 +176,39 @@ AgentToolResult runAgentChangePlanTool(const AgentScope &scope,
     return {plan.toJson(), {}, {}};
 }
 
+std::optional<AgentToolResult> preflightAgentSqlExecution(const AgentScope &scope,
+                                                          const QString &sql,
+                                                          const ConnectionProfile *runtime,
+                                                          const SemanticGraph *semanticGraph,
+                                                          bool isProduction) {
+    if (sql.trimmed().isEmpty())
+        return std::nullopt;
+    ChangePlanRequest req;
+    req.profileId = scope.connection;
+    req.driver = runtime ? runtime->driver : DatabaseKind::PostgreSQL;
+    req.database = scope.database;
+    req.schema = scope.schema;
+    req.sql = sql;
+    req.permission = AgentPermission::FullAccess;
+    req.isProduction = isProduction;
+    req.requireWriteConfirmation = true;
+    req.semanticGraph = semanticGraph;
+    req.verifyObjectsExistInGraph = (semanticGraph != nullptr);
+    const ChangePlan plan = verifyChangePlan(req);
+    if (plan.compilerPassed && (semanticGraph == nullptr || plan.semanticPassed))
+        return std::nullopt;
+    QStringList diags;
+    for (int i = 0; i < int(plan.diagnostics.size()) && diags.size() < 4; ++i) {
+        const auto &d = plan.diagnostics.at(i);
+        if (d.severity == ChangePlanDiagSeverity::Error)
+            diags.append(QStringLiteral("[%1] %2").arg(d.stage, d.message));
+    }
+    const QString message = diags.isEmpty()
+        ? QStringLiteral("ChangePlan preflight failed. Fix SQL syntax or object names before executing.")
+        : QStringLiteral("ChangePlan preflight rejected SQL (no database query executed): %1").arg(diags.join(QStringLiteral("; ")));
+    return AgentToolResult{plan.toJson(), QStringLiteral("SQL_PREFLIGHT_REJECTED"), message};
+}
+
 AiAgent::AiAgent(QObject *parent) : QObject(parent), client_(new AiCompletion(this)) {
     connect(client_, &AiCompletion::retryScheduled, this, &AiAgent::retryScheduled);
     connect(client_, &AiCompletion::replied, this, &AiAgent::receive);
@@ -234,6 +267,8 @@ void AiAgent::start(const QString &workspace, const AgentScope &scope, const AiM
     originalMessages_ = messages_.size();
     maxRounds_ = std::clamp(rounds, 1, aiMaxToolRounds);
     roundsLeft_ = maxRounds_;
+    consecutiveErrors_ = 0;
+    changePlanPreflightRejects_ = 0;
     inputTokens_ = outputTokens_ = 0;
     estimatedUsage_ = false;
     active_ = true;
@@ -483,6 +518,18 @@ void AiAgent::receive(const QJsonObject &message) {
             sendNext();
             return;
         }
+        if (changePlanPreflightRejects_ < 2) {
+            if (auto rejected = preflightAgentSqlExecution(scope_, sql, runtime_ ? &*runtime_ : nullptr,
+                                                           semanticGraph_, isProduction_)) {
+                ++changePlanPreflightRejects_;
+                emit toolProgress(quesail::trText(QStringLiteral("预检失败")));
+                appendToolResult(call.id, executeSqlTool, *rejected);
+                const bool trimmed = compactRejectedSqlAttempts(true);
+                sendNext(trimmed);
+                return;
+            }
+        }
+        changePlanPreflightRejects_ = 0;
         pendingSqlCall_ = call.id;
         const auto execute = executeSql_;
         const QPointer<AiAgent> self(this);

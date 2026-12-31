@@ -169,6 +169,7 @@ signals:
     void tableDesignCompleted(QString requestId,quesail::TableDesignResult result);
     void objectDetailsCompleted(QString requestId, quesail::CatalogObjectDetails);
     void objectDependenciesCompleted(QString requestId, quesail::CatalogDependencyResult);
+    void objectDependenciesCaptured(QString profileId, quesail::DatabaseKind driver, quesail::CatalogDependencyResult);
     void objectChangeCompleted(QString requestId, quesail::CatalogObjectChangeResult);
     void innoDbTransportInspected(QString requestId, quesail::InnoDbTransportState);
     void innoDbTransportCompleted(QString requestId, quesail::InnoDbTransportResult);

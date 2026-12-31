@@ -170,7 +170,7 @@ OpsScriptDialog::OpsScriptDialog(const quesail::ConnectionProfile &profile,
     progressBar_->setValue(0);
     progressBar_->setMaximumWidth(220);
 
-    statusLabel_ = new QLabel(quesail::trText(QStringLiteral("就绪")), this);
+    statusLabel_ = new quesail::ui::SingleLineStatusLabel(quesail::trText(QStringLiteral("就绪")), this);
     statusLabel_->setObjectName(QStringLiteral("opsScriptStatus"));
     statusLabel_->setTextFormat(Qt::PlainText);
 
@@ -345,7 +345,7 @@ void OpsScriptDialog::startExecution() {
         return;
     rebuildPlan(true);
     if (!currentPlan_.ok) {
-        statusLabel_->setText(quesail::trText(QStringLiteral("脚本解析存在错误，请查看包含树与诊断")));
+        quesail::ui::setStatusLabelText(statusLabel_, quesail::trText(QStringLiteral("脚本解析存在错误，请查看包含树与诊断")), quesail::ui::StatusTone::Error);
         return;
     }
 

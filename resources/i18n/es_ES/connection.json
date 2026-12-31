@@ -533,6 +533,7 @@
     "导出隧道脚本": "Exportar script de túnel",
     "将删除整个 Dolt 仓库，影响所有分支、提交历史和数据。目标会话会关闭，本地标签和草稿会保留。": "Se eliminará todo el repositorio Dolt, lo que afectará a todas las ramas, el historial de commits y los datos. Las sesiones en el destino se cerrarán; las pestañas y borradores locales se conservarán.",
     "将删除此 Schema 及其中对象。发现其他 Schema 中的目录依赖时，应用会停止。操作需要 Db2 的 ADMIN_DROP_SCHEMA 权限和 SYSTOOLSPACE 表空间。": "Esto eliminará este esquema y sus objetos. Si se encuentran dependencias de catálogo en otros esquemas, la operación se detendrá. Requiere el privilegio ADMIN_DROP_SCHEMA de Db2 y el tablespace SYSTOOLSPACE.",
+    "将删除此 Schema 及其中对象。发现范围外的依赖后回滚操作。": "Este esquema y sus objetos se eliminarán. Se revertirá si se encuentran dependencias fuera del alcance.",
     "将删除此 Schema 及其中的对象。其他 Schema 中引用这些对象的视图可能失效。": "Se eliminarán este esquema y los objetos que contiene. Las vistas de otros esquemas que hagan referencia a estos objetos pueden quedar invalidadas.",
     "将删除此 Schema 及其对象。发现范围外的依赖后回滚操作。": "Se eliminarán este esquema y sus objetos. La operación se revertirá si se detectan dependencias fuera del ámbito.",
     "将删除此命名空间及其中对象。存在引用其主键或唯一键的外键时，Snowflake 会拒绝删除。": "Se eliminarán este espacio de nombres y los objetos que contiene. Snowflake rechazará la eliminación si hay claves foráneas que hagan referencia a sus claves primarias o únicas.",

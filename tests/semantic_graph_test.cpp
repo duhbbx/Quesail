@@ -533,6 +533,147 @@ private slots:
         QVERIFY(capped.truncated);
         QCOMPARE(int(capped.contextNodes.size()), 1);
     }
+
+    void ingestMetadataSnapshotAutoExtractsViewLineageAndRoutineRefs() {
+        SemanticGraph graph;
+        MetadataSnapshot snap = makeSampleSnapshot(QStringLiteral("p1"), QStringLiteral("scope:p1:auto"), true);
+
+        MetadataObject v1;
+        v1.kind = QStringLiteral("view");
+        v1.name = QStringLiteral("v_user_emails");
+        v1.definition = QStringLiteral("SELECT id AS uid, email FROM users");
+        snap.objects.append(v1);
+
+        MetadataObject fn;
+        fn.kind = QStringLiteral("function");
+        fn.name = QStringLiteral("fn_audit_users");
+        fn.definition = QStringLiteral("BEGIN SELECT uid FROM v_user_emails; END");
+        snap.objects.append(fn);
+
+        graph.ingestMetadataSnapshot(snap);
+
+        EntityId vEmail;
+        vEmail.profileId = QStringLiteral("p1");
+        vEmail.database = QStringLiteral("app_db");
+        vEmail.schema = QStringLiteral("public");
+        vEmail.kind = EntityKind::Column;
+        vEmail.name = QStringLiteral("v_user_emails");
+        vEmail.column = QStringLiteral("email");
+        const QVector<EntityId> origins = graph.traceViewColumnOrigins(vEmail, 4);
+        QCOMPARE(int(origins.size()), 1);
+        QCOMPARE(origins.at(0).name, QStringLiteral("users"));
+        QCOMPARE(origins.at(0).column, QStringLiteral("email"));
+
+        EntityId fnId;
+        fnId.profileId = QStringLiteral("p1");
+        fnId.database = QStringLiteral("app_db");
+        fnId.schema = QStringLiteral("public");
+        fnId.kind = EntityKind::Routine;
+        fnId.name = QStringLiteral("fn_audit_users");
+        const auto routineRefs = graph.outgoingEdges(fnId, SemanticEdgeKind::RoutineReference);
+        QCOMPARE(int(routineRefs.size()), 1);
+    }
+
+    void columnDropImpactPropagatesThroughViewsRoutinesAndColumnAwareScripts() {
+        SemanticGraph graph;
+        MetadataSnapshot snap = makeSampleSnapshot(QStringLiteral("p1"), QStringLiteral("scope:p1:col"), false);
+        MetadataObject v1;
+        v1.kind = QStringLiteral("view");
+        v1.name = QStringLiteral("v_active_users");
+        v1.definition = QStringLiteral("SELECT id AS uid, email FROM users");
+        snap.objects.append(v1);
+        MetadataObject v2;
+        v2.kind = QStringLiteral("view");
+        v2.name = QStringLiteral("v_report_users");
+        v2.definition = QStringLiteral("SELECT uid, email FROM v_active_users");
+        snap.objects.append(v2);
+        graph.ingestMetadataSnapshot(snap);
+
+        EntityId v2Id;
+        v2Id.profileId = QStringLiteral("p1");
+        v2Id.database = QStringLiteral("app_db");
+        v2Id.schema = QStringLiteral("public");
+        v2Id.kind = EntityKind::View;
+        v2Id.name = QStringLiteral("v_report_users");
+        EntityId fnId = v2Id;
+        fnId.kind = EntityKind::Routine;
+        fnId.name = QStringLiteral("fn_export_report");
+        graph.addEdge(fnId, v2Id, SemanticEdgeKind::RoutineReference);
+
+        DatabaseStorageSnapshot st;
+        st.profileId = QStringLiteral("p1");
+        st.databaseScope = QStringLiteral("app_db");
+        st.schemaScope = QStringLiteral("public");
+        StorageUsageItem item;
+        item.database = QStringLiteral("app_db");
+        item.schema = QStringLiteral("public");
+        item.name = QStringLiteral("users");
+        item.totalBytes = 16384;
+        item.estimatedRows = 250;
+        st.tables.append(item);
+        graph.attachStorageSnapshot(st);
+
+        ComplianceScanReport pii;
+        pii.database = QStringLiteral("app_db");
+        pii.schema = QStringLiteral("public");
+        ComplianceFinding f;
+        f.schema = QStringLiteral("public");
+        f.table = QStringLiteral("users");
+        f.column = QStringLiteral("email");
+        f.kind = ComplianceFindingKind::Email;
+        f.risk = ComplianceRiskLevel::High;
+        f.matchedRows = 15;
+        pii.findings.append(f);
+        graph.attachComplianceReport(QStringLiteral("p1"), pii);
+
+        graph.ingestSqlScript(QStringLiteral("p1"), DatabaseKind::PostgreSQL,
+                              QStringLiteral("app_db"), QStringLiteral("public"),
+                              QStringLiteral("email_blast.sql"),
+                              QStringLiteral("SELECT email FROM users WHERE email IS NOT NULL"));
+        graph.ingestSqlScript(QStringLiteral("p1"), DatabaseKind::PostgreSQL,
+                              QStringLiteral("app_db"), QStringLiteral("public"),
+                              QStringLiteral("id_only.sql"),
+                              QStringLiteral("SELECT id FROM users"));
+
+        EntityId emailCol = tableId(QStringLiteral("p1"), QStringLiteral("app_db"), QStringLiteral("public"), QStringLiteral("users"));
+        emailCol.kind = EntityKind::Column;
+        emailCol.column = QStringLiteral("email");
+
+        const SemanticImpactReport report = computeSemanticDropImpact(graph, emailCol, 4, 64);
+        QVERIFY(report.targetStorage.present);
+        QCOMPARE(report.targetStorage.totalBytes, qint64(16384));
+        QVERIFY(report.targetGovernance.present);
+        QCOMPARE(report.targetGovernance.highestRisk, GovernanceSensitivity::High);
+        QCOMPARE(report.viewCount, 2);
+        QCOMPARE(report.routineCount, 1);
+        QCOMPARE(report.scriptCount, 1);
+
+        QSet<QString> names;
+        for (int i = 0; i < int(report.affected.size()); ++i)
+            names.insert(report.affected.at(i).entity.name);
+        QVERIFY(names.contains(QStringLiteral("v_active_users")));
+        QVERIFY(names.contains(QStringLiteral("v_report_users")));
+        QVERIFY(names.contains(QStringLiteral("fn_export_report")));
+        QVERIFY(names.contains(QStringLiteral("email_blast.sql")));
+        QVERIFY(!names.contains(QStringLiteral("id_only.sql")));
+
+        const QStringList scripts = graph.listScripts(QStringLiteral("p1"));
+        QCOMPARE(int(scripts.size()), 2);
+
+        const SemanticGraphStats stStats = graph.stats();
+        QVERIFY(stStats.tableCount >= 1);
+        QVERIFY(stStats.viewCount >= 2);
+        QVERIFY(stStats.scriptCount == 2);
+        QVERIFY(stStats.scriptEdgeCount >= 4);
+        QVERIFY(stStats.storageCoveredNodes >= 1);
+        QVERIFY(stStats.governanceCoveredNodes >= 2);
+        QVERIFY(stStats.lookupCount > 0);
+        QVERIFY(stStats.lookupHits > 0);
+        QVERIFY(stStats.impactQueryCount == 1);
+
+        const quint64 revBeforeEvict = graph.revision();
+        QVERIFY(graph.evictScope(QStringLiteral("scope:p1:col")) > revBeforeEvict);
+    }
 };
 
 QTEST_MAIN(SemanticGraphTest)

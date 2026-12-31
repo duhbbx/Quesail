@@ -8,6 +8,7 @@
 #include <QApplication>
 #include <QEvent>
 #include <QFontMetrics>
+#include <QFontMetricsF>
 #include <QHeaderView>
 #include <QItemSelectionModel>
 #include <QPainter>
@@ -15,6 +16,7 @@
 #include <QScrollBar>
 #include <QStandardItemModel>
 #include <QStyledItemDelegate>
+#include <cmath>
 
 namespace {
 
@@ -140,6 +142,12 @@ int completionNameWidth(const QString &label, const QFontMetrics &normal, const 
     return qMax(normal.horizontalAdvance(label), bold.horizontalAdvance(label)) + 4;
 }
 
+int measuredTextAdvance(const QFont &font, const QString &text, QPaintDevice *device = nullptr) {
+    if (text.isEmpty()) return 0;
+    const QFontMetricsF fm = device ? QFontMetricsF(font, device) : QFontMetricsF(font);
+    return int(std::ceil(fm.horizontalAdvance(text))) + 4;
+}
+
 class CompletionRowDelegate final : public QStyledItemDelegate {
 public:
     explicit CompletionRowDelegate(SqlCompletionPopup *popup)
@@ -212,8 +220,7 @@ public:
             QFont tagFont = popup_->font();
             tagFont.setPixelSize(10);
             tagFont.setWeight(QFont::Medium);
-            const QFontMetrics tagMetrics(tagFont);
-            const int tagWidth = tagMetrics.horizontalAdvance(kindLabel) + 12;
+            const int tagWidth = measuredTextAdvance(tagFont, kindLabel, painter->device()) + 10;
             if (tagWidth + 8 + nameWidth <= contentRight - contentLeft) {
                 const int tagHeight = 18;
                 const QRect tagRect(contentRight - tagWidth, centerY - tagHeight / 2, tagWidth, tagHeight);
@@ -230,8 +237,9 @@ public:
         const QString detailRaw = quesail::desktop::localizeCompletionDetail(
             index.data(CompletionDetailRole).toString().simplified());
         const QString commentRaw = index.data(CompletionCommentRole).toString().simplified();
+        const QString sep = QStringLiteral(" · ");
         const QString secondary = !commentRaw.isEmpty() && !detailRaw.isEmpty()
-            ? commentRaw + QStringLiteral(" · ") + detailRaw
+            ? commentRaw + sep + detailRaw
             : (!commentRaw.isEmpty() ? commentRaw : detailRaw);
 
         const int availableWidth = qMax(0, contentRight - contentLeft);
@@ -241,16 +249,56 @@ public:
         if (!secondary.isEmpty() && availableWidth > 140) {
             QFont detailFont = popup_->font();
             detailFont.setPixelSize(11);
-            const QFontMetrics detailMetrics(detailFont);
+            const QFontMetrics detailMetrics(detailFont, painter->device());
             const int maxDetailWidth = availableWidth - qMax(80, nameWidth) - 10;
             if (maxDetailWidth >= 48) {
-                const int detailWidth = qMin(maxDetailWidth, detailMetrics.horizontalAdvance(secondary));
-                const QRect detailRect(contentRight - detailWidth, row.top(), detailWidth, row.height());
                 painter->setFont(detailFont);
-                painter->setPen(QColor(selected ? c.textSecondary : c.textMuted));
-                painter->drawText(detailRect, Qt::AlignRight | Qt::AlignVCenter,
-                                  detailMetrics.elidedText(secondary, Qt::ElideRight, detailWidth));
-                labelWidth = qMax(0, detailRect.left() - 10 - contentLeft);
+                const QColor commentColor(selected ? c.textSelected : c.textSecondary);
+                const QColor detailColor(selected ? c.textSecondary : c.textMuted);
+                if (!commentRaw.isEmpty() && !detailRaw.isEmpty()) {
+                    const QString sepDetailText = sep + detailRaw;
+                    const int sepDetailWidth = measuredTextAdvance(detailFont, sepDetailText, painter->device());
+                    const int totalWidth = measuredTextAdvance(detailFont, secondary, painter->device());
+                    if (totalWidth <= maxDetailWidth) {
+                        painter->setPen(detailColor);
+                        painter->drawText(QRect(contentRight - sepDetailWidth, row.top(), sepDetailWidth, row.height()),
+                                          Qt::AlignRight | Qt::AlignVCenter, sepDetailText);
+                        const int commentWidth = totalWidth - sepDetailWidth;
+                        painter->setPen(commentColor);
+                        painter->drawText(QRect(contentRight - totalWidth, row.top(), commentWidth, row.height()),
+                                          Qt::AlignRight | Qt::AlignVCenter, commentRaw);
+                        labelWidth = qMax(0, contentRight - totalWidth - 10 - contentLeft);
+                    } else if (sepDetailWidth < maxDetailWidth - 36) {
+                        painter->setPen(detailColor);
+                        painter->drawText(QRect(contentRight - sepDetailWidth, row.top(), sepDetailWidth, row.height()),
+                                          Qt::AlignRight | Qt::AlignVCenter, sepDetailText);
+                        const int commentAvail = maxDetailWidth - sepDetailWidth;
+                        painter->setPen(commentColor);
+                        painter->drawText(QRect(contentRight - maxDetailWidth, row.top(), commentAvail, row.height()),
+                                          Qt::AlignRight | Qt::AlignVCenter,
+                                          detailMetrics.elidedText(commentRaw, Qt::ElideRight, commentAvail));
+                        labelWidth = qMax(0, contentRight - maxDetailWidth - 10 - contentLeft);
+                    } else {
+                        painter->setPen(detailColor);
+                        painter->drawText(QRect(contentRight - maxDetailWidth, row.top(), maxDetailWidth, row.height()),
+                                          Qt::AlignRight | Qt::AlignVCenter,
+                                          detailMetrics.elidedText(secondary, Qt::ElideRight, maxDetailWidth));
+                        labelWidth = qMax(0, contentRight - maxDetailWidth - 10 - contentLeft);
+                    }
+                } else {
+                    const int neededWidth = measuredTextAdvance(detailFont, secondary, painter->device());
+                    painter->setPen(!commentRaw.isEmpty() ? commentColor : detailColor);
+                    if (neededWidth <= maxDetailWidth) {
+                        painter->drawText(QRect(contentRight - neededWidth, row.top(), neededWidth, row.height()),
+                                          Qt::AlignRight | Qt::AlignVCenter, secondary);
+                        labelWidth = qMax(0, contentRight - neededWidth - 10 - contentLeft);
+                    } else {
+                        painter->drawText(QRect(contentRight - maxDetailWidth, row.top(), maxDetailWidth, row.height()),
+                                          Qt::AlignRight | Qt::AlignVCenter,
+                                          detailMetrics.elidedText(secondary, Qt::ElideRight, maxDetailWidth));
+                        labelWidth = qMax(0, contentRight - maxDetailWidth - 10 - contentLeft);
+                    }
+                }
             }
         }
 
@@ -392,6 +440,15 @@ void SqlCompletionPopup::setLoadingText(const QString &text) {
     if (isVisible()) update();
 }
 
+void SqlCompletionPopup::setMetadataHint(const QString &hint, bool attention) {
+    if (metadataHint_ == hint && metadataAttention_ == attention)
+        return;
+    metadataHint_ = hint;
+    metadataAttention_ = attention;
+    if (isVisible())
+        update();
+}
+
 void SqlCompletionPopup::setShowFooter(bool show) {
     if (showFooter_ == show)
         return;
@@ -427,11 +484,9 @@ int SqlCompletionPopup::preferredWidth(int maxWidth) const {
     const QFontMetrics boldMetrics(boldSql);
     QFont uiFont = font();
     uiFont.setPixelSize(11);
-    const QFontMetrics uiMetrics(uiFont);
     QFont tagFont = font();
     tagFont.setPixelSize(10);
     tagFont.setWeight(QFont::Medium);
-    const QFontMetrics tagMetrics(tagFont);
 
     int needed = 380;
     int nameBound = 680;
@@ -448,13 +503,15 @@ int SqlCompletionPopup::preferredWidth(int maxWidth) const {
 
         // Left margins + badge(18) + gap(9) + label + right padding + scroll margin.
         int rowWidth = 4 + 4 + 9 + 18 + 9 + completionNameWidth(label, sqlMetrics, boldMetrics) + 22 + 14;
-        // Allow a long column to widen the popup, but never a long comment.
+        // Allow a long column to widen the popup, and allow comments enough room.
         if (idx.data(CompletionKindRole).toString() == QLatin1String("column"))
             nameBound = qMax(nameBound, qMin(960, rowWidth));
+        if (!comment.isEmpty())
+            nameBound = qMax(nameBound, 760);
         if (!kindLabel.isEmpty())
-            rowWidth += tagMetrics.horizontalAdvance(kindLabel) + 12 + 10;
+            rowWidth += measuredTextAdvance(tagFont, kindLabel) + 10 + 10;
         if (!secondary.isEmpty())
-            rowWidth += qMin(250, uiMetrics.horizontalAdvance(secondary)) + 16;
+            rowWidth += qMin(360, measuredTextAdvance(uiFont, secondary)) + 18;
         needed = qMax(needed, rowWidth);
     }
     const int minBound = qMin(420, maxWidth);
@@ -516,7 +573,7 @@ void SqlCompletionPopup::paintCard() {
         QFont footerFont = font();
         footerFont.setPixelSize(11);
         painter.setFont(footerFont);
-        const QFontMetrics fm(footerFont);
+        const QFontMetrics fm(footerFont, this);
 
         QString hint;
         if (width() >= 360)
@@ -528,7 +585,7 @@ void SqlCompletionPopup::paintCard() {
         const int rightPad = 11;
         int infoRight = width() - rightPad;
         if (!hint.isEmpty()) {
-            const int hintWidth = fm.horizontalAdvance(hint);
+            const int hintWidth = measuredTextAdvance(footerFont, hint, this);
             painter.setPen(QColor(c.textMuted));
             painter.drawText(QRect(width() - rightPad - hintWidth, int(footerRect.top()),
                                    hintWidth, footerHeight_),
@@ -538,20 +595,34 @@ void SqlCompletionPopup::paintCard() {
 
         const QModelIndex current = currentIndex();
         QString info = loadingText_;
+        bool useAttentionColor = false;
+        bool useMutedColor = false;
+        if (info.isEmpty() && metadataAttention_ && !metadataHint_.isEmpty()) {
+            info = metadataHint_;
+            useAttentionColor = true;
+        }
         if (info.isEmpty() && current.isValid()) {
             info = current.data(CompletionCommentRole).toString().simplified();
-            if (info.isEmpty())
-                info = quesail::desktop::localizeCompletionDetail(
-                    current.data(CompletionDetailRole).toString().simplified());
+        }
+        if (info.isEmpty() && !metadataHint_.isEmpty()) {
+            info = metadataHint_;
+            useMutedColor = true;
+        }
+        if (info.isEmpty() && current.isValid()) {
+            info = quesail::desktop::localizeCompletionDetail(
+                current.data(CompletionDetailRole).toString().simplified());
         }
         if (info.isEmpty())
             info = status_;
         if (!info.isEmpty() && infoRight > leftPad + 20) {
             const int maxInfoWidth = infoRight - leftPad;
-            painter.setPen(QColor(c.textSecondary));
+            const QString drawnInfo = measuredTextAdvance(footerFont, info, this) > maxInfoWidth
+                ? fm.elidedText(info, Qt::ElideRight, maxInfoWidth)
+                : info;
+            painter.setPen(QColor(useAttentionColor ? c.warning : (useMutedColor ? c.textMuted : c.textSecondary)));
             painter.drawText(QRect(leftPad, int(footerRect.top()), maxInfoWidth, footerHeight_),
                              Qt::AlignLeft | Qt::AlignVCenter,
-                             fm.elidedText(info, Qt::ElideRight, maxInfoWidth));
+                             drawnInfo);
         }
         painter.restore();
     }

@@ -9,6 +9,10 @@
 
 class QWidget;
 
+namespace quesail {
+class SemanticGraph;
+}
+
 namespace quesail::desktop {
 
 struct TableDesignCrossObjectInput {
@@ -19,7 +23,14 @@ struct TableDesignCrossObjectInput {
   QVector<quesail::ColumnChangeImpact> externalDependents;
   QString gitRepoRoot;
   QString lineageCachePath;
+  const quesail::SemanticGraph *semanticGraph = nullptr;
 };
+
+QVector<quesail::ColumnChangeImpact> collectSemanticColumnImpacts(
+    const quesail::SemanticGraph *graph,
+    const quesail::ConnectionProfile &profile,
+    const quesail::TableDefinition &before,
+    const QVector<quesail::ColumnChangeSpec> &changes);
 
 quesail::sql::compiler::RefactoringPlan buildTableDesignCrossObjectPlan(
     const TableDesignCrossObjectInput &input);

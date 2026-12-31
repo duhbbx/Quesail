@@ -352,7 +352,7 @@ void StorageWastePane::buildUi() {
     progressBar_->setValue(0);
     progressBar_->setFixedWidth(120);
     progressBar_->setTextVisible(false);
-    statusLabel_ = new QLabel(quesail::trText(QStringLiteral("就绪：仅执行只读元数据与有界采样查询")), topCard_);
+    statusLabel_ = new quesail::ui::SingleLineStatusLabel(quesail::trText(QStringLiteral("就绪：仅执行只读元数据与有界采样查询")), topCard_);
     row2->addWidget(progressBar_);
     row2->addWidget(statusLabel_);
     topLay->addLayout(row2);
@@ -626,9 +626,9 @@ void StorageWastePane::finishScanOnGui(const quesail::StorageWasteReport &report
     progressBar_->setValue(report.error.isEmpty() ? 100 : 0);
 
     if (report.cancelled) {
-        statusLabel_->setText(quesail::trText(QStringLiteral("扫描已取消")));
+        quesail::ui::setStatusLabelText(statusLabel_, quesail::trText(QStringLiteral("扫描已取消")), quesail::ui::StatusTone::Warning);
     } else if (!report.error.isEmpty()) {
-        statusLabel_->setText(quesail::trText(QStringLiteral("扫描失败：%1")).arg(report.error));
+        quesail::ui::setStatusLabelText(statusLabel_, quesail::trText(QStringLiteral("扫描失败：%1")).arg(report.error), quesail::ui::StatusTone::Error);
     } else {
         lastReport_ = report;
         const int catVal = categoryFilter_->currentData().toInt();

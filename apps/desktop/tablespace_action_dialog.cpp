@@ -625,7 +625,7 @@ void TablespaceActionDialog::buildUi() {
     // Footer
     auto *footer = new QHBoxLayout;
     footer->setSpacing(8);
-    statusLabel_ = new QLabel(quesail::trText(QStringLiteral("就绪")), this);
+    statusLabel_ = new quesail::ui::SingleLineStatusLabel(quesail::trText(QStringLiteral("就绪")), this);
     statusLabel_->setWordWrap(true);
     stopBtn_ = new PushButton(quesail::trText(QStringLiteral("停止")), this);
     stopBtn_->setVisible(false);
@@ -1086,7 +1086,7 @@ void TablespaceActionDialog::submitAction() {
             self->setWorking(false);
             if (!err.isEmpty()) {
                 self->showInlineError(err);
-                self->statusLabel_->setText(quesail::trText(QStringLiteral("执行失败")));
+                quesail::ui::setStatusLabelText(self->statusLabel_, quesail::trText(QStringLiteral("执行失败")), quesail::ui::StatusTone::Error);
                 return;
             }
             emit self->applied(resultName, req.action);

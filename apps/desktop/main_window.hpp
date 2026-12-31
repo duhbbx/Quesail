@@ -107,12 +107,10 @@ void openCnPgToolsPane(MainWindow *, const quesail::ConnectionProfile &, int);
 void openDbaLiveMonitorPane(MainWindow *, const quesail::ConnectionProfile &);
 void openDbaHealthReportPane(MainWindow *, const quesail::ConnectionProfile &);
 void openAndLocateObjectInNavigation(MainWindow *, const QString &, const quesail::CachedObjectName &);
+void navigateFromSqlEditor(MainWindow *, const QString &, const QString &, const QString &, const QString &, const QString &, bool, const QString &);
 void installDatabaseStorageMonitor(MainWindow *);
 void openPiiCompliancePane(MainWindow *);
-AppLockController *installMainWindowAppLock(MainWindow *);
-void syncMainWindowAppLock(MainWindow *);
-void appendAppLockMenuActions(QMenu *, MainWindow *);
-void handleMainWindowAppLockShutdown(MainWindow *);
+struct MainWindowAppLockBridge;
 }
 class MainWindow final : public QMainWindow {
     Q_OBJECT
@@ -126,13 +124,12 @@ class MainWindow final : public QMainWindow {
     friend void quesail::ui::openDbaLiveMonitorPane(MainWindow *, const quesail::ConnectionProfile &);
     friend void quesail::ui::openDbaHealthReportPane(MainWindow *, const quesail::ConnectionProfile &);
     friend void quesail::ui::openAndLocateObjectInNavigation(MainWindow *, const QString &, const quesail::CachedObjectName &);
+    friend void quesail::ui::navigateFromSqlEditor(MainWindow *, const QString &, const QString &, const QString &, const QString &, const QString &, bool, const QString &);
     friend void quesail::ui::installDatabaseStorageMonitor(MainWindow *);
     friend void quesail::ui::openPiiCompliancePane(MainWindow *);
-    friend quesail::ui::AppLockController *quesail::ui::installMainWindowAppLock(MainWindow *);
-    friend void quesail::ui::syncMainWindowAppLock(MainWindow *);
-    friend void quesail::ui::appendAppLockMenuActions(QMenu *, MainWindow *);
-    friend void quesail::ui::handleMainWindowAppLockShutdown(MainWindow *);
+    friend struct quesail::ui::MainWindowAppLockBridge;
     friend class UiTest;
+    friend class ClusterSupportTest;
     friend class DesktopTrack1SecurityTest;
     friend class ThemeSystemTest;
     friend class FileOpenTest;

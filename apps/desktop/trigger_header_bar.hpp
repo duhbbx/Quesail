@@ -6,6 +6,7 @@
 #include <QWidget>
 
 class QCheckBox;
+class QGridLayout;
 class QLabel;
 class QSpinBox;
 class QToolButton;
@@ -51,6 +52,8 @@ protected:
 private:
     quesail::TriggerHeaderSpec currentSpec(const QString &bodyText) const;
     void applyCapabilitiesVisibility();
+    void rebuildGridLayout();
+    void updateCollapseButtonText();
     void applyThemeStyle();
     void syncControlsFromSpec(const quesail::TriggerHeaderSpec &spec);
     void onHeaderControlEdited();
@@ -77,6 +80,7 @@ private:
 
     QWidget *topRow_ = nullptr;
     QWidget *formContainer_ = nullptr;
+    QGridLayout *grid_ = nullptr;
     QWidget *tableEventWrap_ = nullptr;
     QWidget *dbEventWrap_ = nullptr;
     QWidget *previewRow_ = nullptr;
