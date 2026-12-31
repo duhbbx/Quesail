@@ -47,9 +47,18 @@ const EngineRegistry &EngineRegistry::instance() {
     static EngineRegistry registry = [] {
         initQuesailEnginesResource();
         EngineRegistry r;
-        QString err;
-        if (!r.loadManifestResource(QStringLiteral(":/engines/postgres_family.json"), &err))
-            r.loadErrors_.append(err);
+        const QStringList packs{
+            QStringLiteral(":/engines/postgres_family.json"),
+            QStringLiteral(":/engines/mysql_family.json"),
+            QStringLiteral(":/engines/oracle_family.json"),
+            QStringLiteral(":/engines/core_sql_family.json"),
+            QStringLiteral(":/engines/redis_family.json"),
+        };
+        for (int i = 0; i < int(packs.size()); ++i) {
+            QString err;
+            if (!r.loadManifestResource(packs.at(i), &err))
+                r.loadErrors_.append(err);
+        }
         return r;
     }();
     return registry;
@@ -150,6 +159,10 @@ bool EngineRegistry::loadManifestJson(const QByteArray &jsonBytes, QString *erro
             manifest.dialect = obj.value(QStringLiteral("dialect")).toString().trimmed();
         if (obj.contains(QStringLiteral("scopeMode")))
             manifest.scopeMode = obj.value(QStringLiteral("scopeMode")).toString().trimmed();
+        if (obj.contains(QStringLiteral("upsertStyle")))
+            manifest.upsertStyle = obj.value(QStringLiteral("upsertStyle")).toString().trimmed();
+        if (obj.contains(QStringLiteral("dummyFromClause")))
+            manifest.dummyFromClause = obj.value(QStringLiteral("dummyFromClause")).toString();
         if (obj.contains(QStringLiteral("defaultPort")))
             manifest.defaultPort = obj.value(QStringLiteral("defaultPort")).toInt(manifest.defaultPort);
         if (obj.contains(QStringLiteral("capabilities")) && obj.value(QStringLiteral("capabilities")).isObject())
@@ -224,6 +237,39 @@ QVector<EngineManifest> EngineRegistry::enginesInFamily(const QString &family) c
             out.append(it.value());
     }
     return out;
+}
+
+QVector<EngineManifest> EngineRegistry::allEngines() const {
+    QVector<EngineManifest> out;
+    out.reserve(int(order_.size()));
+    for (int i = 0; i < int(order_.size()); ++i) {
+        const auto it = byKey_.constFind(order_.at(i));
+        if (it != byKey_.constEnd())
+            out.append(it.value());
+    }
+    return out;
+}
+
+QStringList EngineRegistry::families() const {
+    QStringList out;
+    for (int i = 0; i < int(order_.size()); ++i) {
+        const auto it = byKey_.constFind(order_.at(i));
+        if (it != byKey_.constEnd() && !it.value().family.isEmpty() && !out.contains(it.value().family))
+            out.append(it.value().family);
+    }
+    return out;
+}
+
+int EngineRegistry::defaultPortFor(DatabaseKind kind, int fallback) const {
+    const auto manifest = find(kind);
+    if (manifest.has_value() && manifest->defaultPort > 0)
+        return manifest->defaultPort;
+    return fallback;
+}
+
+bool EngineRegistry::isInFamily(DatabaseKind kind, const QString &family) const {
+    const auto manifest = find(kind);
+    return manifest.has_value() && manifest->family == family;
 }
 
 QStringList EngineRegistry::loadErrors() const {

@@ -33,6 +33,8 @@ struct EngineManifest {
     QString protocol;
     QString dialect;
     QString scopeMode;
+    QString upsertStyle;
+    QString dummyFromClause;
     int defaultPort = 0;
     EngineCapabilities capabilities;
 };
@@ -53,6 +55,10 @@ public:
     std::optional<EngineManifest> find(DatabaseKind kind) const;
     std::optional<EngineManifest> findByKey(const QString &key) const;
     QVector<EngineManifest> enginesInFamily(const QString &family) const;
+    QVector<EngineManifest> allEngines() const;
+    QStringList families() const;
+    int defaultPortFor(DatabaseKind kind, int fallback = 0) const;
+    bool isInFamily(DatabaseKind kind, const QString &family) const;
     QStringList loadErrors() const;
 
 private:

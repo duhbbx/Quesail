@@ -1,5 +1,9 @@
 <RCC>
   <qresource prefix="/engines">
     <file>postgres_family.json</file>
+    <file>mysql_family.json</file>
+    <file>oracle_family.json</file>
+    <file>core_sql_family.json</file>
+    <file>redis_family.json</file>
   </qresource>
 </RCC>

@@ -7,6 +7,7 @@
 #include "quesail/database_types.hpp"
 #include "quesail/driver_traits.hpp"
 #include "quesail/engine_registry.hpp"
+#include "quesail/table_crud_templates.hpp"
 
 #include <QFile>
 #include <QTemporaryDir>
@@ -80,7 +81,7 @@ private slots:
         const auto &registry = EngineRegistry::instance();
         QVERIFY2(registry.loadErrors().isEmpty(), qPrintable(registry.loadErrors().join(QStringLiteral("; "))));
         const auto pgEngines = registry.enginesInFamily(QStringLiteral("postgres"));
-        QCOMPARE(int(pgEngines.size()), 18);
+        QCOMPARE(int(pgEngines.size()), 19);
 
         for (int i = 0; i < int(pgEngines.size()); ++i) {
             const EngineManifest &m = pgEngines.at(i);
@@ -184,6 +185,89 @@ private slots:
         QVERIFY(err.contains(QStringLiteral("cycle")));
         QCOMPARE(reg.count(), 3);
         QVERIFY(!reg.containsKey(QStringLiteral("cycle-a")));
+    }
+
+    void multiFamilyManifestsAndCrudTemplateDelegation() {
+        const auto &registry = EngineRegistry::instance();
+        QVERIFY2(registry.loadErrors().isEmpty(),
+                 qPrintable(registry.loadErrors().join(QStringLiteral("; "))));
+        QCOMPARE(registry.count(), 59);
+        QCOMPARE(int(registry.allEngines().size()), registry.count());
+
+        const QStringList families = registry.families();
+        for (const char *expected : {"postgres", "mysql", "oracle", "sqlite", "sqlserver",
+                                     "redis", "db2", "firebird", "saphana", "clickhouse"}) {
+            QVERIFY2(families.contains(QString::fromLatin1(expected)), expected);
+        }
+
+        QCOMPARE(registry.defaultPortFor(DatabaseKind::MySQL), 3306);
+        QCOMPARE(registry.defaultPortFor(DatabaseKind::TiDB), 4000);
+        QCOMPARE(registry.defaultPortFor(DatabaseKind::Oracle), 1521);
+        QCOMPARE(registry.defaultPortFor(DatabaseKind::Dameng), 5236);
+        QCOMPARE(registry.defaultPortFor(DatabaseKind::SQLServer), 1433);
+        QCOMPARE(registry.defaultPortFor(DatabaseKind::AliyunTair), 6379);
+        QCOMPARE(registry.defaultPortFor(DatabaseKind::Kvrocks), 6666);
+
+        QVERIFY(registry.isInFamily(DatabaseKind::MariaDB, QStringLiteral("mysql")));
+        QVERIFY(registry.isInFamily(DatabaseKind::Dameng, QStringLiteral("oracle")));
+        QVERIFY(registry.isInFamily(DatabaseKind::AliyunTair, QStringLiteral("redis")));
+
+        // Verify every loaded manifest resolves to its canonical DatabaseKind key.
+        const auto all = registry.allEngines();
+        for (int i = 0; i < int(all.size()); ++i) {
+            const auto &m = all.at(i);
+            QVERIFY2(m.kind != DatabaseKind::Unknown, qPrintable(m.key));
+            QCOMPARE(databaseKindKey(m.kind), m.key);
+            QVERIFY2(!m.upsertStyle.isEmpty(), qPrintable(m.key));
+        }
+
+        // Verify manifest-driven UPSERT / MERGE SQL matches legacy behavior.
+        TableDefinition def;
+        def.node.schema = QStringLiteral("app");
+        def.node.name = QStringLiteral("orders");
+        TableColumn idCol;
+        idCol.name = QStringLiteral("id");
+        idCol.type = QStringLiteral("bigint");
+        idCol.primaryKey = 1;
+        TableColumn totalCol;
+        totalCol.name = QStringLiteral("total");
+        totalCol.type = QStringLiteral("decimal(10,2)");
+        def.columns = QVector<TableColumn>{idCol, totalCol};
+
+        QVERIFY(buildTableCrudTemplateSql(def, DatabaseKind::MySQL, TableCrudTemplateKind::UpsertMerge)
+                    .contains(QStringLiteral("ON DUPLICATE KEY UPDATE")));
+        QVERIFY(buildTableCrudTemplateSql(def, DatabaseKind::TiDB, TableCrudTemplateKind::UpsertMerge)
+                    .contains(QStringLiteral("ON DUPLICATE KEY UPDATE")));
+        QVERIFY(buildTableCrudTemplateSql(def, DatabaseKind::MariaDB, TableCrudTemplateKind::UpsertMerge)
+                    .contains(QStringLiteral("ON DUPLICATE KEY UPDATE")));
+        QVERIFY(buildTableCrudTemplateSql(def, DatabaseKind::PostgreSQL, TableCrudTemplateKind::UpsertMerge)
+                    .contains(QStringLiteral("ON CONFLICT")));
+        QVERIFY(buildTableCrudTemplateSql(def, DatabaseKind::SQLite, TableCrudTemplateKind::UpsertMerge)
+                    .contains(QStringLiteral("ON CONFLICT")));
+        QVERIFY(buildTableCrudTemplateSql(def, DatabaseKind::Turso, TableCrudTemplateKind::UpsertMerge)
+                    .contains(QStringLiteral("ON CONFLICT")));
+        QVERIFY(buildTableCrudTemplateSql(def, DatabaseKind::RisingWave, TableCrudTemplateKind::UpsertMerge)
+                    .contains(QStringLiteral("ON CONFLICT")));
+
+        const QString oracleMerge =
+            buildTableCrudTemplateSql(def, DatabaseKind::Oracle, TableCrudTemplateKind::UpsertMerge);
+        QVERIFY(oracleMerge.contains(QStringLiteral("MERGE INTO")));
+        QVERIFY(oracleMerge.contains(QStringLiteral("FROM DUAL")));
+        QVERIFY(buildTableCrudTemplateSql(def, DatabaseKind::Dameng, TableCrudTemplateKind::UpsertMerge)
+                    .contains(QStringLiteral("FROM DUAL")));
+        QVERIFY(buildTableCrudTemplateSql(def, DatabaseKind::YashanDb, TableCrudTemplateKind::UpsertMerge)
+                    .contains(QStringLiteral("FROM DUAL")));
+        QVERIFY(buildTableCrudTemplateSql(def, DatabaseKind::Db2, TableCrudTemplateKind::UpsertMerge)
+                    .contains(QStringLiteral("FROM SYSIBM.SYSDUMMY1")));
+        QVERIFY(buildTableCrudTemplateSql(def, DatabaseKind::Firebird, TableCrudTemplateKind::UpsertMerge)
+                    .contains(QStringLiteral("FROM RDB$DATABASE")));
+        QVERIFY(buildTableCrudTemplateSql(def, DatabaseKind::SapHana, TableCrudTemplateKind::UpsertMerge)
+                    .contains(QStringLiteral("FROM DUMMY")));
+
+        const QString sqlServerMerge =
+            buildTableCrudTemplateSql(def, DatabaseKind::SQLServer, TableCrudTemplateKind::UpsertMerge);
+        QVERIFY(sqlServerMerge.contains(QStringLiteral("MERGE INTO")));
+        QVERIFY(!sqlServerMerge.contains(QStringLiteral("FROM DUAL")));
     }
 };
 

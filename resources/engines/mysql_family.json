@@ -1,0 +1,125 @@
+{
+  "schemaVersion": 1,
+  "family": "mysql",
+  "engines": [
+    {
+      "key": "mysql",
+      "family": "mysql",
+      "protocol": "mysql",
+      "dialect": "mysql",
+      "scopeMode": "database_only",
+      "upsertStyle": "mysql_duplicate_key",
+      "defaultPort": 3306,
+      "capabilities": {
+        "transactions": true,
+        "storageUsage": true,
+        "catalogDdl": true,
+        "typedPgwire": false,
+        "gaussCatalog": false,
+        "renamedCatalog": false,
+        "distributed": false,
+        "tableDesignJdbc": false
+      }
+    },
+    {
+      "key": "custom-mysql",
+      "inherits": "mysql"
+    },
+    {
+      "key": "mariadb",
+      "inherits": "mysql"
+    },
+    {
+      "key": "tidb",
+      "inherits": "mysql",
+      "defaultPort": 4000,
+      "capabilities": {
+        "distributed": true
+      }
+    },
+    {
+      "key": "oceanbase",
+      "inherits": "mysql",
+      "defaultPort": 2881,
+      "capabilities": {
+        "distributed": true
+      }
+    },
+    {
+      "key": "polardb-mysql",
+      "inherits": "mysql"
+    },
+    {
+      "key": "polardbx",
+      "inherits": "mysql",
+      "defaultPort": 8527,
+      "capabilities": {
+        "distributed": true
+      }
+    },
+    {
+      "key": "polardbx-standard",
+      "inherits": "mysql"
+    },
+    {
+      "key": "greatsql",
+      "inherits": "mysql"
+    },
+    {
+      "key": "dolt",
+      "inherits": "mysql"
+    },
+    {
+      "key": "tdsql",
+      "inherits": "mysql",
+      "capabilities": {
+        "distributed": true
+      }
+    },
+    {
+      "key": "goldendb",
+      "inherits": "mysql",
+      "capabilities": {
+        "distributed": true
+      }
+    },
+    {
+      "key": "singlestore",
+      "inherits": "mysql",
+      "upsertStyle": "fallback_insert",
+      "capabilities": {
+        "distributed": true
+      }
+    },
+    {
+      "key": "doris",
+      "inherits": "mysql",
+      "dialect": "doris",
+      "upsertStyle": "fallback_insert",
+      "defaultPort": 9030,
+      "capabilities": {
+        "transactions": false,
+        "distributed": true
+      }
+    },
+    {
+      "key": "selectdb",
+      "inherits": "doris"
+    },
+    {
+      "key": "starrocks",
+      "inherits": "doris"
+    },
+    {
+      "key": "manticoresearch",
+      "inherits": "mysql",
+      "upsertStyle": "fallback_insert",
+      "defaultPort": 9306,
+      "capabilities": {
+        "transactions": false,
+        "storageUsage": false,
+        "catalogDdl": false
+      }
+    }
+  ]
+}

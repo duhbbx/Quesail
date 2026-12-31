@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "family": "redis",
+  "engines": [
+    {
+      "key": "redis",
+      "family": "redis",
+      "protocol": "resp",
+      "dialect": "redis",
+      "scopeMode": "db_index",
+      "upsertStyle": "fallback_insert",
+      "defaultPort": 6379,
+      "capabilities": {
+        "transactions": false,
+        "storageUsage": true,
+        "catalogDdl": false,
+        "typedPgwire": false,
+        "gaussCatalog": false,
+        "renamedCatalog": false,
+        "distributed": false,
+        "tableDesignJdbc": false
+      }
+    },
+    {
+      "key": "valkey",
+      "inherits": "redis"
+    },
+    {
+      "key": "aliyun_tair",
+      "inherits": "redis",
+      "capabilities": {
+        "distributed": true
+      }
+    },
+    {
+      "key": "dragonfly",
+      "inherits": "redis"
+    },
+    {
+      "key": "garnet",
+      "inherits": "redis"
+    },
+    {
+      "key": "kvrocks",
+      "inherits": "redis",
+      "defaultPort": 6666
+    }
+  ]
+}

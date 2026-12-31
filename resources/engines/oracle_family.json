@@ -1,0 +1,77 @@
+{
+  "schemaVersion": 1,
+  "family": "oracle",
+  "engines": [
+    {
+      "key": "oracle",
+      "family": "oracle",
+      "protocol": "odpi",
+      "dialect": "oracle",
+      "scopeMode": "schema_only",
+      "upsertStyle": "sql_merge",
+      "dummyFromClause": " FROM DUAL",
+      "defaultPort": 1521,
+      "capabilities": {
+        "transactions": true,
+        "storageUsage": true,
+        "catalogDdl": true,
+        "typedPgwire": false,
+        "gaussCatalog": false,
+        "renamedCatalog": false,
+        "distributed": false,
+        "tableDesignJdbc": false
+      }
+    },
+    {
+      "key": "oceanbase-oracle",
+      "inherits": "oracle",
+      "defaultPort": 2881,
+      "capabilities": {
+        "distributed": true
+      }
+    },
+    {
+      "key": "dameng",
+      "inherits": "oracle",
+      "protocol": "jdbc",
+      "dialect": "dameng",
+      "defaultPort": 5236,
+      "capabilities": {
+        "tableDesignJdbc": true
+      }
+    },
+    {
+      "key": "yashandb",
+      "inherits": "oracle",
+      "protocol": "jdbc",
+      "defaultPort": 1688,
+      "capabilities": {
+        "tableDesignJdbc": true
+      }
+    },
+    {
+      "key": "sundb",
+      "inherits": "oracle",
+      "protocol": "jdbc",
+      "upsertStyle": "fallback_insert",
+      "dummyFromClause": "",
+      "defaultPort": 22581
+    },
+    {
+      "key": "oscar",
+      "inherits": "oracle",
+      "protocol": "jdbc",
+      "upsertStyle": "fallback_insert",
+      "dummyFromClause": "",
+      "defaultPort": 2003
+    },
+    {
+      "key": "xugudb",
+      "inherits": "oracle",
+      "protocol": "jdbc",
+      "upsertStyle": "fallback_insert",
+      "dummyFromClause": "",
+      "defaultPort": 5138
+    }
+  ]
+}

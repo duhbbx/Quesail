@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/table_crud_templates.hpp"
 
+#include "quesail/engine_registry.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/query_snippets.hpp"
 
@@ -72,60 +73,16 @@ QString qualifiedTableName(const TableDefinition &def, DatabaseKind kind) {
 }
 
 UpsertDialect upsertDialectFor(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::MySQL:
-    case DatabaseKind::CustomMySql:
-    case DatabaseKind::MariaDB:
-    case DatabaseKind::TiDB:
-    case DatabaseKind::OceanBase:
-    case DatabaseKind::PolarDbMySql:
-    case DatabaseKind::PolarDbX:
-    case DatabaseKind::PolarDbXStandard:
-    case DatabaseKind::GoldenDb:
-    case DatabaseKind::TdSql:
-    case DatabaseKind::GreatSql:
-    case DatabaseKind::Dolt:
-        return UpsertDialect::MysqlDuplicateKey;
-
-    case DatabaseKind::PostgreSQL:
-    case DatabaseKind::CustomPostgres:
-    case DatabaseKind::TimescaleDb:
-    case DatabaseKind::SQLite:
-    case DatabaseKind::Turso:
-    case DatabaseKind::CloudflareD1:
-    case DatabaseKind::Rqlite:
-    case DatabaseKind::DuckDb:
-    case DatabaseKind::CockroachDb:
-    case DatabaseKind::YugabyteDb:
-    case DatabaseKind::Kingbase:
-    case DatabaseKind::OpenGauss:
-    case DatabaseKind::GaussDb:
-    case DatabaseKind::MogDb:
-    case DatabaseKind::HighGo:
-    case DatabaseKind::Vastbase:
-    case DatabaseKind::UxDb:
-    case DatabaseKind::IvorySql:
-    case DatabaseKind::Doltgres:
-    case DatabaseKind::PolarDbPostgres:
-    case DatabaseKind::OpenTenBase:
-    case DatabaseKind::Cloudberry:
-    case DatabaseKind::GBase8c:
-    case DatabaseKind::RisingWave:
-        return UpsertDialect::PostgresOnConflict;
-
-    case DatabaseKind::Oracle:
-    case DatabaseKind::OceanBaseOracle:
-    case DatabaseKind::SQLServer:
-    case DatabaseKind::Dameng:
-    case DatabaseKind::YashanDb:
-    case DatabaseKind::Db2:
-    case DatabaseKind::Firebird:
-    case DatabaseKind::SapHana:
-        return UpsertDialect::SqlMerge;
-
-    default:
+    if (const auto manifest = EngineRegistry::instance().find(kind)) {
+        if (manifest->upsertStyle == QLatin1String("mysql_duplicate_key"))
+            return UpsertDialect::MysqlDuplicateKey;
+        if (manifest->upsertStyle == QLatin1String("postgres_on_conflict"))
+            return UpsertDialect::PostgresOnConflict;
+        if (manifest->upsertStyle == QLatin1String("sql_merge"))
+            return UpsertDialect::SqlMerge;
         return UpsertDialect::FallbackInsert;
     }
+    return UpsertDialect::FallbackInsert;
 }
 
 bool usesTopLimitClause(DatabaseKind kind) {
@@ -143,21 +100,9 @@ bool usesFetchFirstClause(DatabaseKind kind) {
 }
 
 QString mergeDummyFromClause(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::Oracle:
-    case DatabaseKind::OceanBaseOracle:
-    case DatabaseKind::Dameng:
-    case DatabaseKind::YashanDb:
-        return QStringLiteral(" FROM DUAL");
-    case DatabaseKind::Db2:
-        return QStringLiteral(" FROM SYSIBM.SYSDUMMY1");
-    case DatabaseKind::Firebird:
-        return QStringLiteral(" FROM RDB$DATABASE");
-    case DatabaseKind::SapHana:
-        return QStringLiteral(" FROM DUMMY");
-    default:
-        return QString();
-    }
+    if (const auto manifest = EngineRegistry::instance().find(kind))
+        return manifest->dummyFromClause;
+    return QString();
 }
 
 QString makePlaceholderName(const QString &columnName) {

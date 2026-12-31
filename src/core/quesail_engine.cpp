@@ -419,16 +419,8 @@ QJsonObject QuesailEngine::dispatchJsonRpc(const QJsonObject &request) {
     if (method == QLatin1String("engine.engines")) {
         const QString family = params.value(QStringLiteral("family")).toString().trimmed();
         const auto &registry = EngineRegistry::instance();
-        QVector<EngineManifest> manifests;
-        if (!family.isEmpty()) {
-            manifests = registry.enginesInFamily(family);
-        } else {
-            const auto &kinds = allDatabaseKinds();
-            for (int i = 0; i < int(kinds.size()); ++i) {
-                if (auto found = registry.find(kinds.at(i)))
-                    manifests.append(*found);
-            }
-        }
+        const QVector<EngineManifest> manifests =
+            family.isEmpty() ? registry.allEngines() : registry.enginesInFamily(family);
         QJsonArray arr;
         for (int i = 0; i < int(manifests.size()); ++i) {
             const auto &m = manifests.at(i);

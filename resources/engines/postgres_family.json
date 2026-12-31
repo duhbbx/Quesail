@@ -8,6 +8,7 @@
       "protocol": "pgwire",
       "dialect": "postgresql",
       "scopeMode": "database_and_schema",
+      "upsertStyle": "postgres_on_conflict",
       "defaultPort": 5432,
       "capabilities": {
         "transactions": true,
@@ -131,6 +132,17 @@
       "key": "uxdb",
       "inherits": "kingbase",
       "defaultPort": 5432
+    },
+    {
+      "key": "risingwave",
+      "inherits": "postgres",
+      "defaultPort": 4566,
+      "capabilities": {
+        "storageUsage": false,
+        "catalogDdl": false,
+        "typedPgwire": false,
+        "distributed": false
+      }
     }
   ]
 }

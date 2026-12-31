@@ -1,0 +1,140 @@
+{
+  "schemaVersion": 1,
+  "family": "core-sql",
+  "engines": [
+    {
+      "key": "sqlite",
+      "family": "sqlite",
+      "protocol": "embedded",
+      "dialect": "sqlite",
+      "scopeMode": "single_file",
+      "upsertStyle": "postgres_on_conflict",
+      "defaultPort": 0,
+      "capabilities": {
+        "transactions": true,
+        "storageUsage": true,
+        "catalogDdl": true,
+        "typedPgwire": false,
+        "gaussCatalog": false,
+        "renamedCatalog": false,
+        "distributed": false,
+        "tableDesignJdbc": false
+      }
+    },
+    {
+      "key": "turso",
+      "inherits": "sqlite",
+      "protocol": "http",
+      "defaultPort": 443,
+      "capabilities": {
+        "storageUsage": false
+      }
+    },
+    {
+      "key": "cloudflare-d1",
+      "inherits": "sqlite",
+      "protocol": "http",
+      "defaultPort": 443,
+      "capabilities": {
+        "storageUsage": false
+      }
+    },
+    {
+      "key": "rqlite",
+      "inherits": "sqlite",
+      "protocol": "http",
+      "defaultPort": 4001,
+      "capabilities": {
+        "storageUsage": false,
+        "distributed": true
+      }
+    },
+    {
+      "key": "duckdb",
+      "inherits": "sqlite",
+      "family": "analytical",
+      "dialect": "duckdb"
+    },
+    {
+      "key": "sqlserver",
+      "family": "sqlserver",
+      "protocol": "odbc",
+      "dialect": "tsql",
+      "scopeMode": "database_and_schema",
+      "upsertStyle": "sql_merge",
+      "defaultPort": 1433,
+      "capabilities": {
+        "transactions": true,
+        "storageUsage": true,
+        "catalogDdl": true,
+        "typedPgwire": false,
+        "gaussCatalog": false,
+        "renamedCatalog": false,
+        "distributed": false,
+        "tableDesignJdbc": false
+      }
+    },
+    {
+      "key": "db2",
+      "family": "db2",
+      "protocol": "jdbc",
+      "dialect": "db2",
+      "scopeMode": "database_and_schema",
+      "upsertStyle": "sql_merge",
+      "dummyFromClause": " FROM SYSIBM.SYSDUMMY1",
+      "defaultPort": 50000,
+      "capabilities": {
+        "transactions": true,
+        "storageUsage": true,
+        "catalogDdl": true,
+        "tableDesignJdbc": true
+      }
+    },
+    {
+      "key": "firebird",
+      "family": "firebird",
+      "protocol": "embedded",
+      "dialect": "firebird",
+      "scopeMode": "single_file",
+      "upsertStyle": "sql_merge",
+      "dummyFromClause": " FROM RDB$DATABASE",
+      "defaultPort": 3050,
+      "capabilities": {
+        "transactions": true,
+        "storageUsage": true,
+        "catalogDdl": true
+      }
+    },
+    {
+      "key": "sap-hana",
+      "family": "saphana",
+      "protocol": "jdbc",
+      "dialect": "saphana",
+      "scopeMode": "schema_only",
+      "upsertStyle": "sql_merge",
+      "dummyFromClause": " FROM DUMMY",
+      "defaultPort": 30015,
+      "capabilities": {
+        "transactions": true,
+        "storageUsage": true,
+        "catalogDdl": true,
+        "tableDesignJdbc": true
+      }
+    },
+    {
+      "key": "clickhouse",
+      "family": "clickhouse",
+      "protocol": "http",
+      "dialect": "clickhouse",
+      "scopeMode": "database_only",
+      "upsertStyle": "fallback_insert",
+      "defaultPort": 8123,
+      "capabilities": {
+        "transactions": false,
+        "storageUsage": true,
+        "catalogDdl": true,
+        "distributed": true
+      }
+    }
+  ]
+}
