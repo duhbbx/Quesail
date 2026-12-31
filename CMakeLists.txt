@@ -26,6 +26,7 @@ if(QUESAIL_EARLY_EXIT)
 endif()
 
 include(cmake/QuesailCore.cmake)
+include(cmake/QuesailDba.cmake)
 include(cmake/QuesailRedis.cmake)
 include(cmake/QuesailExtendedDrivers.cmake)
 include(cmake/QuesailNativeDrivers.cmake)

@@ -97,6 +97,7 @@ set_property(TARGET quesail-change-plan-card-tests PROPERTY AUTORCC ON)
 set_tests_properties(quesail-change-plan-card PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 quesail_add_core_test(quesail-rpc-contracts-tests quesail-rpc-contracts SOURCES tests/rpc_contracts_test.cpp)
 quesail_add_core_test(quesail-engine-tests quesail-engine SOURCES tests/quesail_engine_test.cpp TIMEOUT 30)
+quesail_add_core_test(quesail-dba-module-tests quesail-dba-module SOURCES tests/dba_module_boundary_test.cpp LIBS quesail_dba TIMEOUT 30)
 quesail_add_desktop_test(quesail-search-index-ux-tests quesail-search-index-ux SOURCES tests/search_index_ux_test.cpp PCH)
 quesail_add_core_test(quesail-query-history-tests quesail-query-history SOURCES tests/query_history_test.cpp)
 quesail_add_core_test(quesail-xlsx-codec-tests quesail-xlsx-codec SOURCES tests/xlsx_codec_test.cpp)
@@ -186,7 +187,7 @@ quesail_add_core_test(quesail-cloud-auth-tests quesail-cloud-auth SOURCES tests/
 quesail_add_core_test(quesail-auto-updater-tests quesail-auto-updater SOURCES tests/auto_updater_test.cpp)
 quesail_add_core_test(quesail-olap-designer-tests quesail-olap-designer SOURCES tests/olap_designer_test.cpp)
 quesail_add_core_test(quesail-olap-designer-alter-tests quesail-olap-designer-alter SOURCES tests/olap_designer_alter_test.cpp)
-quesail_add_core_test(quesail-gaussdb-m-mode-tests quesail-gaussdb-m-mode SOURCES tests/gaussdb_m_mode_test.cpp)
+quesail_add_core_test(quesail-gaussdb-m-mode-tests quesail-gaussdb-m-mode SOURCES tests/gaussdb_m_mode_test.cpp LIBS quesail_dba)
 quesail_add_core_test(quesail-sqlite-ssh-fallback-tests quesail-sqlite-ssh-fallback SOURCES tests/sqlite_ssh_fallback_test.cpp INCLUDES src/core src/drivers)
 quesail_add_core_test(quesail-extended-live-regression-tests quesail-extended-live-regression
     SOURCES tests/extended_live_regression_test.cpp

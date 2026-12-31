@@ -234,11 +234,6 @@ set(quesail_core_sources
     src/core/oracle_dba_ops.cpp
     src/core/sqlserver_dba.cpp
     src/core/sqlserver_dba_ops.cpp
-    src/core/postgres_dba.cpp
-    src/core/mysql_dba.cpp
-    src/core/oceanbase_dba.cpp
-    src/core/tidb_dba.cpp
-    src/core/cn_pg_dba.cpp
     src/core/cluster_endpoints.cpp
     src/core/cluster_broadcast.cpp
     src/core/cluster_drift.cpp
@@ -246,7 +241,6 @@ set(quesail_core_sources
     src/core/cluster_ssh_telemetry.cpp
     src/core/cluster_monitors.cpp
     src/core/opengauss_cluster.cpp
-    src/core/clickhouse_dba.cpp
     src/core/doris_dba.cpp
     src/core/doris_stream_load.cpp
     src/core/doris_layout_ops.cpp
@@ -255,11 +249,6 @@ set(quesail_core_sources
     src/core/doris_profile_analyzer.cpp
     src/core/doris_ingest_wizard.cpp
     src/core/doris_governance.cpp
-    src/core/db2_dba.cpp
-    src/core/saphana_dba.cpp
-    src/core/newsql_dba.cpp
-    src/core/dba_live_monitor.cpp
-    src/core/dba_health_report.cpp
     src/core/database_storage_usage.cpp
     src/core/engine_registry.cpp
     src/core/semantic_graph.cpp
@@ -271,32 +260,7 @@ set(quesail_core_sources
     src/core/quesail_engine.cpp
     src/core/database_storage_memory.cpp
     src/core/storage_waste_advisor.cpp
-    src/core/snowflake_dba.cpp
-    src/core/lakehouse_dba.cpp
-    src/core/trino_dba.cpp
-    src/core/cloud_dw_dba.cpp
-    src/core/analytics_dw_dba.cpp
-    src/core/tdengine_dba.cpp
-    src/core/timeseries_dba.cpp
-    src/core/mongodb_dba.cpp
-    src/core/search_dba.cpp
-    src/core/embedded_jvm_dba.cpp
-    src/core/yashan_dba.cpp
-    src/core/gbase_dba.cpp
-    src/core/cn_pg_ext_dba.cpp
-    src/core/dist_mysql_dba.cpp
-    src/core/legacy_cn_dba.cpp
-    src/core/milvus_dba.cpp
-    src/core/dynamodb_dba.cpp
-    src/core/neo4j_dba.cpp
-    src/core/hbase_dba.cpp
-    src/core/risingwave_dba.cpp
     src/core/apollo_commands.cpp
-    src/core/etcd_dba.cpp
-    src/core/nacos_dba.cpp
-    src/core/consul_dba.cpp
-    src/core/zookeeper_dba.cpp
-    src/core/apollo_dba.cpp
     src/core/typed_cell_editor.cpp
     src/core/grid_batch_edit.cpp
     src/core/relational_quick_ops.cpp

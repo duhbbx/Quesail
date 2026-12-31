@@ -596,7 +596,7 @@ set(quesail_desktop_library_sources
 add_library(quesail_desktop_core STATIC ${quesail_desktop_library_sources})
 quesail_apply_host_qt_tools(quesail_desktop_core)
 target_link_libraries(quesail_desktop_core PRIVATE
-    quesail_desktop_design quesail_desktop_transfer quesail_desktop_infra quesail_desktop_editor quesail_desktop_ui)
+    quesail_desktop_design quesail_desktop_transfer quesail_desktop_infra quesail_desktop_editor quesail_desktop_ui quesail_dba)
 if(QUESAIL_ENABLE_PCH)
     target_precompile_headers(quesail_desktop_core REUSE_FROM quesail_desktop_infra)
 endif()
@@ -604,10 +604,10 @@ endif()
 add_library(quesail_desktop INTERFACE)
 if(APPLE OR MSVC)
     target_link_libraries(quesail_desktop INTERFACE
-        quesail_desktop_core quesail_desktop_design quesail_desktop_transfer quesail_desktop_infra quesail_desktop_editor quesail_desktop_ui)
+        quesail_desktop_core quesail_desktop_design quesail_desktop_transfer quesail_desktop_infra quesail_desktop_editor quesail_desktop_ui quesail_dba)
 else()
     target_link_libraries(quesail_desktop INTERFACE
-        "$<LINK_GROUP:RESCAN,quesail_desktop_core,quesail_desktop_design,quesail_desktop_transfer,quesail_desktop_infra,quesail_desktop_editor,quesail_desktop_ui>")
+        "$<LINK_GROUP:RESCAN,quesail_desktop_core,quesail_desktop_design,quesail_desktop_transfer,quesail_desktop_infra,quesail_desktop_editor,quesail_desktop_ui,quesail_dba>")
 endif()
 
 set(quesail_icon_resources
