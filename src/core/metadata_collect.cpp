@@ -19,6 +19,7 @@
 #include "quesail/spark_catalog.hpp"
 #include "quesail/impala_catalog.hpp"
 #include "jdbc_catalog.hpp"
+#include "metadata_collect_extras.hpp"
 #include "extended_catalog.hpp"
 #include "sqlite_catalog.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
@@ -885,7 +886,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       }
     }
   }
-  if (usesOracleSql(p.driver) && elapsed.elapsed() < 12000 && out.objects.size() < 20000 && !cancel->load()) {
+  if ((usesOracleSql(p.driver) || p.driver == DatabaseKind::Dameng) && elapsed.elapsed() < 12000 && out.objects.size() < 20000 && !cancel->load()) {
     const auto previousBytes = total;
     try {
       // OceanBase exposes public synonyms under the internal owner __public.
@@ -901,7 +902,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       // Preserve ALL_OBJECTS' stable object IDs and its name-only fallback
       // if the supplementary target query is denied or incomplete.
       QHash<QString, int> existing;
-      if (oceanBase) {
+      if (oceanBase || p.driver == DatabaseKind::Dameng) {
         for (int i = 0; i < out.objects.size(); ++i) {
           const auto &object = out.objects.at(i);
           if (object.kind == "synonym")
@@ -929,7 +930,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         if (index >= 0) {
           out.objects[index].oracleSynonym = std::move(object.oracleSynonym);
         } else {
-          if (oceanBase) existing.insert(object.key, int(out.objects.size()));
+          if (oceanBase || p.driver == DatabaseKind::Dameng) existing.insert(object.key, int(out.objects.size()));
           out.objects.push_back(std::move(object));
         }
       }
@@ -1376,6 +1377,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     metadata_detail::collectTablePrimaryKeys(out, p, database, sch, relations, query, cancel, total);
     metadata_detail::collectTableForeignKeys(out, p, schema, database, sch, includeSystemObjects, relations, query, cancel, total);
   }
+  if(!searchOnly && !cancel->load() && elapsed.elapsed()<12000)metadata_extras_detail::supplementClusterAndDdlObjects(db,p,out,cancel);
   if(cancel->load())throw std::runtime_error("metadata refresh cancelled");
   prepareMetadataTypeFacts(out,cancel);
   if(cancel->load())throw std::runtime_error("metadata type enrichment cancelled");
@@ -1649,12 +1651,9 @@ bool catalogObjectExistsNormalized(const QVector<MetadataObject> &objects,
   if (targetName.isEmpty())
     return false;
   for (const MetadataObject &obj : objects) {
-    if (!targetKind.isEmpty() && obj.kind.compare(targetKind, Qt::CaseInsensitive) != 0)
-      continue;
-    if (!targetSchema.isEmpty() && obj.schema.compare(targetSchema, Qt::CaseInsensitive) != 0)
-      continue;
-    if (obj.name.compare(targetName, Qt::CaseInsensitive) == 0)
-      return true;
+    if (!targetKind.isEmpty() && obj.kind.compare(targetKind, Qt::CaseInsensitive) != 0) continue;
+    if (!targetSchema.isEmpty() && obj.schema.compare(targetSchema, Qt::CaseInsensitive) != 0) continue;
+    if (obj.name.compare(targetName, Qt::CaseInsensitive) == 0) return true;
   }
   return false;
 }

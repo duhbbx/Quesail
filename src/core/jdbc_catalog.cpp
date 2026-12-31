@@ -16,6 +16,7 @@
 #include "quesail/postgres_routine.hpp"
 #include "postgres_catalog_names.hpp"
 #include "jdbc_catalog_gauss.hpp"
+#include "jdbc_metadata_extras.hpp"
 #include "jdbc_catalog_views.hpp"
 #include <QHash>
 #include <QRegularExpression>
@@ -1541,32 +1542,27 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
     }
     if (scopedPostgres) {
         if (usesGaussJdbc(p.driver)) jdbc_gauss_detail::supplementGaussJdbcMetadataRelations(db, scope, out, relations, cancel);
+        jdbc_gauss_detail::supplementScopedPostgresMetadataExtras(db, p.driver,
+            {names.object("class"), names.object("namespace"), names.object("index"), names.object("trigger"),
+             names.object("type"), names.object("attribute"), names.object("enum"), names.object("database"),
+             names.object("proc"), names.builtin("obj_description"), names.builtin("format_type"),
+             names.builtin("has_database_privilege"), names.schema}, out, cancel);
         const auto views=db.executeBound("SELECT n.nspname,c.relname," + names.builtin("obj_description") + "(c.oid,'pg_class') FROM " +
             (usesGaussJdbc(p.driver) ? "pg_catalog.gs_matview m JOIN pg_catalog.pg_class c ON c.oid=m.matviewid" : names.object("class") + " c") +
             " JOIN " + names.object("namespace") + " n ON n.oid=c.relnamespace WHERE c.relkind='m'" + QString(scope.isEmpty() ? "" : " AND n.nspname=?")+" ORDER BY n.nspname,c.relname",
             scope.isEmpty() ? QVector<QVariant>{} : QVector<QVariant>{scope},{2000,2097152,2048},cancel);
         if (!views.error.isEmpty() || views.truncated || views.cellTruncated) out.tablesComplete=false;
         for (const auto& row:views.rows) {
-            const auto owner=row.value(0).toString();
-            const auto name=row.value(1).toString();
+            const auto owner=row.value(0).toString(), name=row.value(1).toString();
             if (owner.isEmpty() || name.isEmpty()) continue;
             const auto existing=relations.constFind({owner,name});
             if (existing!=relations.cend()) {
-                auto& object=out.objects[*existing];
-                object.kind="materializedView";
-                object.key=metadataObjectFingerprint(object.kind,owner,name);
+                auto& object=out.objects[*existing]; object.kind="materializedView"; object.key=metadataObjectFingerprint(object.kind,owner,name);
                 if (object.comments.isEmpty()) object.comments=row.value(2).toString();
                 continue;
             }
-            MetadataObject object;
-            object.database=out.database;
-            object.kind="materializedView";
-            object.schema=owner;
-            object.name=name;
-            object.comments=row.value(2).toString();
-            object.key=metadataObjectFingerprint(object.kind,owner,name);
-            relations.insert({owner,name},out.objects.size());
-            out.objects<<std::move(object);
+            MetadataObject object; object.database=out.database; object.kind="materializedView"; object.schema=owner; object.name=name; object.comments=row.value(2).toString(); object.key=metadataObjectFingerprint(object.kind,owner,name);
+            relations.insert({owner,name},out.objects.size()); out.objects<<std::move(object);
         }
     }
     for (const auto& row : columns.result.rows) {
@@ -1681,6 +1677,8 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
             object.database=object.schema;
             object.schema.clear();
         }
+    if (!scopedPostgres && !cancel->load())
+        jdbc_extras_detail::supplementGenericJdbcMetadataExtras(db, p, scope, out, cancel);
     if (cancel->load()) throw std::runtime_error("JDBC metadata refresh cancelled");
     prepareMetadataTypeFacts(out, cancel);
     if (cancel->load()) throw std::runtime_error("JDBC metadata type enrichment cancelled");

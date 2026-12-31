@@ -11,6 +11,7 @@
 #include "table_design_internal.hpp"
 #include "quesail/document_commands.hpp"
 #include "postgres_type_metadata.hpp"
+#include "extended_metadata_extras.hpp"
 #include <QUuid>
 #include <QElapsedTimer>
 #include <QHash>
@@ -1158,6 +1159,8 @@ MetadataSnapshot collectExtendedMetadata(Database& db, const ConnectionProfile& 
             if (cancel->load()) throw;
         }
     }
+    if (!searchOnly && !cancel->load() && elapsed.elapsed() < 12000)
+        extended_extras_detail::supplementExtendedMetadataExtras(db, p, scope, out, cancel);
     if (!searchOnly) {
         prepareMetadataTypeFacts(out, cancel);
         if (cancel->load()) throw std::runtime_error("metadata refresh cancelled");

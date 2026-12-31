@@ -182,8 +182,8 @@ MetadataStore::MetadataStore(const QString &path)
         "'derby_member_generation','mysql_member_generation','invisible_members','table_proofs',"
         "'row_security_disabled','sqlserver_scope_properties','opengauss_scope_properties',"
         "'definition_scopes','object_definitions','search_comment_scopes',"
-        "'search_comments','search_member_comments','metadata_generations')");
-    hasSchema = schemaCheck.row() && schemaCheck.number(0) == 28;
+        "'search_comments','search_member_comments','metadata_generations','table_foreign_keys')");
+    hasSchema = schemaCheck.row() && schemaCheck.number(0) == 29;
   }
   int pageSize = 4096;
   {
@@ -266,6 +266,10 @@ MetadataStore::MetadataStore(const QString &path)
               "target_schema TEXT NOT NULL CHECK(length(target_schema)<=128),"
               "target_name TEXT NOT NULL CHECK(length(target_name) BETWEEN 1 AND 128),"
               "remote INTEGER NOT NULL CHECK(remote IN(0,1)),PRIMARY KEY(scope,object_key),"
+              "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
+              "CREATE TABLE IF NOT EXISTS table_foreign_keys(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
+              "ordinal INTEGER NOT NULL,payload TEXT NOT NULL CHECK(length(payload)<=65536),"
+              "PRIMARY KEY(scope,object_key,ordinal),"
               "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
               "CREATE TABLE IF NOT EXISTS routine_result_columns(scope TEXT NOT NULL,object_key TEXT NOT NULL,"
               "ordinal INTEGER NOT NULL,name TEXT NOT NULL,type TEXT NOT NULL,PRIMARY KEY(scope,object_key,ordinal),"
@@ -363,7 +367,7 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key, bool pendingInvalida
     Stmt properties(d->db, "SELECT compatibility_level FROM sqlserver_scope_properties WHERE scope=?");
     properties.bind(1, key);
     if (properties.row()) out->sqlServerCompatibilityLevel = int(properties.number(0));
-  } else if (out->driver == DatabaseKind::OpenGauss) {
+  } else if (out->driver == DatabaseKind::OpenGauss || out->driver == DatabaseKind::GaussDb) {
     Stmt properties(d->db, "SELECT mode FROM opengauss_scope_properties WHERE scope=?");
     properties.bind(1, key);
     if (properties.row())
@@ -399,9 +403,9 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key, bool pendingInvalida
     loadedBytes += 2LL * o.packageName.size();
     const auto kind=objects.number(9),volatility=objects.number(10);
     if(kind>=0 && kind<=static_cast<int>(sql::compiler::RoutineKind::EventTriggerFunction))o.routineKind=static_cast<sql::compiler::RoutineKind>(kind);
-    if (usesNativePostgres(out->driver) && o.kind == "function" && o.type == "trigger")
+    if (usesPostgresCompatibleSql(out->driver) && o.kind == "function" && o.type == "trigger")
       o.routineKind = sql::compiler::RoutineKind::TriggerFunction;
-    if (usesNativePostgres(out->driver) && o.kind == "function" && o.type == "event_trigger")
+    if (usesPostgresCompatibleSql(out->driver) && o.kind == "function" && o.type == "event_trigger")
       o.routineKind = sql::compiler::RoutineKind::EventTriggerFunction;
     if(volatility>=0 && volatility<=static_cast<int>(sql::compiler::FunctionVolatility::Volatile))o.volatility=static_cast<sql::compiler::FunctionVolatility>(volatility);
     if (o.kind == "table") {
@@ -434,7 +438,7 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key, bool pendingInvalida
       else if (kind == "scalar") object.oracleSqlMacro = Kind::Scalar;
     }
   }
-  if (usesOracleSql(out->driver)) {
+  {
     Stmt synonyms(d->db, "SELECT object_key,target_schema,target_name,remote FROM oracle_synonym_targets WHERE scope=?");
     synonyms.bind(1, key);
     while (synonyms.row()) {
@@ -474,6 +478,30 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key, bool pendingInvalida
       if (loadedBytes > 16 * 1024 * 1024)
         throw std::runtime_error("metadata cache snapshot byte limit exceeded");
       out->objects[index].hsqlDbPeriod = std::move(period);
+    }
+  }
+  {
+    Stmt fks(d->db, "SELECT object_key,payload FROM table_foreign_keys WHERE scope=? ORDER BY object_key,ordinal");
+    fks.bind(1, key);
+    while (fks.row()) {
+      const auto index = positions.value(fks.text(0), -1);
+      if (index < 0 || out->objects[index].kind != "table") continue;
+      const auto raw = fks.text(1);
+      loadedBytes += 2LL * raw.size();
+      if (loadedBytes > 16 * 1024 * 1024)
+        throw std::runtime_error("metadata cache snapshot byte limit exceeded");
+      const auto doc = QJsonDocument::fromJson(raw.toUtf8());
+      if (!doc.isObject()) continue;
+      const auto obj = doc.object();
+      MetadataForeignKey fk;
+      fk.name = obj.value(QStringLiteral("n")).toString();
+      fk.refDatabase = obj.value(QStringLiteral("rd")).toString();
+      fk.refSchema = obj.value(QStringLiteral("rs")).toString();
+      fk.refTable = obj.value(QStringLiteral("rt")).toString();
+      for (const auto &v : obj.value(QStringLiteral("c")).toArray()) fk.columns << v.toString();
+      for (const auto &v : obj.value(QStringLiteral("rc")).toArray()) fk.refColumns << v.toString();
+      if (!fk.columns.isEmpty() && !fk.refTable.isEmpty() && fk.columns.size() == fk.refColumns.size())
+        out->objects[index].foreignKeys.push_back(std::move(fk));
     }
   }
   Stmt members(
@@ -764,7 +792,7 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
       properties.bind(2, *s.sqlServerCompatibilityLevel);
       properties.done();
     }
-    if (s.driver == DatabaseKind::OpenGauss && s.openGaussMode) {
+    if ((s.driver == DatabaseKind::OpenGauss || s.driver == DatabaseKind::GaussDb) && s.openGaussMode) {
       const auto mode = sql::compiler::openGaussModeName(*s.openGaussMode);
       Stmt properties(d->db, "INSERT INTO opengauss_scope_properties VALUES(?,?)");
       properties.bind(1, s.key);
@@ -802,7 +830,8 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
         invisibleMember(d->db, "INSERT INTO invisible_members VALUES(?,?,?)"),
         tableProof(d->db,"INSERT INTO table_proofs VALUES(?,?,?,?)"),
         rowSecurity(d->db,"INSERT INTO row_security_disabled VALUES(?,?)"),
-        source(d->db,"INSERT INTO object_definitions VALUES(?,?,?)");
+        source(d->db,"INSERT INTO object_definitions VALUES(?,?,?)"),
+        foreignKey(d->db,"INSERT INTO table_foreign_keys VALUES(?,?,?,?)");
     if (s.objects.size() > 20000)
       throw std::runtime_error("metadata cache object limit exceeded");
     int count = 0;
@@ -868,7 +897,7 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
             ? QStringLiteral("table") : QStringLiteral("scalar"));
         oracleMacro.done();
       }
-      if (usesOracleSql(s.driver) && o.kind == "synonym" && o.oracleSynonym) {
+      if (o.kind == "synonym" && o.oracleSynonym) {
         const auto &target = *o.oracleSynonym;
         bytes += 2LL * (target.schema.size() + target.name.size());
         if (bytes > 16 * 1024 * 1024)
@@ -1000,6 +1029,27 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
         secondaryProof.bind(3,table.noDescendantsKnown);
         secondaryProof.bind(4,payload);
         secondaryProof.done();
+      }
+    }
+    for (const auto &table : s.objects) {
+      if (table.kind != QLatin1String("table") || table.foreignKeys.isEmpty()) continue;
+      int fkOrd = 0;
+      for (const auto &fk : table.foreignKeys) {
+        if (fk.columns.isEmpty() || fk.refTable.isEmpty() || fk.columns.size() != fk.refColumns.size()) continue;
+        QJsonArray cols, refCols;
+        for (const auto &c : fk.columns) cols.append(c);
+        for (const auto &c : fk.refColumns) refCols.append(c);
+        const QJsonObject j{{QStringLiteral("n"), fk.name}, {QStringLiteral("c"), cols},
+                            {QStringLiteral("rd"), fk.refDatabase}, {QStringLiteral("rs"), fk.refSchema},
+                            {QStringLiteral("rt"), fk.refTable}, {QStringLiteral("rc"), refCols}};
+        const auto payload = QString::fromUtf8(QJsonDocument(j).toJson(QJsonDocument::Compact));
+        if (payload.size() > 65536 || bytes + 2LL * payload.size() > 16 * 1024 * 1024) continue;
+        bytes += 2LL * payload.size();
+        foreignKey.bind(1, s.key);
+        foreignKey.bind(2, table.key);
+        foreignKey.bind(3, fkOrd++);
+        foreignKey.bind(4, payload);
+        foreignKey.done();
       }
     }
     if (s.statistics || !s.statisticsWarning.isEmpty()) {

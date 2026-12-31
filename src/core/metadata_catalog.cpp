@@ -722,7 +722,7 @@ MetadataCatalog::matchingObjects(const sql::compiler::NameResolutionContext &ctx
     {K::Sequence,"sequence"},{K::Trigger,"trigger"},{K::Type,"type"},{K::Synonym,"synonym"},
     {K::Package,"package"},{K::Event,"event"},{K::Statistic,"statistic"},{K::DatabaseLink,"databaseLink"},
     {K::ForeignDataWrapper,"foreignDataWrapper"},{K::ForeignServer,"foreignServer"},{K::EventTrigger,"eventTrigger"},
-    {K::TableGroup,"tableGroup"}};
+    {K::TableGroup,"tableGroup"},{K::Role,"role"},{K::MySqlAccount,"mysqlAccount"},{K::Publication,"publication"},{K::Subscription,"subscription"},{K::Projection,"projection"},{K::PartitionFunction,"partitionFunction"},{K::PartitionScheme,"partitionScheme"},{K::Tablespace,"tablespace"},{K::ChangeStream,"changeStream"}};
   std::vector<sql::compiler::CatalogObjectDefinition> out;
   if (!lookup_ || !snapshot_ || snapshot_->invalidated) return out;
   const bool trinoCatalogs = isTrinoFamily(snapshot_->driver) && kind == K::Database;
@@ -747,7 +747,7 @@ MetadataCatalog::matchingObjects(const sql::compiler::NameResolutionContext &ctx
       const auto shape = lookup_->sqlServerTableTypes.find(std::size_t(row));
       if (shape != lookup_->sqlServerTableTypes.end()) out.back().sqlServerTableType = shape->second;
     }
-    if (kind == K::Synonym && usesOracleSql(snapshot_->driver) && o.oracleSynonym && current()) {
+    if (kind == K::Synonym && o.oracleSynonym && current()) {
       const auto &target = *o.oracleSynonym;
       out.back().oracleSynonym = std::make_shared<sql::compiler::OracleSynonymReference>(
           sql::compiler::OracleSynonymReference{{target.schema.toStdString(), target.name.toStdString()}, target.remote});
@@ -800,7 +800,8 @@ std::optional<sql::compiler::SqlType> MetadataCatalog::findMariaDbSequenceType(
 std::optional<sql::compiler::CatalogObjectDefinition> MetadataCatalog::findOracleSynonym(
     const sql::compiler::NameResolutionContext &ctx, const std::vector<std::string> &name) const {
   using namespace sql::compiler;
-  if (!lookup_ || !current() || !usesOracleSql(snapshot_->driver) ||
+  if (!lookup_ || !current() ||
+      !(usesOracleSql(snapshot_->driver) || snapshot_->driver == DatabaseKind::Dameng || usesPostgresCompatibleSql(snapshot_->driver)) ||
       ctx.database != snapshot_->database.toStdString() || name.empty() || name.size() > 2) return {};
   const auto owners = resolvedSchemas(ctx, name);
   if (owners.empty()) return {};
@@ -1462,7 +1463,7 @@ MetadataCatalog::findRoutines(const sql::compiler::NameResolutionContext &ctx,
     for (const auto &schema : resolvedSchemas(ctx, name))
       append(indexKey(procedure ? "procedure" : "function", normalized(schema),
                isMySqlFamily(snapshot_->driver) ? folded(name.back()) : normalized(name.back())));
-  if (usesOracleSql(snapshot_->driver) && (name.size() == 2 || name.size() == 3)) {
+  if ((usesOracleSql(snapshot_->driver) || snapshot_->driver == DatabaseKind::OpenGauss || snapshot_->driver == DatabaseKind::GaussDb || snapshot_->driver == DatabaseKind::Kingbase) && (name.size() == 2 || name.size() == 3)) {
     auto owner = name.size() == 3 ? name[0] : ctx.schema;
     if (owner.empty() && !snapshot_->searchPath.isEmpty()) owner = snapshot_->searchPath.front().toStdString();
     if (!owner.empty())

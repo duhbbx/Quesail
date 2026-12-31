@@ -6495,7 +6495,7 @@ private slots:
                     statements << sql;
                     if (sql.contains("information_schema.tables")) return tableResult;
                     if (sql.contains("information_schema.columns")) return columns;
-                    if (sql.contains("information_schema.views")) return {};
+                    if (sql.contains("information_schema.views") || sql.contains("information_schema.schemata") || sql.contains("information_schema.statistics")) return {};
                     if (sql.contains("information_schema.materialized_views") || sql.contains("mv_infos(")) return views;
                     throw std::runtime_error("Unexpected OLAP metadata request");
                 }
@@ -6514,7 +6514,7 @@ private slots:
             QCOMPARE(snapshot.objects.front().columns.size(), 1);
             QCOMPARE(snapshot.objects.back().columns.size(), 1);
             QCOMPARE(snapshot.objects.at(1).kind, QString("view"));
-            QCOMPARE(db.statements.size(), 4); QVERIFY(db.statements.at(2).contains(kind == DatabaseKind::StarRocks ? "information_schema.materialized_views" : "mv_infos("));
+            QCOMPARE(db.statements.size(), 6); QVERIFY(db.statements.at(2).contains(kind == DatabaseKind::StarRocks ? "information_schema.materialized_views" : "mv_infos("));
             MetadataCatalog catalog(std::make_shared<const MetadataSnapshot>(snapshot));
             const auto dialect = compilerProfileFor(kind);
             QVERIFY(dialect);

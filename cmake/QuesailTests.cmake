@@ -265,6 +265,10 @@ quesail_add_core_test(quesail-background-task-persistence-tests quesail-backgrou
 quesail_add_core_test(quesail-session-reconnect-tests quesail-session-reconnect
     SOURCES tests/session_reconnect_test.cpp
     TIMEOUT 30)
+quesail_add_core_test(quesail-metadata-extras-tests quesail-metadata-extras
+    SOURCES tests/metadata_extras_test.cpp
+    INCLUDES src/core
+    TIMEOUT 30)
 
 # Core tests with optional driver / JDBC / DuckDB dependencies
 quesail_add_core_test(quesail-routine-tests quesail-routines
