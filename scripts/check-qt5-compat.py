@@ -147,6 +147,10 @@ RULES: list[tuple[re.Pattern[str], str]] = [
         "QColor::fromString() requires Qt 6.4+ (use QColor(str) or guard with #if QT_VERSION >= QT_VERSION_CHECK(6, 4, 0))",
     ),
     (
+        re.compile(r"(?:->|\.)get(?:Hsl|Rgb|Hsv|Cmyk)F\s*\("),
+        "QColor::get{Hsl,Rgb,Hsv,Cmyk}F() takes qreal* in Qt 5 and float* in Qt 6 (use .hslHueF()/.redF() getters or guard with #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0))",
+    ),
+    (
         re.compile(r"(?:->|\.)typeId\s*\(|\bQVariant::typeId\b"),
         "QVariant::typeId() requires Qt 6 (use userType() for Qt 5.15 / Qt 6 compatibility)",
     ),
