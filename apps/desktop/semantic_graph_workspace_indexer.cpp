@@ -4,7 +4,9 @@
 
 #include "editor.hpp"
 #include "query_pane.hpp"
+#include "quesail/database_storage_usage.hpp"
 #include "quesail/local_store.hpp"
+#include "quesail/pii_compliance_scanner.hpp"
 #include "quesail/query_library_index.hpp"
 #include "quesail/semantic_graph.hpp"
 
@@ -262,9 +264,36 @@ void SemanticGraphWorkspaceIndexer::removeOpenQueryPane(const QString &sessionId
         graph_->removeSqlScript(prev.profileId, prev.scriptId);
 }
 
+int SemanticGraphWorkspaceIndexer::restorePersistedStorageSync() {
+    if (!graph_ || dataDirectory_.trimmed().isEmpty())
+        return 0;
+    const QString storePath = quesail::localStorePath(dataDirectory_);
+    const QVector<quesail::DatabaseStorageSnapshot> snapshots =
+        quesail::loadLatestStorageSnapshots(storePath);
+    for (int i = 0; i < int(snapshots.size()); ++i)
+        graph_->attachStorageSnapshot(snapshots.at(i));
+    storageRestored_.store(true);
+    return int(snapshots.size());
+}
+
+int SemanticGraphWorkspaceIndexer::restorePersistedGovernanceSync() {
+    if (!graph_ || dataDirectory_.trimmed().isEmpty())
+        return 0;
+    const QString storePath = quesail::localStorePath(dataDirectory_);
+    const auto reports = quesail::loadLatestComplianceReports(storePath);
+    for (int i = 0; i < int(reports.size()); ++i)
+        graph_->attachComplianceReport(reports.at(i).first, reports.at(i).second);
+    governanceRestored_.store(true);
+    return int(reports.size());
+}
+
 int SemanticGraphWorkspaceIndexer::indexQueryLibrarySync() {
     if (!graph_ || dataDirectory_.trimmed().isEmpty())
         return 0;
+    if (!storageRestored_.exchange(true))
+        restorePersistedStorageSync();
+    if (!governanceRestored_.exchange(true))
+        restorePersistedGovernanceSync();
 
     const QString storePath = quesail::localStorePath(dataDirectory_);
     const quesail::QueryLibraryIndex idx = quesail::loadQueryLibraryIndex(storePath);
@@ -357,6 +386,17 @@ void SemanticGraphWorkspaceIndexer::refreshQueryLibraryAsync() {
                     self->libraryScanRunning_.store(false);
                 return;
             }
+            if (self && !self->storageRestored_.exchange(true)) {
+                const QVector<quesail::DatabaseStorageSnapshot> snaps =
+                    quesail::loadLatestStorageSnapshots(storePath);
+                for (int s = 0; s < int(snaps.size()) && !cancelToken->load(); ++s)
+                    graphPtr->attachStorageSnapshot(snaps.at(s));
+            }
+            if (self && !self->governanceRestored_.exchange(true)) {
+                const auto reports = quesail::loadLatestComplianceReports(storePath);
+                for (int r = 0; r < int(reports.size()) && !cancelToken->load(); ++r)
+                    graphPtr->attachComplianceReport(reports.at(r).first, reports.at(r).second);
+            }
             const quesail::QueryLibraryIndex idx = quesail::loadQueryLibraryIndex(storePath);
             QHash<QString, LibraryFileStamp> newStamps;
             QSet<QString> seenKeys;
@@ -423,17 +463,25 @@ void SemanticGraphWorkspaceIndexer::refreshQueryLibraryAsync() {
         }));
 }
 
-const quesail::SemanticGraph *workspaceSemanticGraphForWindow(const QWidget *widget) {
+quesail::SemanticGraph *workspaceSemanticGraphMutableForWindow(const QWidget *widget) {
     if (!widget)
         return nullptr;
-    QWidget *top = widget->window();
-    if (!top)
-        return nullptr;
-    if (auto *indexer = top->findChild<SemanticGraphWorkspaceIndexer *>(
-            QStringLiteral("semanticGraphWorkspaceIndexer"))) {
-        return indexer->semanticGraph();
+    const QWidget *cur = widget;
+    for (int depth = 0; cur && depth < 8; ++depth) {
+        QWidget *top = cur->window();
+        if (!top)
+            break;
+        if (auto *indexer = top->findChild<SemanticGraphWorkspaceIndexer *>(
+                QStringLiteral("semanticGraphWorkspaceIndexer"))) {
+            return indexer->semanticGraph();
+        }
+        cur = top->parentWidget();
     }
     return nullptr;
+}
+
+const quesail::SemanticGraph *workspaceSemanticGraphForWindow(const QWidget *widget) {
+    return workspaceSemanticGraphMutableForWindow(widget);
 }
 
 } // namespace quesail::ui

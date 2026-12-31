@@ -9,6 +9,7 @@
 #include "quesail/repo_lineage_coordinator.hpp"
 #include "quesail/semantic_graph.hpp"
 #include "quesail/semantic_graph_queries.hpp"
+#include "semantic_graph_workspace_indexer.hpp"
 #include "quesail/sql/compiler/refactoring_migration.hpp"
 #include "quesail/sql/compiler/workspace_index.hpp"
 #include "quesail/ui_theme.hpp"
@@ -754,7 +755,11 @@ bool previewTableDesignCrossObjectImpact(
     QWidget *parent,
     const TableDesignCrossObjectInput &input,
     bool showEmptyNotice) {
-  const auto lineageChanges = detectLineageColumnChanges(input);
+  TableDesignCrossObjectInput effective = input;
+  if (!effective.semanticGraph)
+    effective.semanticGraph = quesail::ui::workspaceSemanticGraphForWindow(parent);
+
+  const auto lineageChanges = detectLineageColumnChanges(effective);
   if (lineageChanges.isEmpty()) {
     if (showEmptyNotice) {
       quesail::ui::MessageDialog::information(
@@ -765,31 +770,31 @@ bool previewTableDesignCrossObjectImpact(
     return false;
   }
 
-  const auto plan = buildTableDesignCrossObjectPlan(input);
+  const auto plan = buildTableDesignCrossObjectPlan(effective);
   QVector<quesail::sql::compiler::ColumnImpactGraphReport> lineageReports;
   quesail::RepoLineageCoordinator coordinator;
   bool hasLineageHits = false;
 
-  if (!input.gitRepoRoot.trimmed().isEmpty() || input.metadata) {
-    if (!input.lineageCachePath.trimmed().isEmpty()) {
-      coordinator.loadCacheIfPresent(input.lineageCachePath);
+  if (!effective.gitRepoRoot.trimmed().isEmpty() || effective.metadata) {
+    if (!effective.lineageCachePath.trimmed().isEmpty()) {
+      coordinator.loadCacheIfPresent(effective.lineageCachePath);
     } else {
       const QString cacheDir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
       if (!cacheDir.isEmpty()) {
-        const QString scopeKey = input.profile.id + QLatin1Char('|') + input.gitRepoRoot;
+        const QString scopeKey = effective.profile.id + QLatin1Char('|') + effective.gitRepoRoot;
         coordinator.loadCacheIfPresent(quesail::RepoLineageCoordinator::defaultCachePath(cacheDir, scopeKey));
       }
     }
-    if (input.metadata)
-      coordinator.indexMetadataSnapshot(input.metadata, input.profile.driver);
-    if (!input.gitRepoRoot.trimmed().isEmpty())
-      coordinator.indexGitRepository(input.gitRepoRoot, input.profile.driver);
+    if (effective.metadata)
+      coordinator.indexMetadataSnapshot(effective.metadata, effective.profile.driver);
+    if (!effective.gitRepoRoot.trimmed().isEmpty())
+      coordinator.indexGitRepository(effective.gitRepoRoot, effective.profile.driver);
     coordinator.saveCacheIfConfigured();
 
-    const QString effectiveSchema = !input.before.node.schema.isEmpty()
-                                        ? input.before.node.schema
-                                        : (input.metadata ? input.metadata->schema : QString{});
-    const QString tableName = input.before.node.object;
+    const QString effectiveSchema = !effective.before.node.schema.isEmpty()
+                                        ? effective.before.node.schema
+                                        : (effective.metadata ? effective.metadata->schema : QString{});
+    const QString tableName = effective.before.node.object;
     for (int i = 0; i < int(lineageChanges.size()); ++i) {
       const auto &chg = lineageChanges.at(i);
       const auto rep = coordinator.analyzeColumnChange(

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "quesail/drop_impact.hpp"
+#include "quesail/semantic_graph.hpp"
 #include <QFrame>
 #include <QVector>
 
@@ -33,6 +34,7 @@ public:
     void setCascade(bool cascade);
     bool isCascade() const { return cascade_; }
     void applyResult(const DropImpactResult &result);
+    void setSemanticGraph(quesail::SemanticGraph *graph);
     void cancel();
     int itemCount() const { return items_.size(); }
     int blockingDependencyCount() const;
@@ -48,6 +50,10 @@ private:
     void rebuildSummaryPills();
     void rebuildTree();
     void applyFilter();
+    const quesail::SemanticGraph *resolveGraph() const;
+    quesail::SemanticGraph *resolveMutableGraph() const;
+    void ingestRemoteResultIntoGraph(const DropImpactResult &result);
+    void mergeSemanticGraphImpact();
     QString impactLabel(DropImpactRole role) const;
     QString pathLabel(const DropImpactItem &item) const;
     QString objectDisplayName(const DropImpactItem &item) const;
@@ -60,6 +66,9 @@ private:
     bool running_ = false;
     QVector<DropImpactItem> items_;
     DropImpactResult lastResult_;
+    quesail::SemanticGraph *semanticGraph_ = nullptr;
+    quesail::StorageAspect targetStorage_;
+    quesail::GovernanceAspect targetGovernance_;
 
     QHBoxLayout *pillsLayout_ = nullptr;
     QWidget *pillsContainer_ = nullptr;

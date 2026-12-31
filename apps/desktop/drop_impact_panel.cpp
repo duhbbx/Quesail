@@ -5,10 +5,15 @@
 #include "connection_form.hpp"
 #include "object_list_filter.hpp"
 #include "search_highlights.hpp"
+#include "semantic_graph_workspace_indexer.hpp"
 #include "quesail/database.hpp"
+#include "quesail/database_storage_usage.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/object_management.hpp"
+#include "quesail/pii_compliance_scanner.hpp"
+#include "quesail/semantic_graph_queries.hpp"
 #include "quesail/ui_theme.hpp"
+#include <QSet>
 #include <QBrush>
 #include <QColor>
 #include <QCoreApplication>
@@ -198,9 +203,147 @@ void DropImpactPanel::setTargets(const QVector<CatalogNode> &targets) {
         startAnalysis();
 }
 
+void DropImpactPanel::setSemanticGraph(quesail::SemanticGraph *graph) {
+    semanticGraph_ = graph;
+}
+
+const quesail::SemanticGraph *DropImpactPanel::resolveGraph() const {
+    return semanticGraph_ ? semanticGraph_ : workspaceSemanticGraphForWindow(this);
+}
+
+quesail::SemanticGraph *DropImpactPanel::resolveMutableGraph() const {
+    return semanticGraph_ ? semanticGraph_ : workspaceSemanticGraphMutableForWindow(this);
+}
+
+void DropImpactPanel::ingestRemoteResultIntoGraph(const DropImpactResult &result) {
+    if (result.cancelled || !result.error.isEmpty() || result.items.isEmpty() || targets_.isEmpty())
+        return;
+    quesail::SemanticGraph *graph = resolveMutableGraph();
+    if (!graph || profile_.id.trimmed().isEmpty())
+        return;
+    const CatalogNode &primary = targets_.first();
+    CatalogDependencyObject refObj;
+    refObj.kind = primary.kind;
+    refObj.database = primary.database.isEmpty() ? profile_.database : primary.database;
+    refObj.schema = primary.schema;
+    refObj.object = primary.object.isEmpty() ? primary.name : primary.object;
+    if (refObj.object.trimmed().isEmpty())
+        return;
+
+    CatalogDependencyResult deps;
+    for (int i = 0; i < int(result.items.size()); ++i) {
+        const DropImpactItem &it = result.items.at(i);
+        if (it.depth != 1 || it.role == DropImpactRole::ContainedInSchema)
+            continue;
+        if (it.object.object.trimmed().isEmpty())
+            continue;
+        CatalogDependencyEdge e;
+        e.dependent = it.object;
+        e.referenced = refObj;
+        if (!it.viaLabel.isEmpty())
+            e.dependent.detail = it.viaLabel;
+        deps.edges.append(std::move(e));
+    }
+    if (deps.edges.isEmpty())
+        return;
+    const QString scopeKey = QStringLiteral("drop-impact:") + profile_.id + QLatin1Char(':') +
+                             refObj.database.toLower() + QLatin1Char(':') +
+                             refObj.schema.toLower() + QLatin1Char(':') +
+                             refObj.object.toLower();
+    graph->ingestCatalogDependencies(profile_.id, profile_.driver, deps, scopeKey);
+}
+
+void DropImpactPanel::mergeSemanticGraphImpact() {
+    targetStorage_ = {};
+    targetGovernance_ = {};
+    const quesail::SemanticGraph *graph = resolveGraph();
+    if (!graph || profile_.id.trimmed().isEmpty() || targets_.isEmpty())
+        return;
+
+    auto dedupKey = [](const QString &kind, const QString &schema, const QString &obj) {
+        return kind.trimmed().toLower() + QChar(0x1f) +
+               schema.trimmed().toLower() + QChar(0x1f) +
+               obj.trimmed().toLower();
+    };
+    QSet<QString> seen;
+    for (int i = 0; i < int(items_.size()); ++i) {
+        const auto &o = items_.at(i).object;
+        seen.insert(dedupKey(o.kind, o.schema, o.object));
+    }
+
+    for (int t = 0; t < int(targets_.size()); ++t) {
+        const CatalogNode &node = targets_.at(t);
+        EntityId id;
+        id.profileId = profile_.id.trimmed();
+        id.database = node.database.trimmed().isEmpty() ? profile_.database.trimmed() : node.database.trimmed();
+        id.schema = node.schema.trimmed();
+        id.kind = entityKindFromMetadataString(node.kind);
+        id.name = node.object.trimmed().isEmpty() ? node.name.trimmed() : node.object.trimmed();
+        if (!id.isValid())
+            continue;
+
+        SemanticImpactReport report = computeSemanticDropImpact(*graph, id, 3, 64);
+        if (report.affected.isEmpty() && !report.targetStorage.present &&
+            !report.targetGovernance.present && !id.database.isEmpty()) {
+            EntityId noDb = id;
+            noDb.database.clear();
+            report = computeSemanticDropImpact(*graph, noDb, 3, 64);
+        }
+
+        if (report.targetStorage.present &&
+            (!targetStorage_.present || report.targetStorage.totalBytes > targetStorage_.totalBytes)) {
+            targetStorage_ = report.targetStorage;
+        }
+        if (report.targetGovernance.present) {
+            targetGovernance_.present = true;
+            if (int(report.targetGovernance.highestRisk) > int(targetGovernance_.highestRisk))
+                targetGovernance_.highestRisk = report.targetGovernance.highestRisk;
+            for (int k = 0; k < int(report.targetGovernance.findingKinds.size()); ++k) {
+                const QString &fk = report.targetGovernance.findingKinds.at(k);
+                if (!targetGovernance_.findingKinds.contains(fk))
+                    targetGovernance_.findingKinds.append(fk);
+            }
+        }
+
+        for (int i = 0; i < int(report.affected.size()); ++i) {
+            const SemanticImpactEntry &entry = report.affected.at(i);
+            if (entry.entity.kind == EntityKind::Column)
+                continue;
+            DropImpactItem item;
+            item.object.kind = entityKindKey(entry.entity.kind);
+            item.object.database = entry.entity.database;
+            item.object.schema = entry.entity.schema;
+            item.object.object = entry.entity.name;
+            item.depth = entry.depth;
+            item.viaLabel = entry.label;
+            item.crossSchema = (!id.schema.isEmpty() && !entry.entity.schema.isEmpty() &&
+                                id.schema.compare(entry.entity.schema, Qt::CaseInsensitive) != 0);
+            if (entry.entity.kind == EntityKind::Script || entry.relationKind == SemanticEdgeKind::ScriptReference) {
+                item.object.kind = QStringLiteral("script");
+                item.role = DropImpactRole::ReferenceBroken;
+            } else if (entry.relationKind == SemanticEdgeKind::ForeignKey) {
+                item.role = DropImpactRole::ConstraintRemoved;
+            } else if (entry.entity.kind == EntityKind::View ||
+                       entry.entity.kind == EntityKind::MaterializedView) {
+                item.role = DropImpactRole::CascadeDropped;
+            } else {
+                item.role = DropImpactRole::ReferenceBroken;
+            }
+            const QString key = dedupKey(item.object.kind, item.object.schema, item.object.object);
+            if (seen.contains(key))
+                continue;
+            seen.insert(key);
+            items_.append(std::move(item));
+        }
+    }
+}
+
 void DropImpactPanel::startAnalysis() {
     if (!canConnect_) {
-        statusLabel_->setText(quesail::trText(QStringLiteral("当前连接尚未认证，暂无法预检依赖对象")));
+        DropImpactResult offline;
+        offline.supported = false;
+        offline.warning = quesail::trText(QStringLiteral("当前连接尚未认证，暂无法预检依赖对象"));
+        applyResult(offline);
         return;
     }
     if (targets_.isEmpty() || !supportsDependencyGraph(profile_.driver)) {
@@ -248,6 +391,7 @@ void DropImpactPanel::startAnalysis() {
             if (!app || token->load()) return;
             QMetaObject::invokeMethod(app, [guard, token, res = std::move(res)]() mutable {
                 if (!guard || token->load()) return;
+                guard->ingestRemoteResultIntoGraph(res);
                 guard->applyResult(res);
             }, Qt::QueuedConnection);
         }));
@@ -281,6 +425,7 @@ void DropImpactPanel::applyResult(const DropImpactResult &result) {
     running_ = false;
     lastResult_ = result;
     items_ = result.items;
+    mergeSemanticGraphImpact();
     progress_->hide();
     refresh_->setEnabled(canConnect_);
 
@@ -294,8 +439,10 @@ void DropImpactPanel::applyResult(const DropImpactResult &result) {
         filter_->hide();
         return;
     }
-    if (!result.supported) {
-        statusLabel_->setText(quesail::trText(QStringLiteral("当前对象类型暂不支持依赖预检，删除规则以数据库返回为准")));
+    if (!result.supported && items_.isEmpty()) {
+        statusLabel_->setText(result.warning.isEmpty()
+                                  ? quesail::trText(QStringLiteral("当前对象类型暂不支持依赖预检，删除规则以数据库返回为准"))
+                                  : result.warning);
         statusLabel_->show();
         tree_->hide();
         filter_->hide();
@@ -342,11 +489,15 @@ void DropImpactPanel::rebuildSummaryPills() {
         delete item;
     }
     const auto &c = quesail::activeThemeSpec().colors;
-    if (!lastResult_.supported || lastResult_.cancelled) return;
+    if ((!lastResult_.supported && items_.isEmpty()) || lastResult_.cancelled) return;
 
-    int cascadeCount = 0, constraintCount = 0, refCount = 0, containedCount = 0, crossCount = 0;
+    int cascadeCount = 0, constraintCount = 0, refCount = 0, scriptCount = 0, containedCount = 0, crossCount = 0;
     for (const auto &it : items_) {
         if (it.crossSchema) ++crossCount;
+        if (it.object.kind == QLatin1String("script")) {
+            ++scriptCount;
+            continue;
+        }
         switch (it.role) {
         case DropImpactRole::CascadeDropped: ++cascadeCount; break;
         case DropImpactRole::ConstraintRemoved: ++constraintCount; break;
@@ -354,7 +505,7 @@ void DropImpactPanel::rebuildSummaryPills() {
         case DropImpactRole::ContainedInSchema: ++containedCount; break;
         }
     }
-    if (items_.isEmpty() && lastResult_.error.isEmpty()) {
+    if (items_.isEmpty() && !targetStorage_.present && !targetGovernance_.present && lastResult_.error.isEmpty()) {
         pillsLayout_->addWidget(makePill(quesail::trText(QStringLiteral("无外部依赖")), c.bgHover, c.textSecondary, c.borderSubtle, pillsContainer_));
         return;
     }
@@ -371,12 +522,33 @@ void DropImpactPanel::rebuildSummaryPills() {
         const QString lbl = quesail::trText(QStringLiteral("例程引用 %1")).arg(refCount);
         pillsLayout_->addWidget(makePill(lbl, c.bgHover, c.textSecondary, c.border, pillsContainer_));
     }
+    if (scriptCount > 0) {
+        const QString lbl = quesail::trText(QStringLiteral("本地脚本")) + QStringLiteral(" ") + QString::number(scriptCount);
+        pillsLayout_->addWidget(makePill(lbl, c.accentSoft, c.accentText, c.accentBorder, pillsContainer_));
+    }
     if (containedCount > 0) {
         const QString lbl = quesail::trText(QStringLiteral("Schema 内 %1")).arg(containedCount);
         pillsLayout_->addWidget(makePill(lbl, c.accentSoft, c.accentText, c.accentBorder, pillsContainer_));
     }
     if (crossCount > 0) {
         const QString lbl = quesail::trText(QStringLiteral("跨 Schema %1")).arg(crossCount);
+        pillsLayout_->addWidget(makePill(lbl, c.badgeProdBg, c.badgeProdFg, c.danger, pillsContainer_));
+    }
+    if (targetStorage_.present) {
+        const QString lbl = quesail::trText(QStringLiteral("总占用")) + QStringLiteral(": ") +
+                            quesail::formatUsageBytes(targetStorage_.totalBytes);
+        pillsLayout_->addWidget(makePill(lbl, c.bgHover, c.textSecondary, c.border, pillsContainer_));
+    }
+    if (targetGovernance_.present) {
+        quesail::ComplianceRiskLevel risk = quesail::ComplianceRiskLevel::Low;
+        if (targetGovernance_.highestRisk == quesail::GovernanceSensitivity::Critical)
+            risk = quesail::ComplianceRiskLevel::Critical;
+        else if (targetGovernance_.highestRisk == quesail::GovernanceSensitivity::High)
+            risk = quesail::ComplianceRiskLevel::High;
+        else if (targetGovernance_.highestRisk == quesail::GovernanceSensitivity::Medium)
+            risk = quesail::ComplianceRiskLevel::Medium;
+        const QString lbl = quesail::trText(QStringLiteral("隐私合规扫描")) + QStringLiteral(": ") +
+                            quesail::complianceRiskLevelLabel(risk);
         pillsLayout_->addWidget(makePill(lbl, c.badgeProdBg, c.badgeProdFg, c.danger, pillsContainer_));
     }
 }
@@ -429,7 +601,9 @@ void DropImpactPanel::rebuildTree() {
         row->setText(0, display);
         row->setIcon(0, quesail::ui::objectIcon(it.object.kind, false));
         row->setToolTip(0, display);
-        row->setText(1, quesail::trText(quesail::catalogObjectTypeName(it.object.kind)));
+        row->setText(1, it.object.kind == QLatin1String("script")
+                            ? quesail::trText(QStringLiteral("本地脚本"))
+                            : quesail::trText(quesail::catalogObjectTypeName(it.object.kind)));
         const QString imp = impactLabel(it.role);
         row->setText(2, imp);
         row->setToolTip(2, imp);

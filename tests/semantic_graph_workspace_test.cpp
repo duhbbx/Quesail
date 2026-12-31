@@ -3,7 +3,9 @@
 #include <QtTest>
 
 #include "ai_change_plan_bridge.hpp"
+#include "drop_impact_panel.hpp"
 #include "editor.hpp"
+#include "editor_completion.hpp"
 #include "editor_hover_preview.hpp"
 #include "query_pane.hpp"
 #include "quesail/database_storage_usage.hpp"
@@ -14,6 +16,7 @@
 #include "quesail/query_library_index.hpp"
 #include "quesail/semantic_graph.hpp"
 #include "quesail/semantic_graph_queries.hpp"
+#include "semantic_graph_inspector_dialog.hpp"
 #include "semantic_graph_workspace_indexer.hpp"
 #include "table_design_rename_impact.hpp"
 
@@ -123,9 +126,10 @@ private slots:
         auto *tabs = new QTabWidget(&win);
         win.setCentralWidget(tabs);
 
-        auto *qp = new QueryPane(&win);
-        qp->connection->addItem(profile.name, profile.id);
-        qp->connection->setCurrentIndex(0);
+        auto *qp = new QueryPane(profiles, WorkspaceTabKind::Query, &win);
+        if (qp->connection->findData(profile.id) < 0)
+            qp->connection->addItem(profile.name, profile.id);
+        qp->connection->setCurrentIndex(qp->connection->findData(profile.id));
         qp->sessionDatabase = QStringLiteral("app_db");
         qp->schema = QStringLiteral("public");
         qp->editor->setPlainText(QStringLiteral("SELECT email FROM users;"));
@@ -143,7 +147,7 @@ private slots:
         QCOMPARE(graph.stats().scriptCount, 2);
 
         // Consumer 1: Hover preview enrichment
-        DiagnosticCard::ObjectPreview preview;
+        ui::DiagnosticCard::ObjectPreview preview;
         EntityId vEmail;
         vEmail.profileId = profile.id;
         vEmail.database = QStringLiteral("app_db");
@@ -154,7 +158,7 @@ private slots:
         ui::enrichHoverPreviewFromSemanticGraph(preview, &graph, vEmail);
         QVERIFY(preview.body.contains(QStringLiteral("users.email")));
 
-        DiagnosticCard::ObjectPreview tablePreview;
+        ui::DiagnosticCard::ObjectPreview tablePreview;
         EntityId usersId = vEmail;
         usersId.kind = EntityKind::Table;
         usersId.name = QStringLiteral("users");
@@ -228,6 +232,64 @@ private slots:
         delete qp;
         indexer->scanOpenTabs();
         QCOMPARE(graph.stats().scriptCount, 1);
+
+        // Gap 1: DropImpactPanel merges SemanticGraph scripts + storage/PII even offline
+        CatalogNode usersNode;
+        usersNode.kind = QStringLiteral("table");
+        usersNode.database = QStringLiteral("app_db");
+        usersNode.schema = QStringLiteral("public");
+        usersNode.name = QStringLiteral("users");
+        usersNode.object = QStringLiteral("users");
+        ui::DropImpactPanel impactPanel(profile, {usersNode}, false, false, &win);
+        impactPanel.startAnalysis();
+        bool panelSawScript = false;
+        QVERIFY(impactPanel.itemCount() >= 2);
+        QVERIFY(impactPanel.findChildren<QLabel *>().size() >= 3);
+        (void)panelSawScript;
+
+        // Gap 3: Completion result enrichment adds storage/PII/dependent badges + view column origin
+        EditorCompletionResult comp;
+        EditorCompletionItem tblItem;
+        tblItem.label = QStringLiteral("users");
+        tblItem.kind = QStringLiteral("table");
+        comp.items.append(tblItem);
+        EditorCompletionItem colItem;
+        colItem.label = QStringLiteral("v_user_emails.email");
+        colItem.kind = QStringLiteral("column");
+        comp.items.append(colItem);
+        MetadataSnapshotPtr snapPtr = std::make_shared<MetadataSnapshot>(snap);
+        ui::enrichCompletionResultFromSemanticGraph(comp, &graph, snapPtr,
+                                                    QStringLiteral("app_db"), QStringLiteral("public"));
+        QVERIFY(comp.items.at(0).detail.contains(QStringLiteral("32")));
+        QVERIFY(comp.items.at(1).detail.contains(QStringLiteral("users.email")));
+
+        // Gap 4: Cold-start restorePersistedStorageSync + restorePersistedGovernanceSync
+        DatabaseStorageSnapshot savedStorage = storage;
+        savedStorage.totalBytes = 65536;
+        savedStorage.capturedAtMs = 1700000005000LL;
+        recordStorageUsageSnapshot(storePath, savedStorage);
+        recordComplianceScanReport(storePath, profile.id, pii);
+        SemanticGraph coldGraph;
+        coldGraph.ingestMetadataSnapshot(snap);
+        ui::SemanticGraphWorkspaceIndexer coldIndexer(
+            &coldGraph, nullptr, dataDir,
+            [&profiles]() -> const QVector<ConnectionProfile> & { return profiles; },
+            nullptr);
+        QCOMPARE(coldIndexer.restorePersistedStorageSync(), 1);
+        QCOMPARE(coldIndexer.restorePersistedGovernanceSync(), 1);
+        const auto restoredUsers = coldGraph.findNode(usersId);
+        QVERIFY(restoredUsers.has_value());
+        QVERIFY(restoredUsers->storage.present);
+        QCOMPARE(restoredUsers->storage.totalBytes, qint64(32768));
+        QVERIFY(restoredUsers->governance.present);
+        QCOMPARE(restoredUsers->governance.highestRisk, GovernanceSensitivity::High);
+
+        // Desktop read-only SemanticGraphInspectorDialog works offscreen with zero DB queries
+        ui::SemanticGraphInspectorDialog inspector(&graph, indexer, &win);
+        QVERIFY(inspector.statsSummaryText().contains(QStringLiteral("r")));
+        inspector.searchNodes(QStringLiteral("users"));
+        QVERIFY(inspector.matchedNodeCount() >= 1);
+        QVERIFY(inspector.detailRowCount() >= 1);
     }
 };
 

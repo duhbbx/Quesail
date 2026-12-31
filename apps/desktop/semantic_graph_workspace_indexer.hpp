@@ -3,6 +3,7 @@
 #pragma once
 
 #include "quesail/database_types.hpp"
+#include "quesail/types.hpp"
 
 #include <QHash>
 #include <QObject>
@@ -51,6 +52,8 @@ public:
 
     void refreshQueryLibraryAsync();
     int indexQueryLibrarySync();
+    int restorePersistedStorageSync();
+    int restorePersistedGovernanceSync();
 
 private:
     struct IndexedTabState {
@@ -88,9 +91,12 @@ private:
     QHash<QString, LibraryFileStamp> libraryStamps_;
     std::shared_ptr<std::atomic<bool>> cancelled_;
     std::atomic<bool> libraryScanRunning_{false};
+    std::atomic<bool> storageRestored_{false};
+    std::atomic<bool> governanceRestored_{false};
 };
 
 // Returns the SemanticGraph owned by the window's SemanticGraphWorkspaceIndexer, if present.
 const quesail::SemanticGraph *workspaceSemanticGraphForWindow(const QWidget *widget);
+quesail::SemanticGraph *workspaceSemanticGraphMutableForWindow(const QWidget *widget);
 
 } // namespace quesail::ui

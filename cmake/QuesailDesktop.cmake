@@ -463,6 +463,7 @@ set(quesail_desktop_library_sources
     apps/desktop/dba_health_report_dialog.cpp
     apps/desktop/database_storage_monitor.cpp
     apps/desktop/semantic_graph_workspace_indexer.cpp
+    apps/desktop/semantic_graph_inspector_dialog.cpp
     apps/desktop/database_storage_pane.cpp
     apps/desktop/storage_waste_pane.cpp
     apps/desktop/pii_compliance_pane.cpp

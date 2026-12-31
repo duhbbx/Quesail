@@ -1147,6 +1147,7 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
           return;
         EditorCompletionResult merged = result;
         if (auto *lt = quesail::ui::SqlLiveTemplateController::forEditor(this)) lt->augmentCompletions(merged);
+        quesail::ui::enrichCompletionResultFromSemanticGraph(merged, semanticGraph_, compilerMetadata_, diagnosticDatabase_, diagnosticSchema_);
         const QString translatedStatus = quesail::trText(merged.status);
         setProperty("sqlCompletionStatus", translatedStatus);
         popup->setStatusText(translatedStatus);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "editor_hover_preview.hpp"
+#include "editor_completion.hpp"
 #include "editor_lsp_session.hpp"
 #include "quesail/database_storage_usage.hpp"
 #include "quesail/i18n.hpp"
@@ -969,6 +970,101 @@ void enrichColumnHoverFromSemanticGraph(DiagnosticCard::ObjectPreview &preview,
     id.name = parts.at(parts.size() - 2);
     id.column = parts.at(parts.size() - 1);
     enrichHoverPreviewFromSemanticGraph(preview, graph, id);
+}
+
+void enrichCompletionResultFromSemanticGraph(EditorCompletionResult &result,
+                                             const quesail::SemanticGraph *graph,
+                                             const quesail::MetadataSnapshotPtr &primary,
+                                             const QString &defaultDatabase,
+                                             const QString &defaultSchema) {
+    if (!graph || !primary || primary->profileId.trimmed().isEmpty() || result.items.isEmpty())
+        return;
+    const QString pid = primary->profileId.trimmed();
+    const QString db = primary->database.isEmpty() ? defaultDatabase : primary->database;
+    const QString sch = primary->schema.isEmpty() ? defaultSchema : primary->schema;
+    const int cap = qMin(64, int(result.items.size()));
+
+    auto appendBadge = [](QString &detail, const QString &badge) {
+        if (badge.isEmpty())
+            return;
+        if (detail.isEmpty())
+            detail = badge;
+        else
+            detail += QStringLiteral(" · ") + badge;
+    };
+
+    for (int i = 0; i < cap; ++i) {
+        EditorCompletionItem &item = result.items[i];
+        const QString kindLower = item.kind.trimmed().toLower();
+        if (kindLower == QLatin1String("table") ||
+            kindLower == QLatin1String("view") ||
+            kindLower == QLatin1String("materialized_view") ||
+            kindLower == QLatin1String("materializedview")) {
+            const QStringList parts = item.label.split(QLatin1Char('.'), Qt::SkipEmptyParts);
+            if (parts.isEmpty())
+                continue;
+            quesail::EntityId id;
+            id.profileId = pid;
+            id.database = parts.size() >= 3 ? parts.at(parts.size() - 3) : db;
+            id.schema = parts.size() >= 2 ? parts.at(parts.size() - 2) : sch;
+            id.kind = quesail::entityKindFromMetadataString(kindLower);
+            id.name = parts.last().trimmed();
+            quesail::EntitySemanticSummary summary = graph->summarizeEntity(id);
+            if (!summary.node.has_value() && !id.database.isEmpty()) {
+                quesail::EntityId noDb = id;
+                noDb.database.clear();
+                summary = graph->summarizeEntity(noDb);
+            }
+            if (!summary.node.has_value())
+                continue;
+            if (summary.node->storage.present)
+                appendBadge(item.detail, quesail::formatUsageBytes(summary.node->storage.totalBytes));
+            if (summary.node->governance.present) {
+                quesail::ComplianceRiskLevel risk = quesail::ComplianceRiskLevel::Low;
+                if (summary.node->governance.highestRisk == quesail::GovernanceSensitivity::Critical)
+                    risk = quesail::ComplianceRiskLevel::Critical;
+                else if (summary.node->governance.highestRisk == quesail::GovernanceSensitivity::High)
+                    risk = quesail::ComplianceRiskLevel::High;
+                else if (summary.node->governance.highestRisk == quesail::GovernanceSensitivity::Medium)
+                    risk = quesail::ComplianceRiskLevel::Medium;
+                appendBadge(item.detail, quesail::complianceRiskLevelLabel(risk));
+            }
+            if (!summary.directDependents.isEmpty()) {
+                appendBadge(item.detail,
+                            quesail::trText(QStringLiteral("依赖对象")) + QStringLiteral(": ") +
+                                QString::number(int(summary.directDependents.size())));
+            }
+        } else if (kindLower == QLatin1String("column")) {
+            const QStringList parts = item.label.split(QLatin1Char('.'), Qt::SkipEmptyParts);
+            if (parts.size() < 2)
+                continue;
+            quesail::EntityId id;
+            id.profileId = pid;
+            id.database = parts.size() >= 4 ? parts.at(parts.size() - 4) : db;
+            id.schema = parts.size() >= 3 ? parts.at(parts.size() - 3) : sch;
+            id.kind = quesail::EntityKind::Column;
+            id.name = parts.at(parts.size() - 2).trimmed();
+            id.column = parts.last().trimmed();
+            const auto node = graph->findNode(id);
+            if (node.has_value() && node->governance.present) {
+                quesail::ComplianceRiskLevel risk = quesail::ComplianceRiskLevel::Low;
+                if (node->governance.highestRisk == quesail::GovernanceSensitivity::Critical)
+                    risk = quesail::ComplianceRiskLevel::Critical;
+                else if (node->governance.highestRisk == quesail::GovernanceSensitivity::High)
+                    risk = quesail::ComplianceRiskLevel::High;
+                else if (node->governance.highestRisk == quesail::GovernanceSensitivity::Medium)
+                    risk = quesail::ComplianceRiskLevel::Medium;
+                appendBadge(item.detail, quesail::complianceRiskLevelLabel(risk));
+            }
+            const QVector<quesail::EntityId> origins = graph->traceViewColumnOrigins(id, 4);
+            if (!origins.isEmpty()) {
+                const quesail::EntityId &o = origins.first();
+                const QString originLabel = (o.schema.isEmpty() ? o.name : (o.schema + QLatin1Char('.') + o.name)) +
+                                            (o.column.isEmpty() ? QString{} : (QLatin1Char('.') + o.column));
+                appendBadge(item.detail, quesail::trText(QStringLiteral("来源")) + QStringLiteral(": ") + originLabel);
+            }
+        }
+    }
 }
 
 } // namespace quesail::ui

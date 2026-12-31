@@ -9,7 +9,9 @@
 #include "live_template_manager_dialog.hpp"
 #include "database_storage_monitor.hpp"
 #include "database_storage_pane.hpp"
+#include "semantic_graph_inspector_dialog.hpp"
 #include "semantic_graph_workspace_indexer.hpp"
+#include "quesail/pii_compliance_scanner.hpp"
 #include "quesail/query_service.hpp"
 #include "fulltext_data_search_pane.hpp"
 #include "connection_controller.hpp"
@@ -202,6 +204,26 @@ void appendWave2ToolsMenuActions(QMenu *tableMenu, QMenu *queryMenu, QMenu *tool
                         CommandCategory::Governance,
                         true,
                         [window] { openPiiCompliancePane(window); });
+        registerAndBind(govMenu,
+                        QStringLiteral("tools.semanticGraphInspector"),
+                        QStringLiteral("toolSemanticGraphInspector"),
+                        QuickActionIcon::Network,
+                        QStringLiteral("依赖图"),
+                        QStringLiteral("治理与安全"),
+                        CommandCategory::Governance,
+                        true,
+                        [window] {
+                            if (!window)
+                                return;
+                            auto *indexer = window->findChild<SemanticGraphWorkspaceIndexer *>(
+                                QStringLiteral("semanticGraphWorkspaceIndexer"));
+                            const quesail::SemanticGraph *graph = indexer ? indexer->semanticGraph() : workspaceSemanticGraphForWindow(window);
+                            if (!graph)
+                                return;
+                            auto *dlg = new SemanticGraphInspectorDialog(graph, indexer, window);
+                            dlg->setAttribute(Qt::WA_DeleteOnClose);
+                            dlg->show();
+                        });
         appendAppLockMenuActions(govMenu, window);
     } else {
         appendAppLockMenuActions(toolsMenu, window);
@@ -398,8 +420,11 @@ void openPiiCompliancePane(MainWindow *window) {
                      });
     QObject::connect(pane, &PiiCompliancePane::complianceReportReady, window,
                      [window](const QString &pid, const quesail::ComplianceScanReport &report) {
-                         if (window->metadata_)
+                         if (window && window->metadata_) {
                              window->metadata_->semanticGraph().attachComplianceReport(pid, report);
+                             quesail::recordComplianceScanReport(
+                                 quesail::localStorePath(window->dataDirectory_), pid, report);
+                         }
                      });
     window->addWorkspaceTab(pane, quesail::trText(QStringLiteral("隐私合规扫描")),
                             quickActionIcon(QuickActionIcon::Protection));
@@ -435,6 +460,16 @@ void installDatabaseStorageMonitor(MainWindow *window) {
                                   const quesail::CatalogDependencyResult &deps) {
                              if (window && window->metadata_)
                                  window->metadata_->semanticGraph().ingestCatalogDependencies(pid, drv, deps);
+                         });
+        QObject::connect(&window->service_, &quesail::QueryService::objectDefinitionCaptured,
+                         window,
+                         [window](const QString &pid, quesail::DatabaseKind drv,
+                                  const QString &db, const QString &sch,
+                                  const QString &kind, const QString &name, const QString &sql) {
+                             if (window && window->metadata_) {
+                                 window->metadata_->semanticGraph().ingestObjectDefinition(
+                                     pid, drv, db, sch, quesail::entityKindFromMetadataString(kind), name, sql);
+                             }
                          });
         QTimer::singleShot(800, indexer, &SemanticGraphWorkspaceIndexer::refreshQueryLibraryAsync);
         QTimer::singleShot(0, window, [window, monitor, indexer] {

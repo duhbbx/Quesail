@@ -8,6 +8,8 @@
 #include <optional>
 #include <string>
 
+struct EditorCompletionResult;
+
 namespace quesail {
 class SemanticGraph;
 struct EntityId;
@@ -61,5 +63,10 @@ void enrichColumnHoverFromSemanticGraph(DiagnosticCard::ObjectPreview &preview,
                                         const quesail::MetadataSnapshotPtr &primary,
                                         const QString &defaultDatabase = {},
                                         const QString &defaultSchema = {});
+void enrichCompletionResultFromSemanticGraph(EditorCompletionResult &result,
+                                             const quesail::SemanticGraph *graph,
+                                             const quesail::MetadataSnapshotPtr &primary,
+                                             const QString &defaultDatabase = {},
+                                             const QString &defaultSchema = {});
 
 } // namespace quesail::ui
