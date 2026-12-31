@@ -4976,7 +4976,7 @@ private slots:
         QCOMPARE(queryEditTableIdentity(catalog,table,cancellation(),driver),QString("42/2200/86/110/87"));
         const auto sql=catalog.statements.constLast();
         QVERIFY(sql.contains("d.datname=? AND n.nspname=? AND c.relname=?"));
-        QVERIFY(sql.contains("c.parttype='n' AND NOT c.relisshared"));
+        QVERIFY(sql.contains("c.parttype IN ('n','p','s') AND NOT c.relisshared") && !sql.contains("FROM pg_catalog.unnest("));
 
         QVector<QVariant> bindings;
         TableColumn column;

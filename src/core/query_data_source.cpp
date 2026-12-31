@@ -42,6 +42,7 @@
 #include "dolt_catalog.hpp"
 #include "jdbc_catalog.hpp"
 #include "postgres_catalog_names.hpp"
+#include "query_edit_identity_helpers.hpp"
 #include <QCryptographicHash>
 #include <QRegularExpression>
 #include <QSet>
@@ -527,7 +528,13 @@ bool supportsCachedQueryEditing(DatabaseKind driver) {
         usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
-                                 DatabaseKind driver) {
+                                 DatabaseKind driver, QString* diagnostic) {
+    if (diagnostic) diagnostic->clear();
+    const auto recordQueryError = [&](const QueryResult& r) {
+        if (!r.error.isEmpty()) query_edit_identity_detail::setIdentityDiagnostic(diagnostic, r.error);
+        else if (r.truncated || r.cellTruncated)
+            query_edit_identity_detail::setIdentityDiagnostic(diagnostic, QStringLiteral("catalog identity query truncated"));
+    };
     if (isInterSystems(driver)) {
         ConnectionProfile profile;
         profile.driver=driver; profile.database=node.database;
@@ -580,7 +587,7 @@ QString queryEditTableIdentity(Database& database, const CatalogNode& node, cons
             "AND database_name=$1 AND schema_name=$2 AND table_name=$3 AND NOT temporary AND NOT internal",
             {node.database,node.schema,node.object},{2,524288,262144},cancel);
         if (!rows.error.isEmpty() || rows.cancelled || rows.truncated || rows.cellTruncated || rows.rows.size()!=1 ||
-            rows.rows.front().size()!=4 || rows.rows.front().value(3).toString().isEmpty()) return {};
+            rows.rows.front().size()!=4 || rows.rows.front().value(3).toString().isEmpty()) { recordQueryError(rows); return {}; }
         QCryptographicHash hash(QCryptographicHash::Sha256);
         QByteArray serialized;
         QDataStream stream(&serialized,QIODevice::WriteOnly);
@@ -593,14 +600,14 @@ QString queryEditTableIdentity(Database& database, const CatalogNode& node, cons
             return {};
         const auto version = database.execute("PRAGMA main.schema_version", {2, 4096, 256}, cancel);
         if (!version.error.isEmpty() || version.cancelled || version.rows.size() != 1 ||
-            version.rows.front().size() != 1 || version.rows.front().front().isNull()) return {};
+            version.rows.front().size() != 1 || version.rows.front().front().isNull()) { recordQueryError(version); return {}; }
         const auto result = database.executeBound(
             "SELECT d.file,s.rootpage,s.sql FROM pragma_database_list() AS d "
             "JOIN main.sqlite_schema AS s ON s.type='table' AND s.name=? COLLATE NOCASE "
             "WHERE d.name='main' AND s.rootpage>0",
             {node.object}, {2, 512*1024, 256*1024}, cancel);
         if (!result.error.isEmpty() || result.cancelled || result.truncated || result.cellTruncated ||
-            result.rows.size() != 1 || result.rows.front().size() != 3) return {};
+            result.rows.size() != 1 || result.rows.front().size() != 3) { recordQueryError(result); return {}; }
         const auto& row = result.rows.front();
         if (row[0].toString().isEmpty() || row[2].toString().isEmpty()) return {};
         QByteArray data;
@@ -617,7 +624,7 @@ QString queryEditTableIdentity(Database& database, const CatalogNode& node, cons
             "AND r.RDB$RELATION_TYPE=0 AND r.RDB$VIEW_BLR IS NULL AND r.RDB$EXTERNAL_FILE IS NULL "
             "AND COALESCE(r.RDB$SYSTEM_FLAG,0)=0",{node.object},{2,8192,2048},cancel);
         if (!result.error.isEmpty() || result.cancelled || result.truncated || result.cellTruncated || result.rows.size()!=1)
-            return {};
+            { recordQueryError(result); return {}; }
         const auto& row=result.rows.front();
         if (row.value(0).toString().trimmed().isEmpty() || row.value(1).toString().isEmpty() ||
             row.value(2).isNull() || row.value(3).isNull()) return {};
@@ -627,20 +634,8 @@ QString queryEditTableIdentity(Database& database, const CatalogNode& node, cons
             row.value(2).toInt() << row.value(3).toInt();
         return QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex());
     }
-    if (driver==DatabaseKind::Db2) {
-        if (node.schema.isEmpty() || node.object.isEmpty() || isSystemCatalogNode(driver,node)) return {};
-        const auto result = database.executeBound(
-            "SELECT CURRENT SERVER,TABLEID,TBSPACEID,CHAR(CREATE_TIME) FROM SYSCAT.TABLES "
-            "WHERE TABSCHEMA=? AND TABNAME=? AND TYPE='T' AND OWNERTYPE<>'S'",
-            {node.schema,node.object},{2,8192,1024},cancel);
-        if (!result.error.isEmpty() || result.cancelled || result.truncated || result.cellTruncated ||
-            result.rows.size()!=1 || result.rows.front().size()!=4) return {};
-        const auto& row=result.rows.front();
-        if (row.value(0).toString().trimmed().isEmpty() || row.value(1).isNull() ||
-            row.value(2).isNull() || row.value(3).toString().isEmpty()) return {};
-        return row.value(0).toString().trimmed()+'/'+row.value(1).toString()+'/'+
-            row.value(2).toString()+'/'+row.value(3).toString();
-    }
+    if (driver==DatabaseKind::Db2)
+        return query_edit_identity_detail::db2EditTableIdentity(database,node,cancel,diagnostic);
     if (driver==DatabaseKind::Impala) {
         ConnectionProfile profile;
         profile.driver=driver;
@@ -689,7 +684,7 @@ QString queryEditTableIdentity(Database& database, const CatalogNode& node, cons
             "WHERE n.nspname=$1 AND c.relname=$2 AND c.relkind='r'",
             {node.schema,node.object},{2,8192,1024},cancel);
         if (result.cancelled || result.truncated || result.cellTruncated || !result.error.isEmpty() ||
-            result.rows.size()!=1 || result.rows.front().size()!=2) return {};
+            result.rows.size()!=1 || result.rows.front().size()!=2) { recordQueryError(result); return {}; }
         bool valid=false;
         const auto oid=result.rows.front().value(0).toUInt(&valid);
         const auto hash=result.rows.front().value(1).toString();
@@ -706,7 +701,7 @@ QString queryEditTableIdentity(Database& database, const CatalogNode& node, cons
             "WHERE d.datname=$1 AND n.nspname=$2 AND c.relname=$3 AND c.relkind='r' AND c.relpersistence='p'",
             {node.database,node.schema,node.object},{2,8192,1024},cancel);
         if (!result.error.isEmpty() || result.cancelled || result.truncated || result.cellTruncated ||
-            result.rows.size()!=1 || result.rows.front().size()!=3) return {};
+            result.rows.size()!=1 || result.rows.front().size()!=3) { recordQueryError(result); return {}; }
         QStringList verified;
         for (const auto& column:result.rows.front()) {
             bool ok=false;
@@ -716,40 +711,8 @@ QString queryEditTableIdentity(Database& database, const CatalogNode& node, cons
         }
         return verified.join('/');
     }
-    if (usesPostgresJdbcBindings(driver) || usesPostgresCatalogDdl(driver)) {
-        if (node.database.isEmpty() || node.schema.isEmpty() || node.object.isEmpty() ||
-            isSystemCatalogNode(driver,node)) return {};
-        const PostgresCatalogNames names(driver);
-        const auto result = database.executeBound(
-            "SELECT d.oid::text,n.oid::text,c.oid::text,"+names.object("relation_filenode")+"(c.oid)::text,c.reltype::text "
-            "FROM "+names.object("class")+" c JOIN "+names.object("namespace")+" n ON n.oid=c.relnamespace "
-            "JOIN "+names.object("database")+" d ON d.datname="+names.builtin("current_database")+"() " +
-            QString(usesPostgresJdbcBindings(driver)
-                ? "WHERE d.datname=? AND n.nspname=? AND c.relname=? AND c.relkind='r' "
-                : "WHERE d.datname=$1 AND n.nspname=$2 AND c.relname=$3 AND c.relkind='r' ") +
-            "AND c.relpersistence IN ('p','u') " +
-            QString(driver==DatabaseKind::Cloudberry
-                ? "AND c.relam=(SELECT oid FROM pg_catalog.pg_am WHERE amname='heap' AND amtype='t') " : "") +
-            QString(usesGaussCatalog(driver)
-                ? "AND c.parttype='n' AND NOT c.relisshared "
-                  "AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(c.reloptions) AS setting(value) "
-                  "WHERE setting.value LIKE 'orientation=%' AND setting.value<>'orientation=row') "
-                : (usesPostgresDatabaseCatalogJdbc(driver) || driver==DatabaseKind::HighGo || usesPostgresCoordinator(driver)) ? "AND NOT c.relisshared AND NOT c.relispartition " : "") +
-            "AND (NOT EXISTS (SELECT 1 FROM "+names.object("inherits")+" i WHERE i.inhparent=c.oid OR i.inhrelid=c.oid)" +
-            QString(driver == DatabaseKind::TimescaleDb ? " OR EXISTS (SELECT 1 FROM timescaledb_information.hypertables h "
-                "WHERE h.hypertable_schema=n.nspname AND h.hypertable_name=c.relname)" : "") + ")",
-            {node.database,node.schema,node.object}, {2,8192,1024}, cancel);
-        if (!result.error.isEmpty() || result.cancelled || result.truncated || result.cellTruncated ||
-            result.rows.size()!=1 || result.rows.front().size()!=5) return {};
-        QStringList identity;
-        for (const auto& value : result.rows.front()) {
-            bool ok = false;
-            const auto id = value.toUInt(&ok);
-            if (!ok || id == 0) return {};
-            identity << QString::number(id);
-        }
-        return identity.join('/');
-    }
+    if (usesPostgresJdbcBindings(driver) || usesPostgresCatalogDdl(driver))
+        return query_edit_identity_detail::postgresFamilyEditTableIdentity(database,node,cancel,driver,diagnostic);
     if (driver == DatabaseKind::SQLServer) {
         if (node.database.isEmpty() || node.schema.isEmpty() || node.object.isEmpty() ||
             isSystemCatalogNode(driver,node)) return {};
@@ -761,7 +724,7 @@ QString queryEditTableIdentity(Database& database, const CatalogNode& node, cons
             "AND t.is_ms_shipped=0 AND s.name=? AND t.name=?",
             {node.schema,node.object},{2,8192,1024},cancel);
         if (!result.error.isEmpty() || result.cancelled || result.truncated || result.cellTruncated ||
-            result.rows.size()!=1) return {};
+            result.rows.size()!=1) { recordQueryError(result); return {}; }
         const auto& row=result.rows.front();
         const auto guid=row.value(3).toString();
         if (row.value(0).toString()!=node.database || row.value(1).toString()!=node.schema ||

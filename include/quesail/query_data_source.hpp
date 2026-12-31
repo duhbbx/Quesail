@@ -11,5 +11,6 @@ std::optional<QueryDataSource> queryDataSource(Database&, const ConnectionProfil
                                                bool allowExplicitColumns = true);
 bool supportsCachedQueryEditing(DatabaseKind);
 QString queryEditTableIdentity(Database&, const CatalogNode&, const Cancellation&,
-                                 DatabaseKind = DatabaseKind::Oracle);
+                                 DatabaseKind = DatabaseKind::Oracle,
+                                 QString* diagnostic = nullptr);
 }

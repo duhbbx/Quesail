@@ -38,6 +38,7 @@
 #include "quesail/database_scope.hpp"
 #include "quesail/namespace_design.hpp"
 #include "quesail/query_data_source.hpp"
+#include "query_edit_identity_helpers.hpp"
 #include "quesail/snowflake_catalog.hpp"
 #include "quesail/databricks_catalog.hpp"
 #include "quesail/warehouse_data_edit.hpp"
@@ -289,17 +290,18 @@ QString driverEditRestriction(Database& db, K kind, const CatalogNode& table, co
         return h2EditRestriction(db, table, cancel);
     if (kind == K::OceanBaseOracle) {
         if (isSystemCatalogNode(kind, table)) return "系统表只读";
-        return queryEditTableIdentity(db, table, cancel, kind).isEmpty()
-            ? QString("仅 OceanBase 的普通持久表支持事务编辑") : QString{};
+        QString diag;
+        return queryEditTableIdentity(db, table, cancel, kind, &diag).isEmpty()
+            ? query_edit_identity_detail::appendIdentityDiagnostic(QStringLiteral("仅 OceanBase 的普通持久表支持事务编辑"), diag) : QString{};
     }
-    if (kind == K::Dameng)
-        return queryEditTableIdentity(db, table, cancel, kind).isEmpty() ? QString("仅达梦普通持久表支持事务编辑") : QString{};
-    if (kind == K::YashanDb)
-        return queryEditTableIdentity(db, table, cancel, kind).isEmpty()
-            ? QString("仅崖山普通持久堆表支持事务编辑") : QString{};
-    if (usesRenamedPostgresCatalog(kind) || kind==K::HighGo || usesGaussWireCatalog(kind) || usesPostgresCoordinator(kind))
-        return queryEditTableIdentity(db,table,cancel,kind).isEmpty()
-            ? QString(kind==K::Cloudberry ? "仅独立的普通堆表支持事务编辑。" : "仅普通用户表支持事务编辑。") : QString{};
+    if (kind == K::Dameng) {
+        QString diag; return queryEditTableIdentity(db, table, cancel, kind, &diag).isEmpty() ? query_edit_identity_detail::appendIdentityDiagnostic(QStringLiteral("仅达梦普通持久表支持事务编辑"), diag) : QString{}; }
+    if (kind == K::YashanDb) {
+        QString diag; return queryEditTableIdentity(db, table, cancel, kind, &diag).isEmpty()
+            ? query_edit_identity_detail::appendIdentityDiagnostic(QStringLiteral("仅崖山普通持久堆表支持事务编辑"), diag) : QString{}; }
+    if (usesRenamedPostgresCatalog(kind) || kind==K::HighGo || usesGaussWireCatalog(kind) || usesPostgresCoordinator(kind)) {
+        QString diag; return queryEditTableIdentity(db,table,cancel,kind,&diag).isEmpty()
+            ? query_edit_identity_detail::appendIdentityDiagnostic(kind==K::Cloudberry ? QStringLiteral("仅独立的普通堆表支持事务编辑。") : QStringLiteral("仅普通用户表支持事务编辑。"), diag) : QString{}; }
     if (usesGaussJdbc(kind)) {
         const auto storage = check(db,
             "SELECT COALESCE(array_to_string(c.reloptions, ','), '') "
@@ -314,7 +316,7 @@ QString driverEditRestriction(Database& db, K kind, const CatalogNode& table, co
         return {};
     }
     const auto query = kind == K::Db2
-        ? "SELECT COUNT(*) FROM SYSCAT.TABLES WHERE TABSCHEMA=? AND TABNAME=? AND TYPE='T' AND OWNERTYPE<>'S'"
+        ? "SELECT COUNT(*) FROM SYSCAT.TABLES WHERE RTRIM(TABSCHEMA)=? AND TABNAME=? AND TYPE='T' AND OWNERTYPE<>'S'"
         : "SELECT COUNT(*) FROM ALL_TABLES WHERE OWNER=? AND TABLE_NAME=? AND TEMPORARY='N' AND TABLESPACE_NAME IS NOT NULL";
     const auto result = check(db, query, {table.schema, table.object}, cancel);
     return result.rows.value(0).value(0).toInt() == 1 ? QString{} : QString("仅普通持久表支持事务编辑");
@@ -771,8 +773,8 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 if ((k==K::Snowflake || k==K::DatabricksSql) && restriction.isEmpty())
                     definition.node.tableProperties["queryEditIdentity"]=definition.node.key;
                 if ((k==K::Db2 || hasGaussDatabaseNode(k) || usesPostgresDatabaseCatalogJdbc(k) || k==K::HighGo || usesGaussWireCatalog(k) || usesPostgresCoordinator(k)) && restriction.isEmpty()) {
-                    const auto identity = queryEditTableIdentity(*db,definition.node,cancel,k);
-                    if (identity.isEmpty()) restriction = "无法确认当前表的目录身份";
+                    QString diag; const auto identity = queryEditTableIdentity(*db,definition.node,cancel,k,&diag);
+                    if (identity.isEmpty()) restriction = query_edit_identity_detail::appendIdentityDiagnostic(QStringLiteral("无法确认当前表的目录身份"), diag);
                     else definition.node.tableProperties["queryEditIdentity"] = identity;
                 }
             }
@@ -1692,8 +1694,6 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             const auto restriction = driverEditRestriction(*db, p.driver, schema.node, cancel);
             if (!restriction.isEmpty())
                 fail(restriction);
-            if (p.driver == K::OpenGauss)
-                check(*db, "LOCK TABLE " + table + " IN ROW EXCLUSIVE MODE NOWAIT", {}, cancel);
         } else {
             if (isMySqlFamily(p.driver) && p.driver != K::PolarDbX && p.driver != K::Dolt && p.driver != K::TdSql) {
                 check(*db, p.driver == K::OceanBase ? "SET SESSION ob_trx_lock_timeout=5000000"
