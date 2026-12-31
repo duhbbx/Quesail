@@ -3412,6 +3412,7 @@
     "密码已修改。": "Password changed.",
     "密码认证（运行时输入）": "Password Auth (Prompt at Runtime)",
     "密钥": "Key",
+    "对应 SQL 语句": "SQL Statement",
     "对比完成：新增 %1，修改 %2，仅目标 %3，一致 %4": "Comparison complete: %1 added, %2 modified, %3 target-only, %4 identical",
     "对比实库计划": "Compare Live Plan",
     "对比差异": "Compare Diff",

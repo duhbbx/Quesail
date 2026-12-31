@@ -10,6 +10,7 @@
 #include <QClipboard>
 #include <QContextMenuEvent>
 #include <QDialog>
+#include <QFontDatabase>
 #include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QHelpEvent>
@@ -134,6 +135,11 @@ void setStatusLabelText(QLabel *label, const QString &text, StatusTone tone) {
     setStatusLabelTone(label, tone);
 }
 
+void setStatusLabelDetailSql(QLabel *label, const QString &sql) {
+    if (auto *status = dynamic_cast<SingleLineStatusLabel *>(label))
+        status->setDetailSql(sql);
+}
+
 SingleLineStatusLabel::SingleLineStatusLabel(QWidget *parent)
     : QLabel(parent) {
     setWordWrap(false);
@@ -153,6 +159,7 @@ SingleLineStatusLabel::SingleLineStatusLabel(const QString &text, QWidget *paren
 void SingleLineStatusLabel::setStatus(const QString &text, StatusTone tone) {
     copiedFlash_ = false;
     ++copyFlashSeq_;
+    detailSql_.clear();
     setText(text);
     setStatusLabelTone(this, tone);
     updateGeometry();
@@ -177,6 +184,15 @@ void SingleLineStatusLabel::setInfo(const QString &text) {
 
 void SingleLineStatusLabel::setMuted(const QString &text) {
     setStatus(text, StatusTone::Muted);
+}
+
+void SingleLineStatusLabel::setDetailSql(const QString &sql) {
+    detailSql_ = sql.trimmed();
+    update();
+}
+
+QString SingleLineStatusLabel::detailSql() const {
+    return detailSql_;
 }
 
 StatusTone SingleLineStatusLabel::statusTone() const {
@@ -233,7 +249,7 @@ int SingleLineStatusLabel::singleLineHeight() const {
 bool SingleLineStatusLabel::isContentInteractive(const QString &raw, const QString &flat) const {
     if (raw.isEmpty())
         return false;
-    if (hasCopyAction() || raw.contains(QLatin1Char('\n')))
+    if (hasCopyAction() || !detailSql_.isEmpty() || raw.contains(QLatin1Char('\n')))
         return true;
     return fontMetrics().horizontalAdvance(flat) > availableTextWidth();
 }
@@ -425,12 +441,18 @@ void SingleLineStatusLabel::contextMenuEvent(QContextMenuEvent *e) {
     const QString flat = flattenSingleLineStatusText(raw);
     QMenu menu(this);
     QAction *copyAct = menu.addAction(quesail::trText(QStringLiteral("复制完整内容")));
+    QAction *copySqlAct = nullptr;
+    if (!detailSql_.isEmpty())
+        copySqlAct = menu.addAction(quesail::trText(QStringLiteral("复制 SQL")));
     QAction *viewAct = nullptr;
     if (isContentInteractive(raw, flat))
         viewAct = menu.addAction(quesail::trText(QStringLiteral("查看完整内容")));
     QAction *chosen = menu.exec(e->globalPos());
     if (chosen == copyAct) {
         copyFullText();
+    } else if (copySqlAct && chosen == copySqlAct) {
+        if (auto *cb = QApplication::clipboard())
+            cb->setText(detailSql_);
     } else if (viewAct && chosen == viewAct) {
         openDetailDialog();
     }
@@ -438,33 +460,104 @@ void SingleLineStatusLabel::contextMenuEvent(QContextMenuEvent *e) {
 
 void SingleLineStatusLabel::openDetailDialog() {
     const QString fullText = text();
-    auto *dialog = new QDialog(window());
+    const QString sqlText = detailSql_;
+    const auto applyDialogContent = [](QDialog *dlg, const QString &msg, const QString &sql) {
+        if (auto *msgEditor = dlg->findChild<QPlainTextEdit *>(
+                QStringLiteral("singleLineStatusDetailEditor"))) {
+            msgEditor->setPlainText(msg);
+        }
+        if (auto *sqlEditor = dlg->findChild<QPlainTextEdit *>(
+                QStringLiteral("singleLineStatusDetailSqlEditor"))) {
+            sqlEditor->setPlainText(sql);
+        }
+        const bool hasSql = !sql.isEmpty();
+        if (auto *sqlContainer = dlg->findChild<QWidget *>(
+                QStringLiteral("singleLineStatusDetailSqlContainer"))) {
+            sqlContainer->setVisible(hasSql);
+        }
+        if (auto *copySqlButton = dlg->findChild<QPushButton *>(
+                QStringLiteral("singleLineStatusCopySqlButton"))) {
+            copySqlButton->setVisible(hasSql);
+        }
+        if (hasSql && dlg->height() < 380)
+            dlg->resize(qMax(dlg->width(), 640), 420);
+    };
+
+    QWidget *owner = window() ? window() : this;
+    for (QDialog *existing : owner->findChildren<QDialog *>(
+             QStringLiteral("singleLineStatusDetailDialog"), Qt::FindDirectChildrenOnly)) {
+        if (!existing || existing->isHidden())
+            continue;
+        applyDialogContent(existing, fullText, sqlText);
+        if (existing->isMinimized())
+            existing->showNormal();
+        existing->raise();
+        existing->activateWindow();
+        return;
+    }
+
+    auto *dialog = new QDialog(owner);
+    dialog->setObjectName(QStringLiteral("singleLineStatusDetailDialog"));
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setWindowTitle(quesail::trText(QStringLiteral("状态与消息详情")));
-    dialog->resize(560, 260);
+    dialog->resize(sqlText.isEmpty() ? 560 : 640, sqlText.isEmpty() ? 260 : 420);
     auto *root = new QVBoxLayout(dialog);
     root->setContentsMargins(12, 12, 12, 12);
     root->setSpacing(10);
 
     auto *editor = new QPlainTextEdit(dialog);
+    editor->setObjectName(QStringLiteral("singleLineStatusDetailEditor"));
     editor->setReadOnly(true);
     editor->setProperty("i18nSkip", true);
     editor->setPlainText(fullText);
     root->addWidget(editor, 1);
 
+    auto *sqlContainer = new QWidget(dialog);
+    sqlContainer->setObjectName(QStringLiteral("singleLineStatusDetailSqlContainer"));
+    auto *sqlLayout = new QVBoxLayout(sqlContainer);
+    sqlLayout->setContentsMargins(0, 0, 0, 0);
+    sqlLayout->setSpacing(4);
+    auto *sqlHeading = new QLabel(quesail::trText(QStringLiteral("对应 SQL 语句")), sqlContainer);
+    sqlHeading->setObjectName(QStringLiteral("muted"));
+    auto *sqlEditor = new QPlainTextEdit(sqlContainer);
+    sqlEditor->setObjectName(QStringLiteral("singleLineStatusDetailSqlEditor"));
+    sqlEditor->setReadOnly(true);
+    sqlEditor->setProperty("i18nSkip", true);
+    sqlEditor->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    sqlLayout->addWidget(sqlHeading);
+    sqlLayout->addWidget(sqlEditor, 1);
+    root->addWidget(sqlContainer, 1);
+
     auto *buttons = new QHBoxLayout;
     buttons->addStretch(1);
+    auto *copySqlBtn = new PushButton(quesail::trText(QStringLiteral("复制 SQL")), dialog);
+    copySqlBtn->setObjectName(QStringLiteral("singleLineStatusCopySqlButton"));
     auto *copyBtn = new PushButton(quesail::trText(QStringLiteral("复制")), dialog);
     auto *closeBtn = new PushButton(quesail::trText(QStringLiteral("关闭")), dialog);
     closeBtn->setDefault(true);
+    buttons->addWidget(copySqlBtn);
     buttons->addWidget(copyBtn);
     buttons->addWidget(closeBtn);
     root->addLayout(buttons);
 
+    QPointer<QPlainTextEdit> editorGuard(editor);
+    QPointer<QPlainTextEdit> sqlEditorGuard(sqlEditor);
+    QPointer<PushButton> copySqlBtnGuard(copySqlBtn);
     QPointer<PushButton> copyBtnGuard(copyBtn);
-    connect(copyBtn, &QPushButton::clicked, dialog, [fullText, copyBtnGuard] {
+    connect(copySqlBtn, &QPushButton::clicked, dialog, [sqlEditorGuard, copySqlBtnGuard] {
         if (auto *cb = QApplication::clipboard())
-            cb->setText(fullText);
+            cb->setText(sqlEditorGuard ? sqlEditorGuard->toPlainText() : QString{});
+        if (copySqlBtnGuard) {
+            copySqlBtnGuard->setText(quesail::trText(QStringLiteral("已复制")));
+            QTimer::singleShot(1500, copySqlBtnGuard, [copySqlBtnGuard] {
+                if (copySqlBtnGuard)
+                    copySqlBtnGuard->setText(quesail::trText(QStringLiteral("复制 SQL")));
+            });
+        }
+    });
+    connect(copyBtn, &QPushButton::clicked, dialog, [editorGuard, copyBtnGuard] {
+        if (auto *cb = QApplication::clipboard())
+            cb->setText(editorGuard ? editorGuard->toPlainText() : QString{});
         if (copyBtnGuard) {
             copyBtnGuard->setText(quesail::trText(QStringLiteral("已复制")));
             QTimer::singleShot(1500, copyBtnGuard, [copyBtnGuard] {
@@ -474,6 +567,7 @@ void SingleLineStatusLabel::openDetailDialog() {
         }
     });
     connect(closeBtn, &QPushButton::clicked, dialog, &QDialog::accept);
+    applyDialogContent(dialog, fullText, sqlText);
     dialog->show();
 }
 

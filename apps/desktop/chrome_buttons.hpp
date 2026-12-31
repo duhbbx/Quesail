@@ -272,6 +272,7 @@ QString flattenSingleLineStatusText(const QString &raw);
 void setStatusLabelTone(QLabel *label, const QString &tone);
 void setStatusLabelTone(QLabel *label, StatusTone tone);
 void setStatusLabelText(QLabel *label, const QString &text, StatusTone tone = StatusTone::Normal);
+void setStatusLabelDetailSql(QLabel *label, const QString &sql);
 
 class SingleLineStatusLabel : public QLabel {
 public:
@@ -284,6 +285,8 @@ public:
     void setSuccess(const QString &text);
     void setInfo(const QString &text);
     void setMuted(const QString &text);
+    void setDetailSql(const QString &sql);
+    QString detailSql() const;
     StatusTone statusTone() const;
     bool hasCopyAction() const;
     QRect copyButtonRect() const;
@@ -307,6 +310,7 @@ private:
     bool isContentInteractive(const QString &raw, const QString &flat) const;
     void copyFullText();
     void openDetailDialog();
+    QString detailSql_;
     bool pointerHandActive_ = false;
     bool copyHovered_ = false;
     bool copiedFlash_ = false;

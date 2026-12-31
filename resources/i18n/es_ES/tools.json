@@ -3412,6 +3412,7 @@
     "密码已修改。": "Contraseña modificada.",
     "密码认证（运行时输入）": "Autenticación por contraseña (introducir en tiempo de ejecución)",
     "密钥": "Clave",
+    "对应 SQL 语句": "Sentencia SQL correspondiente",
     "对比完成：新增 %1，修改 %2，仅目标 %3，一致 %4": "Comparación completada: %1 añadidos, %2 modificados, %3 solo en destino, %4 idénticos",
     "对比实库计划": "Comparar con plan real",
     "对比差异": "Comparar diferencias",

@@ -687,6 +687,7 @@ void QuerySessionController::execute(QueryPane &pane, const quesail::ConnectionP
         else
             pane.editor->clearStatementExecutionErrorsInRange(source.start, source.start + source.length);
     }
+    quesail::ui::setStatusLabelDetailSql(pane.summary, {});
     pane.startExecution(options.analyzeOnly, options.transaction);
     emit activityChanged();
     emit statusChanged(options.analyzeOnly ? "正在本地解析 · SQL 未执行" : "正在执行…");
@@ -777,6 +778,24 @@ void QuerySessionController::complete(const quesail::QueryOutcome &outcome) {
                                   ? profileFor(outcome.profileId) : nullptr;
         const bool hasPreview = request.pane->hasQueryPreview();
         request.pane->applyOutcome(outcome, message, profile, request.source);
+        if (!outcome.analyzedOnly && request.pane->summary) {
+            if (!result.cancelled && !result.error.isEmpty()) {
+                QString failedSql;
+                if (outcome.failedStatement >= 0) {
+                    const auto it = std::find_if(outcome.statementTrace.cbegin(), outcome.statementTrace.cend(),
+                        [&outcome](const auto &trace) { return trace.index == outcome.failedStatement; });
+                    if (it != outcome.statementTrace.cend() && it->begin >= 0 &&
+                        it->end > it->begin && it->end <= int(request.sql.size())) {
+                        failedSql = request.sql.mid(it->begin, it->end - it->begin).trimmed();
+                    }
+                }
+                if (failedSql.isEmpty())
+                    failedSql = request.sql.trimmed();
+                quesail::ui::setStatusLabelDetailSql(request.pane->summary, failedSql.left(32768));
+            } else {
+                quesail::ui::setStatusLabelDetailSql(request.pane->summary, {});
+            }
+        }
         if (!outcome.analyzedOnly && !outcome.explained && request.pane->editor &&
             request.pane->editor->document() &&
             request.source.document == request.pane->editor->document() &&
