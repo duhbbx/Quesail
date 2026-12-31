@@ -155,20 +155,6 @@ SourcePane::SourcePane(const quesail::ConnectionProfile& p,const quesail::Catalo
     splitToolRow_->hide();
     layout->addWidget(splitToolRow_);
     auto* identity=new QWidget;auto* row=new QHBoxLayout(identity);row->setContentsMargins(12,5,12,8);nameLabel_=new QLabel(quesail::trText(QStringLiteral("%1名称")).arg(quesail::trText(quesail::catalogObjectTypeName(n.kind))));nameLabel_->setObjectName("sourceNameLabel");row->addWidget(nameLabel_);name=new quesail::ui::TextInput;name->setObjectName("sourceName");name->setMaximumWidth(300);name->setText(n.object);name->setReadOnly(existing || n.kind=="packageBody");row->addWidget(name);auto* context=connectionContext_=new QLabel(p.name+(!n.database.isEmpty()?" / "+n.database:QString{})+(!n.schema.isEmpty() && n.schema!=n.database?" / "+n.schema:QString{}));context->setObjectName("muted");row->addWidget(context);row->addStretch();
-    if (quesail::isPackageObject(n.kind) || quesail::isRoutineObject(n.kind)) {
-        routineOutline_ = new quesail::ui::Select;
-        routineOutline_->setObjectName(QStringLiteral("routineOutline"));
-        routineOutline_->setMinimumWidth(180);
-        routineOutline_->setMaximumWidth(320);
-        routineOutline_->setToolTip(QStringLiteral("跳转到子程序定义"));
-        row->addWidget(routineOutline_);
-        routineOutlineTimer_ = new QTimer(this);
-        routineOutlineTimer_->setSingleShot(true);
-        routineOutlineTimer_->setInterval(250);
-        connect(routineOutlineTimer_, &QTimer::timeout, this, &SourcePane::refreshRoutineOutline);
-        connect(routineOutline_, qOverload<int>(&QComboBox::activated),
-                this, &SourcePane::jumpToRoutineOutline);
-    }
     layout->addWidget(identity);
     if (n.kind == QLatin1String("trigger") &&
         quesail::triggerCapabilities(p.driver, p.serverVersion).structuredHeader) {
@@ -293,7 +279,6 @@ SourcePane::SourcePane(const quesail::ConnectionProfile& p,const quesail::Catalo
     if(n.kind=="view")message->setText(existing?"编辑完整视图定义后保存；查看数据和查询使用服务器上已保存的视图。":"填写视图名称并编辑 CREATE VIEW 定义，保存后可查看数据和查询。");
     if(p.http.enabled)message->setText("HTTP 连接可读取定义。保存对象请使用直连或 SSH 连接。");
     if(!existing){try{baseline.sql=quesail::sourceTemplate(p,n);if(triggerHeaderBar_){triggerHeaderBar_->setContext(p,baseline,false);editor->setPlainText(triggerHeaderBar_->isBodyMode()?triggerHeaderBar_->currentBodyText():baseline.sql);}else{editor->setPlainText(baseline.sql);}}catch(const std::exception& error){message->setText(QString::fromUtf8(error.what()));}}
-    refreshRoutineOutline();
     if(debugger)debugger->setContext(profile,baseline);
     diffHighlightTimer_ = new QTimer(this);
     diffHighlightTimer_->setSingleShot(true);
@@ -311,7 +296,7 @@ SourcePane::SourcePane(const quesail::ConnectionProfile& p,const quesail::Catalo
             emit draftChanged();
         }
     });
-    connect(save,&QToolButton::clicked,this,&SourcePane::saveRequested);connect(reload,&QToolButton::clicked,this,&SourcePane::reloadRequested);connect(stop,&QToolButton::clicked,this,&SourcePane::stopRequested);connect(run,&QToolButton::clicked,this,&SourcePane::callRequested);connect(saveLocal,&QToolButton::clicked,this,[this]{saveSourceToLocalFile();});connect(copy,&QToolButton::clicked,this,[this]{QApplication::clipboard()->setText(exportableSourceSql());});connect(editor,&QPlainTextEdit::textChanged,this,[this]{if(editSyncTimer_)editSyncTimer_->start();if(routineOutlineTimer_)routineOutlineTimer_->start();if(showModifiedLineHighlights_ && diffHighlightTimer_)diffHighlightTimer_->start();});connect(name,&QLineEdit::textChanged,this,[this]{node.object=node.name=name->text().trimmed();if(triggerHeaderBar_)triggerHeaderBar_->setTriggerName(node.object);if(!baseline.exists && !(triggerHeaderBar_ && triggerHeaderBar_->isBodyMode())){try{auto text=quesail::rewriteSourceTarget(editor->toPlainText(),profile,node);QSignalBlocker blocker(editor);editor->setPlainText(text);refreshRoutineOutline();}catch(...){} }setBusy(serviceBusy_);emit draftChanged();});setBusy(false);
+    connect(save,&QToolButton::clicked,this,&SourcePane::saveRequested);connect(reload,&QToolButton::clicked,this,&SourcePane::reloadRequested);connect(stop,&QToolButton::clicked,this,&SourcePane::stopRequested);connect(run,&QToolButton::clicked,this,&SourcePane::callRequested);connect(saveLocal,&QToolButton::clicked,this,[this]{saveSourceToLocalFile();});connect(copy,&QToolButton::clicked,this,[this]{QApplication::clipboard()->setText(exportableSourceSql());});connect(editor,&QPlainTextEdit::textChanged,this,[this]{if(editSyncTimer_)editSyncTimer_->start();if(showModifiedLineHighlights_ && diffHighlightTimer_)diffHighlightTimer_->start();});connect(name,&QLineEdit::textChanged,this,[this]{node.object=node.name=name->text().trimmed();if(triggerHeaderBar_)triggerHeaderBar_->setTriggerName(node.object);if(!baseline.exists && !(triggerHeaderBar_ && triggerHeaderBar_->isBodyMode())){try{auto text=quesail::rewriteSourceTarget(editor->toPlainText(),profile,node);QSignalBlocker blocker(editor);editor->setPlainText(text);}catch(...){} }setBusy(serviceBusy_);emit draftChanged();});setBusy(false);
 }
 bool SourcePane::dirty() const {
     if (triggerHeaderBar_ && triggerHeaderBar_->isHeaderDirty())
@@ -387,7 +372,7 @@ quesail::CatalogNode SourcePane::desiredNode()const{
     }
     return n;
 }
-void SourcePane::acceptDefinition(const quesail::SourceDefinition& d){baseline=d;node=d.node;database=d.node.database;if(d.exists)packageBodyNameEditable_=false;const auto syntaxProfile=effectiveSourceSyntaxProfile(profile,d.node);syntaxDriver_=syntaxProfile.driver;if(connectionContext_)connectionContext_->setText(profile.name+(!d.node.database.isEmpty()?" / "+d.node.database:QString{})+(!d.node.schema.isEmpty() && d.node.schema!=d.node.database?" / "+d.node.schema:QString{}));quesail::ui::setStatusLabelTone(message, quesail::ui::StatusTone::Normal);if(!d.creationContext["editorHint"].toString().isEmpty())message->setText(d.creationContext["editorHint"].toString());if(d.creationContext["readOnlyDefinition"].toBool() && !d.creationContext["readOnlyReason"].toString().isEmpty())quesail::ui::setStatusLabelText(message, d.creationContext["readOnlyReason"].toString(), quesail::ui::StatusTone::Muted);parameterMetadataLoaded_=true;if(d.node.kind=="sequence" && !d.creationContext.value("alterSupported").toBool(true))message->setText("此类型的序列仅支持查看定义和删除，不支持修改参数。");if(d.node.kind=="sequence" && d.creationContext["maxValueOnly"].toBool())message->setText("此版本的序列参数修改仅支持 MAXVALUE；默认草稿不会重置序列起点。");{QSignalBlocker block(name);name->setText(d.node.object);name->setReadOnly(d.exists || (d.node.kind=="packageBody" && !packageBodyNameEditable_));}if(triggerHeaderBar_){triggerHeaderBar_->setContext(profile,d,d.exists);QSignalBlocker block(editor);editor->setPlainText(triggerHeaderBar_->isBodyMode()?triggerHeaderBar_->currentBodyText():d.sql);}else{QSignalBlocker block(editor);editor->setPlainText(d.node.kind=="sequence"?quesail::sequenceEditSql(d):d.sql);}editor->setDatabaseContext(syntaxProfile,d.node.database,d.node.schema);if(routineOutlineTimer_)routineOutlineTimer_->stop();if(diffHighlightTimer_)diffHighlightTimer_->stop();if(editSyncTimer_)editSyncTimer_->stop();refreshRoutineOutline();refreshModifiedLineHighlights();parameters->removeRows(0,parameters->rowCount());for(auto n:d.parameters)parameters->appendRow({new QStandardItem(n.name),new QStandardItem(n.detail)});loaded=true;needsReload=false;if(debugger)debugger->setContext(profile,baseline);if(testWindow_)testWindow_->setContext(profile,baseline);setBusy(serviceBusy_);emit draftChanged();quesail::ui::applyPendingSourcePaneJump(this);}
+void SourcePane::acceptDefinition(const quesail::SourceDefinition& d){baseline=d;node=d.node;database=d.node.database;if(d.exists)packageBodyNameEditable_=false;const auto syntaxProfile=effectiveSourceSyntaxProfile(profile,d.node);syntaxDriver_=syntaxProfile.driver;if(connectionContext_)connectionContext_->setText(profile.name+(!d.node.database.isEmpty()?" / "+d.node.database:QString{})+(!d.node.schema.isEmpty() && d.node.schema!=d.node.database?" / "+d.node.schema:QString{}));quesail::ui::setStatusLabelTone(message, quesail::ui::StatusTone::Normal);if(!d.creationContext["editorHint"].toString().isEmpty())message->setText(d.creationContext["editorHint"].toString());if(d.creationContext["readOnlyDefinition"].toBool() && !d.creationContext["readOnlyReason"].toString().isEmpty())quesail::ui::setStatusLabelText(message, d.creationContext["readOnlyReason"].toString(), quesail::ui::StatusTone::Muted);parameterMetadataLoaded_=true;if(d.node.kind=="sequence" && !d.creationContext.value("alterSupported").toBool(true))message->setText("此类型的序列仅支持查看定义和删除，不支持修改参数。");if(d.node.kind=="sequence" && d.creationContext["maxValueOnly"].toBool())message->setText("此版本的序列参数修改仅支持 MAXVALUE；默认草稿不会重置序列起点。");{QSignalBlocker block(name);name->setText(d.node.object);name->setReadOnly(d.exists || (d.node.kind=="packageBody" && !packageBodyNameEditable_));}if(triggerHeaderBar_){triggerHeaderBar_->setContext(profile,d,d.exists);QSignalBlocker block(editor);editor->setPlainText(triggerHeaderBar_->isBodyMode()?triggerHeaderBar_->currentBodyText():d.sql);}else{QSignalBlocker block(editor);editor->setPlainText(d.node.kind=="sequence"?quesail::sequenceEditSql(d):d.sql);}editor->setDatabaseContext(syntaxProfile,d.node.database,d.node.schema);if(diffHighlightTimer_)diffHighlightTimer_->stop();if(editSyncTimer_)editSyncTimer_->stop();refreshModifiedLineHighlights();parameters->removeRows(0,parameters->rowCount());for(auto n:d.parameters)parameters->appendRow({new QStandardItem(n.name),new QStandardItem(n.detail)});loaded=true;needsReload=false;if(debugger)debugger->setContext(profile,baseline);if(testWindow_)testWindow_->setContext(profile,baseline);setBusy(serviceBusy_);emit draftChanged();quesail::ui::applyPendingSourcePaneJump(this);}
 
 QVector<QPair<int, QColor>> SourcePane::computeModifiedLineHighlights(
     const QString &baselineSql, const QString &currentSql, bool dark) {
@@ -535,10 +520,6 @@ void SourcePane::setBusy(bool busy){serviceBusy_=busy;
         disableTrigger_->setEnabled(baseline.exists && !effectiveBusy && !profile.readOnly && !profile.http.enabled);
     if (saveLocal)
         saveLocal->setEnabled(!effectiveBusy && (hasText || (triggerHeaderBar_ && triggerHeaderBar_->isBodyMode())));
-    if (routineOutline_) {
-        const bool hasMembers = routineOutline_->count() > 0 && routineOutline_->itemData(0).isValid();
-        routineOutline_->setEnabled(hasMembers && !effectiveBusy);
-    }
     if (triggerHeaderBar_)
         triggerHeaderBar_->setReadOnly(readOnly || !genericWritable || effectiveBusy || profile.readOnly || profile.http.enabled,
                                        baseline.creationContext.value("readOnlyReason").toString());
@@ -592,9 +573,7 @@ void SourcePane::restoreState(const QJsonObject& state) {
     } else {
         QSignalBlocker block(editor);editor->setPlainText(state["sql"].toString());
     }
-    if (routineOutlineTimer_) routineOutlineTimer_->stop();
     if (editSyncTimer_) editSyncTimer_->stop();
-    refreshRoutineOutline();
     editorArea_->setOutlineOpen(state["outlineOpen"].toBool(true));
     loaded = state["loaded"].toBool(true);
     needsReload = state["needsReload"].toBool();
@@ -695,51 +674,6 @@ void SourcePane::setPackageSplitMode(bool split, bool restored) {
 void SourcePane::setPackageBodyNameEditable(bool editable) {
     packageBodyNameEditable_ = editable;
     name->setReadOnly(baseline.exists || (node.kind == "packageBody" && !packageBodyNameEditable_));
-}
-
-void SourcePane::refreshRoutineOutline() {
-    if (!routineOutline_)
-        return;
-    const QString sql = editor ? editor->toPlainText() : QString{};
-    const auto members = quesail::extractRoutineOutlineMembers(sql, quesail::scriptDialect(syntaxDriver_));
-    const QSignalBlocker block(routineOutline_);
-    routineOutline_->clear();
-    if (members.isEmpty()) {
-        routineOutline_->addItem(QStringLiteral("无子程序"));
-        routineOutline_->setEnabled(false);
-        return;
-    }
-    for (const auto &member : members) {
-        const QString kindTag = member.kind == QLatin1String("FUNCTION")
-            ? QStringLiteral("FUNCTION")
-            : QStringLiteral("PROCEDURE");
-        routineOutline_->addItem(
-            QStringLiteral("%1 %2  :%3").arg(kindTag, member.name).arg(member.line),
-            member.offset);
-    }
-    routineOutline_->setEnabled(!serviceBusy_ && !triggerToggleBusy_);
-}
-
-void SourcePane::jumpToRoutineOutline(int index) {
-    if (!routineOutline_ || !editor || index < 0 || index >= routineOutline_->count())
-        return;
-    const QVariant data = routineOutline_->itemData(index);
-    if (!data.isValid())
-        return;
-    bool ok = false;
-    const int offset = data.toInt(&ok);
-    if (!ok || offset < 0)
-        return;
-    if (sections_)
-        sections_->setCurrentWidget(editorArea_);
-    const int docLen = editor->document() ? qMax(0, editor->document()->characterCount() - 1) : 0;
-    const int clamped = qBound(0, offset, docLen);
-    QTextCursor cursor = editor->textCursor();
-    cursor.setPosition(clamped);
-    editor->setTextCursor(cursor);
-    editor->centerCursor();
-    editor->ensureCursorVisible();
-    editor->setFocus();
 }
 
 bool SourcePane::jumpToSourceLocation(int line, int column, const QString &errorContext) {

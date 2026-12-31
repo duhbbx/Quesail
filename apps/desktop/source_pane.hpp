@@ -18,7 +18,6 @@ class QTabWidget;
 class QHBoxLayout;
 class QSplitter;
 class QTimer;
-namespace quesail::ui { class Select; }
 class SourcePane final:public WorkspacePane {
     Q_OBJECT
 public:
@@ -103,8 +102,6 @@ private:
     QToolButton* deploymentDefinition_ = nullptr;
     QToolButton* enableTrigger_ = nullptr;
     QToolButton* disableTrigger_ = nullptr;
-    quesail::ui::Select* routineOutline_ = nullptr;
-    QTimer* routineOutlineTimer_ = nullptr;
     QTimer* diffHighlightTimer_ = nullptr;
     QTimer* editSyncTimer_ = nullptr;
     bool lastReportedDirty_ = false, lastReportedNonEmpty_ = false;
@@ -114,9 +111,7 @@ private:
     bool packageBodyNameEditable_ = false;
     bool serviceBusy_=false, parameterMetadataLoaded_=false, triggerToggleBusy_=false;
     const EditorSqlTools *sqlTools_ = nullptr;
-    void refreshRoutineOutline();
     void refreshModifiedLineHighlights();
-    void jumpToRoutineOutline(int index);
     void toggleTrigger(bool enable);
 };
 
