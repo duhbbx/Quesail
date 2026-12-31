@@ -53,8 +53,8 @@ LIMITS = {
     },
     "apps/desktop/navigation_pane.cpp": {
         "forbidden_workbench_members": 0,
-        "driver_family_helpers": 3,
-        "database_kind_refs": 26,
+        "driver_family_helpers": 2,
+        "database_kind_refs": 11,
     },
     "apps/desktop/server_accounts_pane.cpp": {
         "forbidden_workbench_members": 0,
