@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "semantic_graph_workspace_indexer.hpp"
 
+#include "desktop_engine_host.hpp"
 #include "editor.hpp"
 #include "query_pane.hpp"
 #include "quesail/database_storage_usage.hpp"
@@ -513,6 +514,9 @@ quesail::SemanticGraph *workspaceSemanticGraphMutableForWindow(const QWidget *wi
         if (auto *indexer = top->findChild<SemanticGraphWorkspaceIndexer *>(
                 QStringLiteral("semanticGraphWorkspaceIndexer"))) {
             return indexer->semanticGraph();
+        }
+        if (auto *engine = DesktopEngineHost::engineForWindow(top)) {
+            return &engine->semanticGraph();
         }
         cur = top->parentWidget();
     }

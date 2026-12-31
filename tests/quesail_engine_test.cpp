@@ -210,6 +210,11 @@ private slots:
                  {QStringLiteral("schema"), QStringLiteral("public")},
                  {QStringLiteral("sql"), QStringLiteral("SELECT id, email FROM users")},
              }},
+            {QString::fromLatin1(rpc::kMethodColumnLineage),
+             QJsonObject{
+                 {QStringLiteral("driver"), QStringLiteral("postgresql")},
+                 {QStringLiteral("sql"), QStringLiteral("SELECT u.id AS user_id, u.email FROM users u")},
+             }},
             {QString::fromLatin1(rpc::kMethodVerifyChangePlan),
              QJsonObject{
                  {QStringLiteral("profileId"), QStringLiteral("p1")},

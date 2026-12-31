@@ -1,11 +1,13 @@
 package httpapi
 
 import (
+	"context"
 	"net/http"
 	"regexp"
 	"strings"
 
 	"github.com/quesail/quesail/services/web-api/internal/rbac"
+	"github.com/quesail/quesail/services/web-api/internal/worker"
 )
 
 type lineageNode struct {
@@ -152,8 +154,60 @@ func (s *Server) handleColumnLineage(w http.ResponseWriter, r *http.Request) {
 	edges := make([]lineageEdge, 0, 16)
 	byKind := map[string]int{}
 
+	var sgClient worker.SemanticGraphClient
+	if sc, ok := s.worker.(worker.SemanticGraphClient); ok {
+		sgClient = sc
+	}
+	resolveRelations := func(ctx context.Context, sqlText string) ([]string, []string) {
+		if sgClient != nil {
+			res, err := sgClient.ColumnLineage(ctx, worker.ColumnLineageRequest{
+				Driver:     asset.DriverKey,
+				SQL:        sqlText,
+				TableName:  tbl,
+				ColumnName: col,
+			})
+			if err == nil && len(res.Nodes) > 0 {
+				var outCols []string
+				relSet := map[string]bool{}
+				seenOut := map[string]bool{}
+				var rels []string
+				for _, n := range res.Nodes {
+					if (n.Kind == "output" || n.Kind == "target_table") && n.ColumnName != "" && !seenOut[n.ColumnName] {
+						seenOut[n.ColumnName] = true
+						outCols = append(outCols, n.ColumnName)
+					}
+					if n.Kind == "target_table" && !relSet["write_target"] {
+						relSet["write_target"] = true
+						rels = append(rels, "write_target")
+					}
+				}
+				for _, e := range res.Edges {
+					tr := strings.ToLower(strings.TrimSpace(e.Transform))
+					rel := "projection"
+					if strings.Contains(tr, "sum") || strings.Contains(tr, "count") || strings.Contains(tr, "avg") || strings.Contains(tr, "min") || strings.Contains(tr, "max") {
+						rel = "aggregate"
+					} else if strings.Contains(tr, "join") {
+						rel = "join"
+					} else if strings.Contains(tr, "filter") || strings.Contains(tr, "where") {
+						rel = "filter"
+					}
+					if !relSet[rel] {
+						relSet[rel] = true
+						rels = append(rels, rel)
+					}
+				}
+				if len(rels) == 0 {
+					rels = []string{"projection"}
+				}
+				return outCols, rels
+			}
+		}
+		// Minimal offline fallback when the C++ worker lineage RPC is unavailable.
+		return extractSQLColumnRelations(sqlText, tblRe, colRe)
+	}
+
 	addConsumer := func(kind, id, title, sqlText string) {
-		outCols, rels := extractSQLColumnRelations(sqlText, tblRe, colRe)
+		outCols, rels := resolveRelations(r.Context(), sqlText)
 		if len(rels) == 0 {
 			return
 		}

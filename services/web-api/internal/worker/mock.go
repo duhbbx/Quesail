@@ -45,6 +45,7 @@ type MockClient struct {
 	GraphStatsFn         func(context.Context, GraphStatsRequest) (GraphStatsResponse, error)
 	SemanticImpactFn     func(context.Context, SemanticImpactRequest) (SemanticImpactResponse, error)
 	SummarizeEntityFn    func(context.Context, SummarizeEntityRequest) (SummarizeEntityResponse, error)
+	ColumnLineageFn      func(context.Context, ColumnLineageRequest) (ColumnLineageResponse, error)
 	CancelFn             func(context.Context, string) (bool, error)
 	MigrationHooks       MockMigrationHooks
 }
@@ -423,6 +424,13 @@ func (m *MockClient) SummarizeEntity(ctx context.Context, p SummarizeEntityReque
 		return m.SummarizeEntityFn(ctx, p)
 	}
 	return SummarizeEntityResponse{}, nil
+}
+
+func (m *MockClient) ColumnLineage(ctx context.Context, p ColumnLineageRequest) (ColumnLineageResponse, error) {
+	if m.ColumnLineageFn != nil {
+		return m.ColumnLineageFn(ctx, p)
+	}
+	return ColumnLineageResponse{}, nil
 }
 
 func (m *MockClient) Cancel(ctx context.Context, requestID string) (bool, error) {

@@ -16,7 +16,7 @@ class RpcContractsTest final : public QObject {
 private slots:
     void methodCatalogAndLanes() {
         const auto methods = allGeneratedRpcMethods();
-        QCOMPARE(int(methods.size()), 7);
+        QCOMPARE(int(methods.size()), 15);
 
         QVERIFY(isGeneratedFastLaneMethod(QString::fromLatin1(kMethodVerifyChangePlan)));
         QVERIFY(isGeneratedFastLaneMethod(QString::fromLatin1(kMethodRollbackPlanContract)));
@@ -24,6 +24,13 @@ private slots:
         QVERIFY(isGeneratedFastLaneMethod(QString::fromLatin1(kMethodGraphStats)));
         QVERIFY(isGeneratedFastLaneMethod(QString::fromLatin1(kMethodSemanticImpact)));
         QVERIFY(isGeneratedFastLaneMethod(QString::fromLatin1(kMethodSummarizeEntity)));
+        QVERIFY(isGeneratedFastLaneMethod(QString::fromLatin1(kMethodFormatSqlContract)));
+        QVERIFY(isGeneratedFastLaneMethod(QString::fromLatin1(kMethodDiagnoseSqlContract)));
+        QVERIFY(isGeneratedFastLaneMethod(QString::fromLatin1(kMethodCompleteSqlContract)));
+        QVERIFY(isGeneratedFastLaneMethod(QString::fromLatin1(kMethodSymbolInfoContract)));
+        QVERIFY(isGeneratedFastLaneMethod(QString::fromLatin1(kMethodOptimizeSqlContract)));
+        QVERIFY(isGeneratedFastLaneMethod(QString::fromLatin1(kMethodConvertSqlContract)));
+        QVERIFY(isGeneratedFastLaneMethod(QString::fromLatin1(kMethodColumnLineage)));
         QVERIFY(!isGeneratedFastLaneMethod(QString::fromLatin1(kMethodDatabaseStorageSnapshot)));
 
         QVERIFY(isGeneratedQueryLaneMethod(QString::fromLatin1(kMethodDatabaseStorageSnapshot)));

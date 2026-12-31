@@ -36,6 +36,7 @@ set(quesail_desktop_ui_sources
     apps/desktop/task_center.cpp
     apps/desktop/task_scope.cpp
     apps/desktop/command_registry.cpp
+    apps/desktop/desktop_engine_host.cpp
     apps/desktop/change_plan_card.cpp
     apps/desktop/change_plan_audit_dialog.cpp
     apps/desktop/ai_change_plan_bridge.cpp

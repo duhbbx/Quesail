@@ -429,6 +429,9 @@ set(quesail_core_sources
     src/core/worker_web_sync_rpc.cpp
     src/core/worker_sql_outline.hpp
     src/core/worker_sql_outline.cpp
+    src/core/worker_sql_rpc_handlers.hpp
+    src/core/worker_sql_rpc_handlers.cpp
+    src/core/worker_sql_analysis_handlers.cpp
     src/core/worker_table_child_batch_rpc.hpp
     src/core/worker_table_child_batch_rpc.cpp
     src/core/worker_protocol.cpp

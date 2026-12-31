@@ -2,10 +2,24 @@
 
 import { getAccessToken } from './client';
 import type {
+  ColumnLineageRequest,
+  ColumnLineageResponse,
+  CompleteSqlRequest,
+  CompleteSqlResponse,
+  ConvertSqlRequest,
+  ConvertSqlResponse,
   DatabaseStorageSnapshotRequest,
   DatabaseStorageSnapshotResponse,
+  DiagnoseSqlRequest,
+  DiagnoseSqlResponse,
+  FormatSqlRequest,
+  FormatSqlResponse,
   GraphStatsRequest,
   GraphStatsResponse,
+  OptimizeSqlRequest,
+  OptimizeSqlResponse,
+  OutlineSqlRequest,
+  OutlineSqlResponse,
   PolicyCheckRequest,
   PolicyCheckResponse,
   RollbackPlanRequest,
@@ -14,6 +28,8 @@ import type {
   SemanticImpactResponse,
   SummarizeEntityRequest,
   SummarizeEntityResponse,
+  SymbolInfoRequest,
+  SymbolInfoResponse,
   VerifyChangePlanRequest,
   VerifyChangePlanResponse
 } from '../types/generated';
@@ -24,6 +40,14 @@ export const GENERATED_RPC_METHODS = {
   semanticGraphStats: 'engine.graph_stats',
   semanticGraphImpact: 'engine.impact',
   semanticGraphSummarize: 'engine.summarize_entity',
+  formatSqlContract: 'worker.format_sql',
+  outlineSqlContract: 'worker.outline_sql',
+  diagnoseSqlContract: 'worker.diagnose_sql',
+  completeSqlContract: 'worker.complete_sql',
+  symbolInfoContract: 'worker.symbol_info',
+  optimizeSqlContract: 'worker.optimize_sql',
+  convertSqlContract: 'worker.convert_sql',
+  columnLineage: 'engine.column_lineage',
   rollbackPlanContract: 'worker.rollback_plan',
   policyCheckContract: 'worker.policy_check'
 } as const;
@@ -66,6 +90,22 @@ export const generatedRpcApi = {
     generatedRpcPost<SemanticImpactResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/semantic-graph/impact`, payload),
   semanticGraphSummarize: (assetId: string, payload: SummarizeEntityRequest) =>
     generatedRpcPost<SummarizeEntityResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/semantic-graph/summarize`, payload),
+  formatSqlContract: (assetId: string, payload: FormatSqlRequest) =>
+    generatedRpcPost<FormatSqlResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/format-sql`, payload),
+  outlineSqlContract: (assetId: string, payload: OutlineSqlRequest) =>
+    generatedRpcPost<OutlineSqlResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/outline-sql`, payload),
+  diagnoseSqlContract: (assetId: string, payload: DiagnoseSqlRequest) =>
+    generatedRpcPost<DiagnoseSqlResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/diagnose-sql`, payload),
+  completeSqlContract: (assetId: string, payload: CompleteSqlRequest) =>
+    generatedRpcPost<CompleteSqlResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/complete-sql`, payload),
+  symbolInfoContract: (assetId: string, payload: SymbolInfoRequest) =>
+    generatedRpcPost<SymbolInfoResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/symbol-info`, payload),
+  optimizeSqlContract: (assetId: string, payload: OptimizeSqlRequest) =>
+    generatedRpcPost<OptimizeSqlResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/optimize-sql`, payload),
+  convertSqlContract: (assetId: string, payload: ConvertSqlRequest) =>
+    generatedRpcPost<ConvertSqlResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/convert-sql`, payload),
+  columnLineage: (assetId: string, payload: ColumnLineageRequest) =>
+    generatedRpcPost<ColumnLineageResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/column-lineage`, payload),
   rollbackPlanContract: (assetId: string, payload: RollbackPlanRequest) =>
     generatedRpcPost<RollbackPlanResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/rollback-plan`, payload),
   policyCheckContract: (assetId: string, payload: PolicyCheckRequest) =>

@@ -3,6 +3,7 @@
 #include <QtTest>
 
 #include "command_registry.hpp"
+#include "desktop_engine_host.hpp"
 #include "main_window.hpp"
 #include "quick_jump_dialog.hpp"
 #include "quesail/capability_catalog.hpp"
@@ -253,6 +254,20 @@ private slots:
 
         QVERIFY(registry.unregisterCommand(desc.id));
         QVERIFY(!catalog.contains(desc.id));
+    }
+
+    void desktopEngineHostConvergesMainWindowCommandRegistryAndGraph() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        MainWindow win(dir.path(), nullptr, nullptr, false, false);
+        auto *host = DesktopEngineHost::forWindow(&win);
+        QVERIFY(host != nullptr);
+        QVERIFY(DesktopEngineHost::engineForWindow(&win) == &host->engine());
+        QVERIFY(win.commandRegistry() != nullptr);
+        QCOMPARE(win.commandRegistry()->attachedCapabilityCatalog(),
+                 &host->engine().capabilityCatalog());
+        QVERIFY(host->engine().capabilityCatalog().contains(QStringLiteral("tools.databaseStorageUsage")));
+        QVERIFY(host->engine().capabilityCatalog().contains(QStringLiteral("tools.changePlanAudit")));
     }
 };
 

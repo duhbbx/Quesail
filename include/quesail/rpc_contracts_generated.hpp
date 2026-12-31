@@ -28,24 +28,40 @@ inline constexpr const char *kMethodDatabaseStorageSnapshot = "worker.database_s
 inline constexpr const char *kMethodGraphStats = "engine.graph_stats";
 inline constexpr const char *kMethodSemanticImpact = "engine.impact";
 inline constexpr const char *kMethodSummarizeEntity = "engine.summarize_entity";
+inline constexpr const char *kMethodFormatSqlContract = "worker.format_sql";
+inline constexpr const char *kMethodOutlineSqlContract = "worker.outline_sql";
+inline constexpr const char *kMethodDiagnoseSqlContract = "worker.diagnose_sql";
+inline constexpr const char *kMethodCompleteSqlContract = "worker.complete_sql";
+inline constexpr const char *kMethodSymbolInfoContract = "worker.symbol_info";
+inline constexpr const char *kMethodOptimizeSqlContract = "worker.optimize_sql";
+inline constexpr const char *kMethodConvertSqlContract = "worker.convert_sql";
+inline constexpr const char *kMethodColumnLineage = "engine.column_lineage";
 inline constexpr const char *kMethodRollbackPlanContract = "worker.rollback_plan";
 inline constexpr const char *kMethodPolicyCheckContract = "worker.policy_check";
 
 inline QVector<RpcMethodDescriptor> allGeneratedRpcMethods() {
     QVector<RpcMethodDescriptor> out;
-    out.reserve(7);
+    out.reserve(15);
     out.append(RpcMethodDescriptor{kMethodVerifyChangePlan, "fast", "/api/v1/workbench/{assetId}/change-plan/verify", "VerifyChangePlanRequest", "VerifyChangePlanResponse"});
     out.append(RpcMethodDescriptor{kMethodDatabaseStorageSnapshot, "query", "/api/v1/workbench/{assetId}/storage-usage", "DatabaseStorageSnapshotRequest", "DatabaseStorageSnapshotResponse"});
     out.append(RpcMethodDescriptor{kMethodGraphStats, "fast", "/api/v1/workbench/{assetId}/semantic-graph/stats", "GraphStatsRequest", "GraphStatsResponse"});
     out.append(RpcMethodDescriptor{kMethodSemanticImpact, "fast", "/api/v1/workbench/{assetId}/semantic-graph/impact", "SemanticImpactRequest", "SemanticImpactResponse"});
     out.append(RpcMethodDescriptor{kMethodSummarizeEntity, "fast", "/api/v1/workbench/{assetId}/semantic-graph/summarize", "SummarizeEntityRequest", "SummarizeEntityResponse"});
+    out.append(RpcMethodDescriptor{kMethodFormatSqlContract, "fast", "/api/v1/workbench/{assetId}/format-sql", "FormatSqlRequest", "FormatSqlResponse"});
+    out.append(RpcMethodDescriptor{kMethodOutlineSqlContract, "fast", "/api/v1/workbench/{assetId}/outline-sql", "OutlineSqlRequest", "OutlineSqlResponse"});
+    out.append(RpcMethodDescriptor{kMethodDiagnoseSqlContract, "fast", "/api/v1/workbench/{assetId}/diagnose-sql", "DiagnoseSqlRequest", "DiagnoseSqlResponse"});
+    out.append(RpcMethodDescriptor{kMethodCompleteSqlContract, "fast", "/api/v1/workbench/{assetId}/complete-sql", "CompleteSqlRequest", "CompleteSqlResponse"});
+    out.append(RpcMethodDescriptor{kMethodSymbolInfoContract, "fast", "/api/v1/workbench/{assetId}/symbol-info", "SymbolInfoRequest", "SymbolInfoResponse"});
+    out.append(RpcMethodDescriptor{kMethodOptimizeSqlContract, "fast", "/api/v1/workbench/{assetId}/optimize-sql", "OptimizeSqlRequest", "OptimizeSqlResponse"});
+    out.append(RpcMethodDescriptor{kMethodConvertSqlContract, "fast", "/api/v1/workbench/{assetId}/convert-sql", "ConvertSqlRequest", "ConvertSqlResponse"});
+    out.append(RpcMethodDescriptor{kMethodColumnLineage, "fast", "/api/v1/workbench/{assetId}/column-lineage", "ColumnLineageRequest", "ColumnLineageResponse"});
     out.append(RpcMethodDescriptor{kMethodRollbackPlanContract, "fast", "/api/v1/workbench/{assetId}/rollback-plan", "RollbackPlanRequest", "RollbackPlanResponse"});
     out.append(RpcMethodDescriptor{kMethodPolicyCheckContract, "fast", "/api/v1/workbench/{assetId}/policy-check", "PolicyCheckRequest", "PolicyCheckResponse"});
     return out;
 }
 
 inline bool isGeneratedFastLaneMethod(const QString &method) {
-    return method == QLatin1String(kMethodVerifyChangePlan) || method == QLatin1String(kMethodGraphStats) || method == QLatin1String(kMethodSemanticImpact) || method == QLatin1String(kMethodSummarizeEntity) || method == QLatin1String(kMethodRollbackPlanContract) || method == QLatin1String(kMethodPolicyCheckContract);
+    return method == QLatin1String(kMethodVerifyChangePlan) || method == QLatin1String(kMethodGraphStats) || method == QLatin1String(kMethodSemanticImpact) || method == QLatin1String(kMethodSummarizeEntity) || method == QLatin1String(kMethodFormatSqlContract) || method == QLatin1String(kMethodOutlineSqlContract) || method == QLatin1String(kMethodDiagnoseSqlContract) || method == QLatin1String(kMethodCompleteSqlContract) || method == QLatin1String(kMethodSymbolInfoContract) || method == QLatin1String(kMethodOptimizeSqlContract) || method == QLatin1String(kMethodConvertSqlContract) || method == QLatin1String(kMethodColumnLineage) || method == QLatin1String(kMethodRollbackPlanContract) || method == QLatin1String(kMethodPolicyCheckContract);
 }
 
 inline bool isGeneratedQueryLaneMethod(const QString &method) {
@@ -1026,6 +1042,899 @@ struct SummarizeEntityResponse {
             out.viewColumnOrigins.reserve(int(arr.size()));
             for (int i = 0; i < int(arr.size()); ++i) {
                 out.viewColumnOrigins.append(SemanticOriginRefDto::fromJson(arr.at(i).toObject()));
+            }
+        }
+        return out;
+    }
+};
+
+/** Request payload for worker.format_sql. */
+struct FormatSqlRequest {
+    QString driver;
+    QString sql;
+    QString dialectOverride;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        if (!driver.isEmpty()) {
+            obj.insert(QStringLiteral("driver"), driver);
+        }
+        obj.insert(QStringLiteral("sql"), sql);
+        if (!dialectOverride.isEmpty()) {
+            obj.insert(QStringLiteral("dialectOverride"), dialectOverride);
+        }
+        return obj;
+    }
+
+    static FormatSqlRequest fromJson(const QJsonObject &obj) {
+        FormatSqlRequest out;
+        out.driver = obj.value(QStringLiteral("driver")).toString(out.driver);
+        out.sql = obj.value(QStringLiteral("sql")).toString(out.sql);
+        out.dialectOverride = obj.value(QStringLiteral("dialectOverride")).toString(out.dialectOverride);
+        return out;
+    }
+};
+
+/** Formatted SQL payload returned by worker.format_sql. */
+struct FormatSqlResponse {
+    QString formattedSql;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("formattedSql"), formattedSql);
+        return obj;
+    }
+
+    static FormatSqlResponse fromJson(const QJsonObject &obj) {
+        FormatSqlResponse out;
+        out.formattedSql = obj.value(QStringLiteral("formattedSql")).toString(out.formattedSql);
+        return out;
+    }
+};
+
+/** Request payload for worker.outline_sql. */
+struct OutlineSqlRequest {
+    QString driver;
+    QString sql;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        if (!driver.isEmpty()) {
+            obj.insert(QStringLiteral("driver"), driver);
+        }
+        obj.insert(QStringLiteral("sql"), sql);
+        return obj;
+    }
+
+    static OutlineSqlRequest fromJson(const QJsonObject &obj) {
+        OutlineSqlRequest out;
+        out.driver = obj.value(QStringLiteral("driver")).toString(out.driver);
+        out.sql = obj.value(QStringLiteral("sql")).toString(out.sql);
+        return out;
+    }
+};
+
+/** Single statement/symbol entry returned by worker.outline_sql. */
+struct OutlineSqlItemDto {
+    QString kind;
+    QString name;
+    qint32 line = 1;
+    qint32 column = 1;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("kind"), kind);
+        obj.insert(QStringLiteral("name"), name);
+        obj.insert(QStringLiteral("line"), static_cast<qint64>(line));
+        obj.insert(QStringLiteral("column"), static_cast<qint64>(column));
+        return obj;
+    }
+
+    static OutlineSqlItemDto fromJson(const QJsonObject &obj) {
+        OutlineSqlItemDto out;
+        out.kind = obj.value(QStringLiteral("kind")).toString(out.kind);
+        out.name = obj.value(QStringLiteral("name")).toString(out.name);
+        out.line = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("line")), out.line));
+        out.column = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("column")), out.column));
+        return out;
+    }
+};
+
+/** SQL outline entries returned by worker.outline_sql. */
+struct OutlineSqlResponse {
+    QVector<OutlineSqlItemDto> items;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        if (!items.isEmpty()) {
+            QJsonArray arr;
+            for (int i = 0; i < int(items.size()); ++i) {
+                arr.append(items.at(i).toJson());
+            }
+            obj.insert(QStringLiteral("items"), arr);
+        }
+        return obj;
+    }
+
+    static OutlineSqlResponse fromJson(const QJsonObject &obj) {
+        OutlineSqlResponse out;
+        if (obj.value(QStringLiteral("items")).isArray()) {
+            const QJsonArray arr = obj.value(QStringLiteral("items")).toArray();
+            out.items.reserve(int(arr.size()));
+            for (int i = 0; i < int(arr.size()); ++i) {
+                out.items.append(OutlineSqlItemDto::fromJson(arr.at(i).toObject()));
+            }
+        }
+        return out;
+    }
+};
+
+/** Single lexical, syntax, semantic, or lint diagnostic. */
+struct SqlDiagnosticItemDto {
+    qint32 line = 1;
+    qint32 column = 0;
+    qint32 endLine = 0;
+    qint32 endColumn = 0;
+    QString severity;
+    QString code;
+    QString message;
+    bool unnecessary = false;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("line"), static_cast<qint64>(line));
+        obj.insert(QStringLiteral("column"), static_cast<qint64>(column));
+        obj.insert(QStringLiteral("endLine"), static_cast<qint64>(endLine));
+        obj.insert(QStringLiteral("endColumn"), static_cast<qint64>(endColumn));
+        obj.insert(QStringLiteral("severity"), severity);
+        if (!code.isEmpty()) {
+            obj.insert(QStringLiteral("code"), code);
+        }
+        obj.insert(QStringLiteral("message"), message);
+        obj.insert(QStringLiteral("unnecessary"), unnecessary);
+        return obj;
+    }
+
+    static SqlDiagnosticItemDto fromJson(const QJsonObject &obj) {
+        SqlDiagnosticItemDto out;
+        out.line = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("line")), out.line));
+        out.column = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("column")), out.column));
+        out.endLine = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("endLine")), out.endLine));
+        out.endColumn = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("endColumn")), out.endColumn));
+        out.severity = obj.value(QStringLiteral("severity")).toString(out.severity);
+        out.code = obj.value(QStringLiteral("code")).toString(out.code);
+        out.message = obj.value(QStringLiteral("message")).toString(out.message);
+        out.unnecessary = obj.value(QStringLiteral("unnecessary")).toBool(out.unnecessary);
+        return out;
+    }
+};
+
+/** Request payload for worker.diagnose_sql. */
+struct DiagnoseSqlRequest {
+    QString driver;
+    QString database;
+    QString schema;
+    QString sql;
+    QString dialectOverride;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        if (!driver.isEmpty()) {
+            obj.insert(QStringLiteral("driver"), driver);
+        }
+        if (!database.isEmpty()) {
+            obj.insert(QStringLiteral("database"), database);
+        }
+        if (!schema.isEmpty()) {
+            obj.insert(QStringLiteral("schema"), schema);
+        }
+        obj.insert(QStringLiteral("sql"), sql);
+        if (!dialectOverride.isEmpty()) {
+            obj.insert(QStringLiteral("dialectOverride"), dialectOverride);
+        }
+        return obj;
+    }
+
+    static DiagnoseSqlRequest fromJson(const QJsonObject &obj) {
+        DiagnoseSqlRequest out;
+        out.driver = obj.value(QStringLiteral("driver")).toString(out.driver);
+        out.database = obj.value(QStringLiteral("database")).toString(out.database);
+        out.schema = obj.value(QStringLiteral("schema")).toString(out.schema);
+        out.sql = obj.value(QStringLiteral("sql")).toString(out.sql);
+        out.dialectOverride = obj.value(QStringLiteral("dialectOverride")).toString(out.dialectOverride);
+        return out;
+    }
+};
+
+/** Diagnostics returned by worker.diagnose_sql. */
+struct DiagnoseSqlResponse {
+    QVector<SqlDiagnosticItemDto> diagnostics;
+    bool metadataFresh = false;
+    qint32 catalogObjectCount = 0;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        if (!diagnostics.isEmpty()) {
+            QJsonArray arr;
+            for (int i = 0; i < int(diagnostics.size()); ++i) {
+                arr.append(diagnostics.at(i).toJson());
+            }
+            obj.insert(QStringLiteral("diagnostics"), arr);
+        }
+        obj.insert(QStringLiteral("metadataFresh"), metadataFresh);
+        obj.insert(QStringLiteral("catalogObjectCount"), static_cast<qint64>(catalogObjectCount));
+        return obj;
+    }
+
+    static DiagnoseSqlResponse fromJson(const QJsonObject &obj) {
+        DiagnoseSqlResponse out;
+        if (obj.value(QStringLiteral("diagnostics")).isArray()) {
+            const QJsonArray arr = obj.value(QStringLiteral("diagnostics")).toArray();
+            out.diagnostics.reserve(int(arr.size()));
+            for (int i = 0; i < int(arr.size()); ++i) {
+                out.diagnostics.append(SqlDiagnosticItemDto::fromJson(arr.at(i).toObject()));
+            }
+        }
+        out.metadataFresh = obj.value(QStringLiteral("metadataFresh")).toBool(out.metadataFresh);
+        out.catalogObjectCount = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("catalogObjectCount")), out.catalogObjectCount));
+        return out;
+    }
+};
+
+/** Single completion proposal returned by worker.complete_sql. */
+struct SqlCompletionItemDto {
+    QString label;
+    QString insertText;
+    QString detail;
+    QString kind;
+    QString comment;
+    qint32 priority = 0;
+    qint32 from = 0;
+    qint32 to = 0;
+    qint32 cursor = 0;
+    qint32 selection = 0;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("label"), label);
+        obj.insert(QStringLiteral("insertText"), insertText);
+        if (!detail.isEmpty()) {
+            obj.insert(QStringLiteral("detail"), detail);
+        }
+        obj.insert(QStringLiteral("kind"), kind);
+        if (!comment.isEmpty()) {
+            obj.insert(QStringLiteral("comment"), comment);
+        }
+        obj.insert(QStringLiteral("priority"), static_cast<qint64>(priority));
+        obj.insert(QStringLiteral("from"), static_cast<qint64>(from));
+        obj.insert(QStringLiteral("to"), static_cast<qint64>(to));
+        obj.insert(QStringLiteral("cursor"), static_cast<qint64>(cursor));
+        obj.insert(QStringLiteral("selection"), static_cast<qint64>(selection));
+        return obj;
+    }
+
+    static SqlCompletionItemDto fromJson(const QJsonObject &obj) {
+        SqlCompletionItemDto out;
+        out.label = obj.value(QStringLiteral("label")).toString(out.label);
+        out.insertText = obj.value(QStringLiteral("insertText")).toString(out.insertText);
+        out.detail = obj.value(QStringLiteral("detail")).toString(out.detail);
+        out.kind = obj.value(QStringLiteral("kind")).toString(out.kind);
+        out.comment = obj.value(QStringLiteral("comment")).toString(out.comment);
+        out.priority = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("priority")), out.priority));
+        out.from = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("from")), out.from));
+        out.to = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("to")), out.to));
+        out.cursor = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("cursor")), out.cursor));
+        out.selection = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("selection")), out.selection));
+        return out;
+    }
+};
+
+/** Request payload for worker.complete_sql. */
+struct CompleteSqlRequest {
+    QString driver;
+    QString database;
+    QString schema;
+    QString sql;
+    qint32 cursor = 0;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        if (!driver.isEmpty()) {
+            obj.insert(QStringLiteral("driver"), driver);
+        }
+        if (!database.isEmpty()) {
+            obj.insert(QStringLiteral("database"), database);
+        }
+        if (!schema.isEmpty()) {
+            obj.insert(QStringLiteral("schema"), schema);
+        }
+        obj.insert(QStringLiteral("sql"), sql);
+        obj.insert(QStringLiteral("cursor"), static_cast<qint64>(cursor));
+        return obj;
+    }
+
+    static CompleteSqlRequest fromJson(const QJsonObject &obj) {
+        CompleteSqlRequest out;
+        out.driver = obj.value(QStringLiteral("driver")).toString(out.driver);
+        out.database = obj.value(QStringLiteral("database")).toString(out.database);
+        out.schema = obj.value(QStringLiteral("schema")).toString(out.schema);
+        out.sql = obj.value(QStringLiteral("sql")).toString(out.sql);
+        out.cursor = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("cursor")), out.cursor));
+        return out;
+    }
+};
+
+/** Completion result returned by worker.complete_sql. */
+struct CompleteSqlResponse {
+    qint32 from = 0;
+    qint32 to = 0;
+    bool metadataFresh = false;
+    bool parsedScope = false;
+    bool suppressed = false;
+    bool truncated = false;
+    QVector<SqlCompletionItemDto> items;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("from"), static_cast<qint64>(from));
+        obj.insert(QStringLiteral("to"), static_cast<qint64>(to));
+        obj.insert(QStringLiteral("metadataFresh"), metadataFresh);
+        obj.insert(QStringLiteral("parsedScope"), parsedScope);
+        obj.insert(QStringLiteral("suppressed"), suppressed);
+        obj.insert(QStringLiteral("truncated"), truncated);
+        if (!items.isEmpty()) {
+            QJsonArray arr;
+            for (int i = 0; i < int(items.size()); ++i) {
+                arr.append(items.at(i).toJson());
+            }
+            obj.insert(QStringLiteral("items"), arr);
+        }
+        return obj;
+    }
+
+    static CompleteSqlResponse fromJson(const QJsonObject &obj) {
+        CompleteSqlResponse out;
+        out.from = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("from")), out.from));
+        out.to = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("to")), out.to));
+        out.metadataFresh = obj.value(QStringLiteral("metadataFresh")).toBool(out.metadataFresh);
+        out.parsedScope = obj.value(QStringLiteral("parsedScope")).toBool(out.parsedScope);
+        out.suppressed = obj.value(QStringLiteral("suppressed")).toBool(out.suppressed);
+        out.truncated = obj.value(QStringLiteral("truncated")).toBool(out.truncated);
+        if (obj.value(QStringLiteral("items")).isArray()) {
+            const QJsonArray arr = obj.value(QStringLiteral("items")).toArray();
+            out.items.reserve(int(arr.size()));
+            for (int i = 0; i < int(arr.size()); ++i) {
+                out.items.append(SqlCompletionItemDto::fromJson(arr.at(i).toObject()));
+            }
+        }
+        return out;
+    }
+};
+
+/** Column metadata inside SymbolInfoResponse. */
+struct SymbolInfoColumnDto {
+    QString name;
+    QString type;
+    bool primaryKey = false;
+    QString comment;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("name"), name);
+        obj.insert(QStringLiteral("type"), type);
+        obj.insert(QStringLiteral("primaryKey"), primaryKey);
+        if (!comment.isEmpty()) {
+            obj.insert(QStringLiteral("comment"), comment);
+        }
+        return obj;
+    }
+
+    static SymbolInfoColumnDto fromJson(const QJsonObject &obj) {
+        SymbolInfoColumnDto out;
+        out.name = obj.value(QStringLiteral("name")).toString(out.name);
+        out.type = obj.value(QStringLiteral("type")).toString(out.type);
+        out.primaryKey = obj.value(QStringLiteral("primaryKey")).toBool(out.primaryKey);
+        out.comment = obj.value(QStringLiteral("comment")).toString(out.comment);
+        return out;
+    }
+};
+
+/** Request payload for worker.symbol_info. */
+struct SymbolInfoRequest {
+    QString driver;
+    QString database;
+    QString schema;
+    QString sql;
+    qint32 cursor = 0;
+    QString symbol;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        if (!driver.isEmpty()) {
+            obj.insert(QStringLiteral("driver"), driver);
+        }
+        if (!database.isEmpty()) {
+            obj.insert(QStringLiteral("database"), database);
+        }
+        if (!schema.isEmpty()) {
+            obj.insert(QStringLiteral("schema"), schema);
+        }
+        obj.insert(QStringLiteral("sql"), sql);
+        obj.insert(QStringLiteral("cursor"), static_cast<qint64>(cursor));
+        if (!symbol.isEmpty()) {
+            obj.insert(QStringLiteral("symbol"), symbol);
+        }
+        return obj;
+    }
+
+    static SymbolInfoRequest fromJson(const QJsonObject &obj) {
+        SymbolInfoRequest out;
+        out.driver = obj.value(QStringLiteral("driver")).toString(out.driver);
+        out.database = obj.value(QStringLiteral("database")).toString(out.database);
+        out.schema = obj.value(QStringLiteral("schema")).toString(out.schema);
+        out.sql = obj.value(QStringLiteral("sql")).toString(out.sql);
+        out.cursor = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("cursor")), out.cursor));
+        out.symbol = obj.value(QStringLiteral("symbol")).toString(out.symbol);
+        return out;
+    }
+};
+
+/** Hover/definition metadata returned by worker.symbol_info. */
+struct SymbolInfoResponse {
+    bool found = false;
+    QString kind;
+    QString schema;
+    QString name;
+    QString tableName;
+    QString detail;
+    QString comment;
+    QVector<SymbolInfoColumnDto> columns;
+    QString signature;
+    QString targetKind;
+    qint32 from = 0;
+    qint32 to = 0;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("found"), found);
+        obj.insert(QStringLiteral("kind"), kind);
+        if (!schema.isEmpty()) {
+            obj.insert(QStringLiteral("schema"), schema);
+        }
+        obj.insert(QStringLiteral("name"), name);
+        if (!tableName.isEmpty()) {
+            obj.insert(QStringLiteral("tableName"), tableName);
+        }
+        if (!detail.isEmpty()) {
+            obj.insert(QStringLiteral("detail"), detail);
+        }
+        if (!comment.isEmpty()) {
+            obj.insert(QStringLiteral("comment"), comment);
+        }
+        if (!columns.isEmpty()) {
+            QJsonArray arr;
+            for (int i = 0; i < int(columns.size()); ++i) {
+                arr.append(columns.at(i).toJson());
+            }
+            obj.insert(QStringLiteral("columns"), arr);
+        }
+        if (!signature.isEmpty()) {
+            obj.insert(QStringLiteral("signature"), signature);
+        }
+        if (!targetKind.isEmpty()) {
+            obj.insert(QStringLiteral("targetKind"), targetKind);
+        }
+        obj.insert(QStringLiteral("from"), static_cast<qint64>(from));
+        obj.insert(QStringLiteral("to"), static_cast<qint64>(to));
+        return obj;
+    }
+
+    static SymbolInfoResponse fromJson(const QJsonObject &obj) {
+        SymbolInfoResponse out;
+        out.found = obj.value(QStringLiteral("found")).toBool(out.found);
+        out.kind = obj.value(QStringLiteral("kind")).toString(out.kind);
+        out.schema = obj.value(QStringLiteral("schema")).toString(out.schema);
+        out.name = obj.value(QStringLiteral("name")).toString(out.name);
+        out.tableName = obj.value(QStringLiteral("tableName")).toString(out.tableName);
+        out.detail = obj.value(QStringLiteral("detail")).toString(out.detail);
+        out.comment = obj.value(QStringLiteral("comment")).toString(out.comment);
+        if (obj.value(QStringLiteral("columns")).isArray()) {
+            const QJsonArray arr = obj.value(QStringLiteral("columns")).toArray();
+            out.columns.reserve(int(arr.size()));
+            for (int i = 0; i < int(arr.size()); ++i) {
+                out.columns.append(SymbolInfoColumnDto::fromJson(arr.at(i).toObject()));
+            }
+        }
+        out.signature = obj.value(QStringLiteral("signature")).toString(out.signature);
+        out.targetKind = obj.value(QStringLiteral("targetKind")).toString(out.targetKind);
+        out.from = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("from")), out.from));
+        out.to = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("to")), out.to));
+        return out;
+    }
+};
+
+/** Single optimizer recommendation returned by worker.optimize_sql. */
+struct OptimizeSqlAdviceItemDto {
+    QString title;
+    QString detail;
+    qint32 line = 0;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("title"), title);
+        obj.insert(QStringLiteral("detail"), detail);
+        obj.insert(QStringLiteral("line"), static_cast<qint64>(line));
+        return obj;
+    }
+
+    static OptimizeSqlAdviceItemDto fromJson(const QJsonObject &obj) {
+        OptimizeSqlAdviceItemDto out;
+        out.title = obj.value(QStringLiteral("title")).toString(out.title);
+        out.detail = obj.value(QStringLiteral("detail")).toString(out.detail);
+        out.line = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("line")), out.line));
+        return out;
+    }
+};
+
+/** Request payload for worker.optimize_sql. */
+struct OptimizeSqlRequest {
+    QString driver;
+    QString database;
+    QString schema;
+    QString sql;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        if (!driver.isEmpty()) {
+            obj.insert(QStringLiteral("driver"), driver);
+        }
+        if (!database.isEmpty()) {
+            obj.insert(QStringLiteral("database"), database);
+        }
+        if (!schema.isEmpty()) {
+            obj.insert(QStringLiteral("schema"), schema);
+        }
+        obj.insert(QStringLiteral("sql"), sql);
+        return obj;
+    }
+
+    static OptimizeSqlRequest fromJson(const QJsonObject &obj) {
+        OptimizeSqlRequest out;
+        out.driver = obj.value(QStringLiteral("driver")).toString(out.driver);
+        out.database = obj.value(QStringLiteral("database")).toString(out.database);
+        out.schema = obj.value(QStringLiteral("schema")).toString(out.schema);
+        out.sql = obj.value(QStringLiteral("sql")).toString(out.sql);
+        return out;
+    }
+};
+
+/** Optimizer output returned by worker.optimize_sql. */
+struct OptimizeSqlResponse {
+    bool ok = false;
+    qint64 elapsedMs = 0LL;
+    double baselineCost = 0.0;
+    double bestCost = 0.0;
+    QStringList rulesApplied;
+    QVector<OptimizeSqlAdviceItemDto> advice;
+    QString planReport;
+    QVector<SqlDiagnosticItemDto> diagnostics;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("ok"), ok);
+        obj.insert(QStringLiteral("elapsedMs"), static_cast<qint64>(elapsedMs));
+        obj.insert(QStringLiteral("baselineCost"), baselineCost);
+        obj.insert(QStringLiteral("bestCost"), bestCost);
+        if (!rulesApplied.isEmpty()) {
+            obj.insert(QStringLiteral("rulesApplied"), QJsonArray::fromStringList(rulesApplied));
+        }
+        if (!advice.isEmpty()) {
+            QJsonArray arr;
+            for (int i = 0; i < int(advice.size()); ++i) {
+                arr.append(advice.at(i).toJson());
+            }
+            obj.insert(QStringLiteral("advice"), arr);
+        }
+        if (!planReport.isEmpty()) {
+            obj.insert(QStringLiteral("planReport"), planReport);
+        }
+        if (!diagnostics.isEmpty()) {
+            QJsonArray arr;
+            for (int i = 0; i < int(diagnostics.size()); ++i) {
+                arr.append(diagnostics.at(i).toJson());
+            }
+            obj.insert(QStringLiteral("diagnostics"), arr);
+        }
+        return obj;
+    }
+
+    static OptimizeSqlResponse fromJson(const QJsonObject &obj) {
+        OptimizeSqlResponse out;
+        out.ok = obj.value(QStringLiteral("ok")).toBool(out.ok);
+        out.elapsedMs = quesail::jsonInteger(obj.value(QStringLiteral("elapsedMs")), out.elapsedMs);
+        out.baselineCost = obj.value(QStringLiteral("baselineCost")).toDouble(out.baselineCost);
+        out.bestCost = obj.value(QStringLiteral("bestCost")).toDouble(out.bestCost);
+        if (obj.value(QStringLiteral("rulesApplied")).isArray()) {
+            const QJsonArray arr = obj.value(QStringLiteral("rulesApplied")).toArray();
+            out.rulesApplied.reserve(int(arr.size()));
+            for (int i = 0; i < int(arr.size()); ++i) {
+                out.rulesApplied.append(arr.at(i).toString());
+            }
+        }
+        if (obj.value(QStringLiteral("advice")).isArray()) {
+            const QJsonArray arr = obj.value(QStringLiteral("advice")).toArray();
+            out.advice.reserve(int(arr.size()));
+            for (int i = 0; i < int(arr.size()); ++i) {
+                out.advice.append(OptimizeSqlAdviceItemDto::fromJson(arr.at(i).toObject()));
+            }
+        }
+        out.planReport = obj.value(QStringLiteral("planReport")).toString(out.planReport);
+        if (obj.value(QStringLiteral("diagnostics")).isArray()) {
+            const QJsonArray arr = obj.value(QStringLiteral("diagnostics")).toArray();
+            out.diagnostics.reserve(int(arr.size()));
+            for (int i = 0; i < int(arr.size()); ++i) {
+                out.diagnostics.append(SqlDiagnosticItemDto::fromJson(arr.at(i).toObject()));
+            }
+        }
+        return out;
+    }
+};
+
+/** Single rewrite transformation recorded by worker.convert_sql. */
+struct ConvertSqlChangeItemDto {
+    QString statement;
+    QString before;
+    QString after;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        if (!statement.isEmpty()) {
+            obj.insert(QStringLiteral("statement"), statement);
+        }
+        obj.insert(QStringLiteral("before"), before);
+        obj.insert(QStringLiteral("after"), after);
+        return obj;
+    }
+
+    static ConvertSqlChangeItemDto fromJson(const QJsonObject &obj) {
+        ConvertSqlChangeItemDto out;
+        out.statement = obj.value(QStringLiteral("statement")).toString(out.statement);
+        out.before = obj.value(QStringLiteral("before")).toString(out.before);
+        out.after = obj.value(QStringLiteral("after")).toString(out.after);
+        return out;
+    }
+};
+
+/** Request payload for worker.convert_sql. */
+struct ConvertSqlRequest {
+    QString sourceDialect;
+    QString targetDialect;
+    QString sql;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("sourceDialect"), sourceDialect);
+        obj.insert(QStringLiteral("targetDialect"), targetDialect);
+        obj.insert(QStringLiteral("sql"), sql);
+        return obj;
+    }
+
+    static ConvertSqlRequest fromJson(const QJsonObject &obj) {
+        ConvertSqlRequest out;
+        out.sourceDialect = obj.value(QStringLiteral("sourceDialect")).toString(out.sourceDialect);
+        out.targetDialect = obj.value(QStringLiteral("targetDialect")).toString(out.targetDialect);
+        out.sql = obj.value(QStringLiteral("sql")).toString(out.sql);
+        return out;
+    }
+};
+
+/** Dialect conversion output returned by worker.convert_sql. */
+struct ConvertSqlResponse {
+    bool ok = false;
+    bool targetValidated = false;
+    QString sourceDialect;
+    QString targetDialect;
+    QString convertedSql;
+    QStringList notes;
+    QVector<ConvertSqlChangeItemDto> changes;
+    QVector<SqlDiagnosticItemDto> diagnostics;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("ok"), ok);
+        obj.insert(QStringLiteral("targetValidated"), targetValidated);
+        obj.insert(QStringLiteral("sourceDialect"), sourceDialect);
+        obj.insert(QStringLiteral("targetDialect"), targetDialect);
+        obj.insert(QStringLiteral("convertedSql"), convertedSql);
+        if (!notes.isEmpty()) {
+            obj.insert(QStringLiteral("notes"), QJsonArray::fromStringList(notes));
+        }
+        if (!changes.isEmpty()) {
+            QJsonArray arr;
+            for (int i = 0; i < int(changes.size()); ++i) {
+                arr.append(changes.at(i).toJson());
+            }
+            obj.insert(QStringLiteral("changes"), arr);
+        }
+        if (!diagnostics.isEmpty()) {
+            QJsonArray arr;
+            for (int i = 0; i < int(diagnostics.size()); ++i) {
+                arr.append(diagnostics.at(i).toJson());
+            }
+            obj.insert(QStringLiteral("diagnostics"), arr);
+        }
+        return obj;
+    }
+
+    static ConvertSqlResponse fromJson(const QJsonObject &obj) {
+        ConvertSqlResponse out;
+        out.ok = obj.value(QStringLiteral("ok")).toBool(out.ok);
+        out.targetValidated = obj.value(QStringLiteral("targetValidated")).toBool(out.targetValidated);
+        out.sourceDialect = obj.value(QStringLiteral("sourceDialect")).toString(out.sourceDialect);
+        out.targetDialect = obj.value(QStringLiteral("targetDialect")).toString(out.targetDialect);
+        out.convertedSql = obj.value(QStringLiteral("convertedSql")).toString(out.convertedSql);
+        if (obj.value(QStringLiteral("notes")).isArray()) {
+            const QJsonArray arr = obj.value(QStringLiteral("notes")).toArray();
+            out.notes.reserve(int(arr.size()));
+            for (int i = 0; i < int(arr.size()); ++i) {
+                out.notes.append(arr.at(i).toString());
+            }
+        }
+        if (obj.value(QStringLiteral("changes")).isArray()) {
+            const QJsonArray arr = obj.value(QStringLiteral("changes")).toArray();
+            out.changes.reserve(int(arr.size()));
+            for (int i = 0; i < int(arr.size()); ++i) {
+                out.changes.append(ConvertSqlChangeItemDto::fromJson(arr.at(i).toObject()));
+            }
+        }
+        if (obj.value(QStringLiteral("diagnostics")).isArray()) {
+            const QJsonArray arr = obj.value(QStringLiteral("diagnostics")).toArray();
+            out.diagnostics.reserve(int(arr.size()));
+            for (int i = 0; i < int(arr.size()); ++i) {
+                out.diagnostics.append(SqlDiagnosticItemDto::fromJson(arr.at(i).toObject()));
+            }
+        }
+        return out;
+    }
+};
+
+/** Node in a compiler-backed SQL column lineage graph. */
+struct ColumnLineageNodeDto {
+    QString id;
+    QString kind;
+    QString tableOrScope;
+    QString columnName;
+    qint32 layer = 0;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("id"), id);
+        obj.insert(QStringLiteral("kind"), kind);
+        if (!tableOrScope.isEmpty()) {
+            obj.insert(QStringLiteral("tableOrScope"), tableOrScope);
+        }
+        if (!columnName.isEmpty()) {
+            obj.insert(QStringLiteral("columnName"), columnName);
+        }
+        obj.insert(QStringLiteral("layer"), static_cast<qint64>(layer));
+        return obj;
+    }
+
+    static ColumnLineageNodeDto fromJson(const QJsonObject &obj) {
+        ColumnLineageNodeDto out;
+        out.id = obj.value(QStringLiteral("id")).toString(out.id);
+        out.kind = obj.value(QStringLiteral("kind")).toString(out.kind);
+        out.tableOrScope = obj.value(QStringLiteral("tableOrScope")).toString(out.tableOrScope);
+        out.columnName = obj.value(QStringLiteral("columnName")).toString(out.columnName);
+        out.layer = static_cast<qint32>(quesail::jsonInteger(obj.value(QStringLiteral("layer")), out.layer));
+        return out;
+    }
+};
+
+/** Directed data-flow edge in a SQL column lineage graph. */
+struct ColumnLineageEdgeDto {
+    QString fromNodeId;
+    QString toNodeId;
+    QString transform;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("fromNodeId"), fromNodeId);
+        obj.insert(QStringLiteral("toNodeId"), toNodeId);
+        obj.insert(QStringLiteral("transform"), transform);
+        return obj;
+    }
+
+    static ColumnLineageEdgeDto fromJson(const QJsonObject &obj) {
+        ColumnLineageEdgeDto out;
+        out.fromNodeId = obj.value(QStringLiteral("fromNodeId")).toString(out.fromNodeId);
+        out.toNodeId = obj.value(QStringLiteral("toNodeId")).toString(out.toNodeId);
+        out.transform = obj.value(QStringLiteral("transform")).toString(out.transform);
+        return out;
+    }
+};
+
+/** Request payload for engine.column_lineage. */
+struct ColumnLineageRequest {
+    QString driver;
+    QString sql;
+    QString tableName;
+    QString columnName;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        if (!driver.isEmpty()) {
+            obj.insert(QStringLiteral("driver"), driver);
+        }
+        obj.insert(QStringLiteral("sql"), sql);
+        if (!tableName.isEmpty()) {
+            obj.insert(QStringLiteral("tableName"), tableName);
+        }
+        if (!columnName.isEmpty()) {
+            obj.insert(QStringLiteral("columnName"), columnName);
+        }
+        return obj;
+    }
+
+    static ColumnLineageRequest fromJson(const QJsonObject &obj) {
+        ColumnLineageRequest out;
+        out.driver = obj.value(QStringLiteral("driver")).toString(out.driver);
+        out.sql = obj.value(QStringLiteral("sql")).toString(out.sql);
+        out.tableName = obj.value(QStringLiteral("tableName")).toString(out.tableName);
+        out.columnName = obj.value(QStringLiteral("columnName")).toString(out.columnName);
+        return out;
+    }
+};
+
+/** Column lineage graph returned by engine.column_lineage. */
+struct ColumnLineageResponse {
+    QVector<ColumnLineageNodeDto> nodes;
+    QVector<ColumnLineageEdgeDto> edges;
+    QStringList warnings;
+
+    QJsonObject toJson() const {
+        QJsonObject obj;
+        if (!nodes.isEmpty()) {
+            QJsonArray arr;
+            for (int i = 0; i < int(nodes.size()); ++i) {
+                arr.append(nodes.at(i).toJson());
+            }
+            obj.insert(QStringLiteral("nodes"), arr);
+        }
+        if (!edges.isEmpty()) {
+            QJsonArray arr;
+            for (int i = 0; i < int(edges.size()); ++i) {
+                arr.append(edges.at(i).toJson());
+            }
+            obj.insert(QStringLiteral("edges"), arr);
+        }
+        if (!warnings.isEmpty()) {
+            obj.insert(QStringLiteral("warnings"), QJsonArray::fromStringList(warnings));
+        }
+        return obj;
+    }
+
+    static ColumnLineageResponse fromJson(const QJsonObject &obj) {
+        ColumnLineageResponse out;
+        if (obj.value(QStringLiteral("nodes")).isArray()) {
+            const QJsonArray arr = obj.value(QStringLiteral("nodes")).toArray();
+            out.nodes.reserve(int(arr.size()));
+            for (int i = 0; i < int(arr.size()); ++i) {
+                out.nodes.append(ColumnLineageNodeDto::fromJson(arr.at(i).toObject()));
+            }
+        }
+        if (obj.value(QStringLiteral("edges")).isArray()) {
+            const QJsonArray arr = obj.value(QStringLiteral("edges")).toArray();
+            out.edges.reserve(int(arr.size()));
+            for (int i = 0; i < int(arr.size()); ++i) {
+                out.edges.append(ColumnLineageEdgeDto::fromJson(arr.at(i).toObject()));
+            }
+        }
+        if (obj.value(QStringLiteral("warnings")).isArray()) {
+            const QJsonArray arr = obj.value(QStringLiteral("warnings")).toArray();
+            out.warnings.reserve(int(arr.size()));
+            for (int i = 0; i < int(arr.size()); ++i) {
+                out.warnings.append(arr.at(i).toString());
             }
         }
         return out;

@@ -1,0 +1,348 @@
+{
+  "schemaVersion": 1,
+  "module": "sql_language",
+  "doc": "Schema-first RPC contracts for SQL language tooling (format, outline, diagnose, complete, symbol info, optimize, convert) and C++ compiler-backed column lineage.",
+  "types": [
+    {
+      "name": "FormatSqlRequest",
+      "doc": "Request payload for worker.format_sql.",
+      "fields": [
+        { "name": "driver", "type": "string", "optional": true },
+        { "name": "sql", "type": "string", "goName": "SQL" },
+        { "name": "dialectOverride", "type": "string", "optional": true }
+      ]
+    },
+    {
+      "name": "FormatSqlResponse",
+      "doc": "Formatted SQL payload returned by worker.format_sql.",
+      "fields": [
+        { "name": "formattedSql", "type": "string", "goName": "FormattedSQL" }
+      ]
+    },
+    {
+      "name": "OutlineSqlRequest",
+      "doc": "Request payload for worker.outline_sql.",
+      "fields": [
+        { "name": "driver", "type": "string", "optional": true },
+        { "name": "sql", "type": "string", "goName": "SQL" }
+      ]
+    },
+    {
+      "name": "OutlineSqlItemDto",
+      "doc": "Single statement/symbol entry returned by worker.outline_sql.",
+      "fields": [
+        { "name": "kind", "type": "string" },
+        { "name": "name", "type": "string" },
+        { "name": "line", "type": "int32", "default": 1 },
+        { "name": "column", "type": "int32", "default": 1 }
+      ]
+    },
+    {
+      "name": "OutlineSqlResponse",
+      "doc": "SQL outline entries returned by worker.outline_sql.",
+      "fields": [
+        { "name": "items", "type": "OutlineSqlItemDto[]", "optional": true }
+      ]
+    },
+    {
+      "name": "SqlDiagnosticItemDto",
+      "doc": "Single lexical, syntax, semantic, or lint diagnostic.",
+      "fields": [
+        { "name": "line", "type": "int32", "default": 1 },
+        { "name": "column", "type": "int32", "default": 0, "optional": true },
+        { "name": "endLine", "type": "int32", "default": 0, "optional": true },
+        { "name": "endColumn", "type": "int32", "default": 0, "optional": true },
+        { "name": "severity", "type": "string" },
+        { "name": "code", "type": "string", "optional": true },
+        { "name": "message", "type": "string" },
+        { "name": "unnecessary", "type": "bool", "default": false, "optional": true }
+      ]
+    },
+    {
+      "name": "DiagnoseSqlRequest",
+      "doc": "Request payload for worker.diagnose_sql.",
+      "fields": [
+        { "name": "driver", "type": "string", "optional": true },
+        { "name": "database", "type": "string", "optional": true },
+        { "name": "schema", "type": "string", "optional": true },
+        { "name": "sql", "type": "string", "goName": "SQL" },
+        { "name": "dialectOverride", "type": "string", "optional": true }
+      ]
+    },
+    {
+      "name": "DiagnoseSqlResponse",
+      "doc": "Diagnostics returned by worker.diagnose_sql.",
+      "fields": [
+        { "name": "diagnostics", "type": "SqlDiagnosticItemDto[]", "optional": true },
+        { "name": "metadataFresh", "type": "bool", "default": false, "optional": true },
+        { "name": "catalogObjectCount", "type": "int32", "default": 0, "optional": true }
+      ]
+    },
+    {
+      "name": "SqlCompletionItemDto",
+      "doc": "Single completion proposal returned by worker.complete_sql.",
+      "fields": [
+        { "name": "label", "type": "string" },
+        { "name": "insertText", "type": "string" },
+        { "name": "detail", "type": "string", "optional": true },
+        { "name": "kind", "type": "string" },
+        { "name": "comment", "type": "string", "optional": true },
+        { "name": "priority", "type": "int32", "default": 0, "optional": true },
+        { "name": "from", "type": "int32", "default": 0, "optional": true },
+        { "name": "to", "type": "int32", "default": 0, "optional": true },
+        { "name": "cursor", "type": "int32", "default": 0, "optional": true },
+        { "name": "selection", "type": "int32", "default": 0, "optional": true }
+      ]
+    },
+    {
+      "name": "CompleteSqlRequest",
+      "doc": "Request payload for worker.complete_sql.",
+      "fields": [
+        { "name": "driver", "type": "string", "optional": true },
+        { "name": "database", "type": "string", "optional": true },
+        { "name": "schema", "type": "string", "optional": true },
+        { "name": "sql", "type": "string", "goName": "SQL" },
+        { "name": "cursor", "type": "int32", "default": 0 }
+      ]
+    },
+    {
+      "name": "CompleteSqlResponse",
+      "doc": "Completion result returned by worker.complete_sql.",
+      "fields": [
+        { "name": "from", "type": "int32", "default": 0 },
+        { "name": "to", "type": "int32", "default": 0 },
+        { "name": "metadataFresh", "type": "bool", "default": false },
+        { "name": "parsedScope", "type": "bool", "default": false },
+        { "name": "suppressed", "type": "bool", "default": false },
+        { "name": "truncated", "type": "bool", "default": false, "optional": true },
+        { "name": "items", "type": "SqlCompletionItemDto[]", "optional": true }
+      ]
+    },
+    {
+      "name": "SymbolInfoColumnDto",
+      "doc": "Column metadata inside SymbolInfoResponse.",
+      "fields": [
+        { "name": "name", "type": "string" },
+        { "name": "type", "type": "string" },
+        { "name": "primaryKey", "type": "bool", "default": false, "optional": true },
+        { "name": "comment", "type": "string", "optional": true }
+      ]
+    },
+    {
+      "name": "SymbolInfoRequest",
+      "doc": "Request payload for worker.symbol_info.",
+      "fields": [
+        { "name": "driver", "type": "string", "optional": true },
+        { "name": "database", "type": "string", "optional": true },
+        { "name": "schema", "type": "string", "optional": true },
+        { "name": "sql", "type": "string", "goName": "SQL" },
+        { "name": "cursor", "type": "int32", "default": 0 },
+        { "name": "symbol", "type": "string", "optional": true }
+      ]
+    },
+    {
+      "name": "SymbolInfoResponse",
+      "doc": "Hover/definition metadata returned by worker.symbol_info.",
+      "fields": [
+        { "name": "found", "type": "bool", "default": false },
+        { "name": "kind", "type": "string" },
+        { "name": "schema", "type": "string", "optional": true },
+        { "name": "name", "type": "string" },
+        { "name": "tableName", "type": "string", "optional": true },
+        { "name": "detail", "type": "string", "optional": true },
+        { "name": "comment", "type": "string", "optional": true },
+        { "name": "columns", "type": "SymbolInfoColumnDto[]", "optional": true },
+        { "name": "signature", "type": "string", "optional": true },
+        { "name": "targetKind", "type": "string", "optional": true },
+        { "name": "from", "type": "int32", "default": 0, "optional": true },
+        { "name": "to", "type": "int32", "default": 0, "optional": true }
+      ]
+    },
+    {
+      "name": "OptimizeSqlAdviceItemDto",
+      "doc": "Single optimizer recommendation returned by worker.optimize_sql.",
+      "fields": [
+        { "name": "title", "type": "string" },
+        { "name": "detail", "type": "string" },
+        { "name": "line", "type": "int32", "default": 0, "optional": true }
+      ]
+    },
+    {
+      "name": "OptimizeSqlRequest",
+      "doc": "Request payload for worker.optimize_sql.",
+      "fields": [
+        { "name": "driver", "type": "string", "optional": true },
+        { "name": "database", "type": "string", "optional": true },
+        { "name": "schema", "type": "string", "optional": true },
+        { "name": "sql", "type": "string", "goName": "SQL" }
+      ]
+    },
+    {
+      "name": "OptimizeSqlResponse",
+      "doc": "Optimizer output returned by worker.optimize_sql.",
+      "fields": [
+        { "name": "ok", "type": "bool", "default": false },
+        { "name": "elapsedMs", "type": "int64", "default": 0 },
+        { "name": "baselineCost", "type": "float64", "default": 0.0 },
+        { "name": "bestCost", "type": "float64", "default": 0.0 },
+        { "name": "rulesApplied", "type": "string[]", "optional": true },
+        { "name": "advice", "type": "OptimizeSqlAdviceItemDto[]", "optional": true },
+        { "name": "planReport", "type": "string", "optional": true },
+        { "name": "diagnostics", "type": "SqlDiagnosticItemDto[]", "optional": true }
+      ]
+    },
+    {
+      "name": "ConvertSqlChangeItemDto",
+      "doc": "Single rewrite transformation recorded by worker.convert_sql.",
+      "fields": [
+        { "name": "statement", "type": "string", "optional": true },
+        { "name": "before", "type": "string" },
+        { "name": "after", "type": "string" }
+      ]
+    },
+    {
+      "name": "ConvertSqlRequest",
+      "doc": "Request payload for worker.convert_sql.",
+      "fields": [
+        { "name": "sourceDialect", "type": "string" },
+        { "name": "targetDialect", "type": "string" },
+        { "name": "sql", "type": "string", "goName": "SQL" }
+      ]
+    },
+    {
+      "name": "ConvertSqlResponse",
+      "doc": "Dialect conversion output returned by worker.convert_sql.",
+      "fields": [
+        { "name": "ok", "type": "bool", "default": false },
+        { "name": "targetValidated", "type": "bool", "default": false },
+        { "name": "sourceDialect", "type": "string" },
+        { "name": "targetDialect", "type": "string" },
+        { "name": "convertedSql", "type": "string", "goName": "ConvertedSQL" },
+        { "name": "notes", "type": "string[]", "optional": true },
+        { "name": "changes", "type": "ConvertSqlChangeItemDto[]", "optional": true },
+        { "name": "diagnostics", "type": "SqlDiagnosticItemDto[]", "optional": true }
+      ]
+    },
+    {
+      "name": "ColumnLineageNodeDto",
+      "doc": "Node in a compiler-backed SQL column lineage graph.",
+      "fields": [
+        { "name": "id", "type": "string", "goName": "ID" },
+        { "name": "kind", "type": "string" },
+        { "name": "tableOrScope", "type": "string", "optional": true },
+        { "name": "columnName", "type": "string", "optional": true },
+        { "name": "layer", "type": "int32", "default": 0 }
+      ]
+    },
+    {
+      "name": "ColumnLineageEdgeDto",
+      "doc": "Directed data-flow edge in a SQL column lineage graph.",
+      "fields": [
+        { "name": "fromNodeId", "type": "string", "goName": "FromNodeID" },
+        { "name": "toNodeId", "type": "string", "goName": "ToNodeID" },
+        { "name": "transform", "type": "string" }
+      ]
+    },
+    {
+      "name": "ColumnLineageRequest",
+      "doc": "Request payload for engine.column_lineage.",
+      "fields": [
+        { "name": "driver", "type": "string", "optional": true },
+        { "name": "sql", "type": "string", "goName": "SQL" },
+        { "name": "tableName", "type": "string", "optional": true },
+        { "name": "columnName", "type": "string", "optional": true }
+      ]
+    },
+    {
+      "name": "ColumnLineageResponse",
+      "doc": "Column lineage graph returned by engine.column_lineage.",
+      "fields": [
+        { "name": "nodes", "type": "ColumnLineageNodeDto[]", "optional": true },
+        { "name": "edges", "type": "ColumnLineageEdgeDto[]", "optional": true },
+        { "name": "warnings", "type": "string[]", "optional": true }
+      ]
+    }
+  ],
+  "methods": [
+    {
+      "rpcMethod": "worker.format_sql",
+      "name": "FormatSqlContract",
+      "tsName": "formatSqlContract",
+      "lane": "fast",
+      "httpPath": "/api/v1/workbench/{assetId}/format-sql",
+      "requestType": "FormatSqlRequest",
+      "responseType": "FormatSqlResponse",
+      "doc": "Formats SQL using the dialect-aware CST formatter."
+    },
+    {
+      "rpcMethod": "worker.outline_sql",
+      "name": "OutlineSqlContract",
+      "tsName": "outlineSqlContract",
+      "lane": "fast",
+      "httpPath": "/api/v1/workbench/{assetId}/outline-sql",
+      "requestType": "OutlineSqlRequest",
+      "responseType": "OutlineSqlResponse",
+      "doc": "Extracts structural outline entries for a SQL script."
+    },
+    {
+      "rpcMethod": "worker.diagnose_sql",
+      "name": "DiagnoseSqlContract",
+      "tsName": "diagnoseSqlContract",
+      "lane": "fast",
+      "httpPath": "/api/v1/workbench/{assetId}/diagnose-sql",
+      "requestType": "DiagnoseSqlRequest",
+      "responseType": "DiagnoseSqlResponse",
+      "doc": "Runs deterministic SQL syntax, semantic, and lint diagnostics."
+    },
+    {
+      "rpcMethod": "worker.complete_sql",
+      "name": "CompleteSqlContract",
+      "tsName": "completeSqlContract",
+      "lane": "fast",
+      "httpPath": "/api/v1/workbench/{assetId}/complete-sql",
+      "requestType": "CompleteSqlRequest",
+      "responseType": "CompleteSqlResponse",
+      "doc": "Computes schema-aware SQL completion items at the cursor offset."
+    },
+    {
+      "rpcMethod": "worker.symbol_info",
+      "name": "SymbolInfoContract",
+      "tsName": "symbolInfoContract",
+      "lane": "fast",
+      "httpPath": "/api/v1/workbench/{assetId}/symbol-info",
+      "requestType": "SymbolInfoRequest",
+      "responseType": "SymbolInfoResponse",
+      "doc": "Returns hover and definition metadata for the symbol at the cursor."
+    },
+    {
+      "rpcMethod": "worker.optimize_sql",
+      "name": "OptimizeSqlContract",
+      "tsName": "optimizeSqlContract",
+      "lane": "fast",
+      "httpPath": "/api/v1/workbench/{assetId}/optimize-sql",
+      "requestType": "OptimizeSqlRequest",
+      "responseType": "OptimizeSqlResponse",
+      "doc": "Runs the SQL cost-based optimizer and returns rewrite recommendations."
+    },
+    {
+      "rpcMethod": "worker.convert_sql",
+      "name": "ConvertSqlContract",
+      "tsName": "convertSqlContract",
+      "lane": "fast",
+      "httpPath": "/api/v1/workbench/{assetId}/convert-sql",
+      "requestType": "ConvertSqlRequest",
+      "responseType": "ConvertSqlResponse",
+      "doc": "Converts SQL between database dialects using compiler IR and validation."
+    },
+    {
+      "rpcMethod": "engine.column_lineage",
+      "name": "ColumnLineage",
+      "tsName": "columnLineage",
+      "lane": "fast",
+      "httpPath": "/api/v1/workbench/{assetId}/column-lineage",
+      "requestType": "ColumnLineageRequest",
+      "responseType": "ColumnLineageResponse",
+      "doc": "Extracts compiler-backed column-level lineage edges for SQL statements."
+    }
+  ]
+}

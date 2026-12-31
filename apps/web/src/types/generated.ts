@@ -244,6 +244,217 @@ export interface SummarizeEntityResponse {
   viewColumnOrigins?: SemanticOriginRefDto[];
 }
 
+/** Request payload for worker.format_sql. */
+export interface FormatSqlRequest {
+  driver?: string;
+  sql: string;
+  dialectOverride?: string;
+}
+
+/** Formatted SQL payload returned by worker.format_sql. */
+export interface FormatSqlResponse {
+  formattedSql: string;
+}
+
+/** Request payload for worker.outline_sql. */
+export interface OutlineSqlRequest {
+  driver?: string;
+  sql: string;
+}
+
+/** Single statement/symbol entry returned by worker.outline_sql. */
+export interface OutlineSqlItemDto {
+  kind: string;
+  name: string;
+  line: number;
+  column: number;
+}
+
+/** SQL outline entries returned by worker.outline_sql. */
+export interface OutlineSqlResponse {
+  items?: OutlineSqlItemDto[];
+}
+
+/** Single lexical, syntax, semantic, or lint diagnostic. */
+export interface SqlDiagnosticItemDto {
+  line: number;
+  column?: number;
+  endLine?: number;
+  endColumn?: number;
+  severity: string;
+  code?: string;
+  message: string;
+  unnecessary?: boolean;
+}
+
+/** Request payload for worker.diagnose_sql. */
+export interface DiagnoseSqlRequest {
+  driver?: string;
+  database?: string;
+  schema?: string;
+  sql: string;
+  dialectOverride?: string;
+}
+
+/** Diagnostics returned by worker.diagnose_sql. */
+export interface DiagnoseSqlResponse {
+  diagnostics?: SqlDiagnosticItemDto[];
+  metadataFresh?: boolean;
+  catalogObjectCount?: number;
+}
+
+/** Single completion proposal returned by worker.complete_sql. */
+export interface SqlCompletionItemDto {
+  label: string;
+  insertText: string;
+  detail?: string;
+  kind: string;
+  comment?: string;
+  priority?: number;
+  from?: number;
+  to?: number;
+  cursor?: number;
+  selection?: number;
+}
+
+/** Request payload for worker.complete_sql. */
+export interface CompleteSqlRequest {
+  driver?: string;
+  database?: string;
+  schema?: string;
+  sql: string;
+  cursor: number;
+}
+
+/** Completion result returned by worker.complete_sql. */
+export interface CompleteSqlResponse {
+  from: number;
+  to: number;
+  metadataFresh: boolean;
+  parsedScope: boolean;
+  suppressed: boolean;
+  truncated?: boolean;
+  items?: SqlCompletionItemDto[];
+}
+
+/** Column metadata inside SymbolInfoResponse. */
+export interface SymbolInfoColumnDto {
+  name: string;
+  type: string;
+  primaryKey?: boolean;
+  comment?: string;
+}
+
+/** Request payload for worker.symbol_info. */
+export interface SymbolInfoRequest {
+  driver?: string;
+  database?: string;
+  schema?: string;
+  sql: string;
+  cursor: number;
+  symbol?: string;
+}
+
+/** Hover/definition metadata returned by worker.symbol_info. */
+export interface SymbolInfoResponse {
+  found: boolean;
+  kind: string;
+  schema?: string;
+  name: string;
+  tableName?: string;
+  detail?: string;
+  comment?: string;
+  columns?: SymbolInfoColumnDto[];
+  signature?: string;
+  targetKind?: string;
+  from?: number;
+  to?: number;
+}
+
+/** Single optimizer recommendation returned by worker.optimize_sql. */
+export interface OptimizeSqlAdviceItemDto {
+  title: string;
+  detail: string;
+  line?: number;
+}
+
+/** Request payload for worker.optimize_sql. */
+export interface OptimizeSqlRequest {
+  driver?: string;
+  database?: string;
+  schema?: string;
+  sql: string;
+}
+
+/** Optimizer output returned by worker.optimize_sql. */
+export interface OptimizeSqlResponse {
+  ok: boolean;
+  elapsedMs: number;
+  baselineCost: number;
+  bestCost: number;
+  rulesApplied?: string[];
+  advice?: OptimizeSqlAdviceItemDto[];
+  planReport?: string;
+  diagnostics?: SqlDiagnosticItemDto[];
+}
+
+/** Single rewrite transformation recorded by worker.convert_sql. */
+export interface ConvertSqlChangeItemDto {
+  statement?: string;
+  before: string;
+  after: string;
+}
+
+/** Request payload for worker.convert_sql. */
+export interface ConvertSqlRequest {
+  sourceDialect: string;
+  targetDialect: string;
+  sql: string;
+}
+
+/** Dialect conversion output returned by worker.convert_sql. */
+export interface ConvertSqlResponse {
+  ok: boolean;
+  targetValidated: boolean;
+  sourceDialect: string;
+  targetDialect: string;
+  convertedSql: string;
+  notes?: string[];
+  changes?: ConvertSqlChangeItemDto[];
+  diagnostics?: SqlDiagnosticItemDto[];
+}
+
+/** Node in a compiler-backed SQL column lineage graph. */
+export interface ColumnLineageNodeDto {
+  id: string;
+  kind: string;
+  tableOrScope?: string;
+  columnName?: string;
+  layer: number;
+}
+
+/** Directed data-flow edge in a SQL column lineage graph. */
+export interface ColumnLineageEdgeDto {
+  fromNodeId: string;
+  toNodeId: string;
+  transform: string;
+}
+
+/** Request payload for engine.column_lineage. */
+export interface ColumnLineageRequest {
+  driver?: string;
+  sql: string;
+  tableName?: string;
+  columnName?: string;
+}
+
+/** Column lineage graph returned by engine.column_lineage. */
+export interface ColumnLineageResponse {
+  nodes?: ColumnLineageNodeDto[];
+  edges?: ColumnLineageEdgeDto[];
+  warnings?: string[];
+}
+
 /** Request payload for worker.rollback_plan. */
 export interface RollbackPlanRequest {
   driver: string;

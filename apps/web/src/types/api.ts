@@ -1598,9 +1598,18 @@ export interface ExplainResponse {
   rows?: Array<Array<string | number | boolean | null>>;
 }
 
-export interface FormatSqlResponse {
-  formattedSql: string;
-}
+export type {
+  FormatSqlResponse,
+  SqlCompletionItemDto as SqlCompletionItem,
+  CompleteSqlResponse,
+  SymbolInfoColumnDto as SymbolInfoColumn,
+  SymbolInfoResponse,
+  OptimizeSqlAdviceItemDto as OptimizeSqlAdviceItem,
+  ColumnLineageNodeDto,
+  ColumnLineageEdgeDto,
+  ColumnLineageRequest,
+  ColumnLineageResponse,
+} from './generated';
 
 export interface SqlDiagnosticItem {
   line: number;
@@ -1616,29 +1625,6 @@ export interface DiagnoseSqlResponse {
   diagnostics: SqlDiagnosticItem[];
   metadataFresh?: boolean;
   catalogObjectCount?: number;
-}
-
-export interface SqlCompletionItem {
-  label: string;
-  insertText: string;
-  detail?: string;
-  kind: string;
-  comment?: string;
-  priority?: number;
-  from?: number;
-  to?: number;
-  cursor?: number;
-  selection?: number;
-}
-
-export interface CompleteSqlResponse {
-  from: number;
-  to: number;
-  metadataFresh: boolean;
-  parsedScope: boolean;
-  suppressed: boolean;
-  truncated?: boolean;
-  items: SqlCompletionItem[];
 }
 
 export interface WarmMetadataResponse {
@@ -2580,35 +2566,7 @@ export interface CreateMigrationPayload {
   options: MigrationOptions;
 }
 
-// Group 1-5 Platform V2 Extensions
-
-export interface SymbolInfoColumn {
-  name: string;
-  type: string;
-  primaryKey?: boolean;
-  comment?: string;
-}
-
-export interface SymbolInfoResponse {
-  found: boolean;
-  kind: string;
-  schema?: string;
-  name: string;
-  tableName?: string;
-  detail?: string;
-  comment?: string;
-  columns?: SymbolInfoColumn[];
-  signature?: string;
-  targetKind?: string;
-  from?: number;
-  to?: number;
-}
-
-export interface OptimizeSqlAdviceItem {
-  title: string;
-  detail: string;
-  line?: number;
-}
+// Group 1-5 Platform V2 Extensions (SymbolInfo types re-exported from ./generated above)
 
 export interface OptimizeSqlResponse {
   ok: boolean;
@@ -2616,7 +2574,7 @@ export interface OptimizeSqlResponse {
   baselineCost: number;
   bestCost: number;
   rulesApplied: string[];
-  advice: OptimizeSqlAdviceItem[];
+  advice: import('./generated').OptimizeSqlAdviceItemDto[];
   planReport?: string;
   diagnostics?: SqlDiagnosticItem[];
 }

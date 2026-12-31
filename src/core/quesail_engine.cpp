@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/quesail_engine.hpp"
 
+#include "quesail/column_lineage.hpp"
 #include "quesail/json_integer.hpp"
 #include "quesail/metadata_cache.hpp"
 #include "quesail/object_dependencies.hpp"
@@ -668,6 +669,45 @@ QJsonObject QuesailEngine::dispatchJsonRpc(const QJsonObject &request) {
             {QStringLiteral("ok"), true},
             {QStringLiteral("graphRevision"), static_cast<double>(impl_->graph.revision())},
         });
+    }
+
+    if (method == QLatin1String(rpc::kMethodColumnLineage)) {
+        const rpc::ColumnLineageRequest req = rpc::ColumnLineageRequest::fromJson(params);
+        if (req.sql.trimmed().isEmpty()) {
+            return makeRpcError(id, static_cast<int>(WorkerRpcErrorCode::InvalidParams),
+                                QStringLiteral("sql is required"));
+        }
+        const DatabaseKind kind = req.driver.trimmed().isEmpty()
+                                      ? DatabaseKind::PostgreSQL
+                                      : parseEngineDriverKey(req.driver);
+        const ColumnLineageGraph graph = analyzeColumnLineage(
+            req.sql, kind == DatabaseKind::Unknown ? DatabaseKind::PostgreSQL : kind);
+        rpc::ColumnLineageResponse resp;
+        for (int i = 0; i < int(graph.nodes.size()); ++i) {
+            const auto &n = graph.nodes.at(i);
+            rpc::ColumnLineageNodeDto dto;
+            dto.id = n.id;
+            if (n.kind == LineageNodeKind::SourceTable) dto.kind = QStringLiteral("source_table");
+            else if (n.kind == LineageNodeKind::Cte) dto.kind = QStringLiteral("cte");
+            else if (n.kind == LineageNodeKind::Subquery) dto.kind = QStringLiteral("subquery");
+            else if (n.kind == LineageNodeKind::Output) dto.kind = QStringLiteral("output");
+            else if (n.kind == LineageNodeKind::TargetTable) dto.kind = QStringLiteral("target_table");
+            else dto.kind = QStringLiteral("unknown");
+            dto.tableOrScope = n.tableOrScope;
+            dto.columnName = n.columnName;
+            dto.layer = n.layer;
+            resp.nodes.append(std::move(dto));
+        }
+        for (int i = 0; i < int(graph.edges.size()); ++i) {
+            const auto &e = graph.edges.at(i);
+            rpc::ColumnLineageEdgeDto dto;
+            dto.fromNodeId = e.fromNodeId;
+            dto.toNodeId = e.toNodeId;
+            dto.transform = e.transform;
+            resp.edges.append(std::move(dto));
+        }
+        resp.warnings = graph.warnings;
+        return makeRpcResult(id, resp.toJson());
     }
 
     if (method == QLatin1String(rpc::kMethodVerifyChangePlan)) {

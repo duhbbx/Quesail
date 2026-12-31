@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "main_window_wave2_tools.hpp"
 #include "command_registry.hpp"
+#include "desktop_engine_host.hpp"
 #include "main_window_app_lock.hpp"
 #include "components.hpp"
 #include "data_pane.hpp"
@@ -67,6 +68,10 @@ void appendWave2ToolsMenuActions(QMenu *tableMenu, QMenu *queryMenu, QMenu *tool
     CommandRegistry *registry = window->commandRegistry();
     if (!registry)
         return;
+    if (auto *engineHost = DesktopEngineHost::ensureForParent(window)) {
+        engineHost->attachCommandRegistry(registry);
+        engineHost->startDaemonIfConfigured();
+    }
     auto registerAndBind = [&](QMenu *menu,
                                const QString &id,
                                const QString &objectName,

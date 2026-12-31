@@ -10,6 +10,14 @@ const (
 	MethodGraphStats              = "engine.graph_stats"
 	MethodSemanticImpact          = "engine.impact"
 	MethodSummarizeEntity         = "engine.summarize_entity"
+	MethodFormatSqlContract       = "worker.format_sql"
+	MethodOutlineSqlContract      = "worker.outline_sql"
+	MethodDiagnoseSqlContract     = "worker.diagnose_sql"
+	MethodCompleteSqlContract     = "worker.complete_sql"
+	MethodSymbolInfoContract      = "worker.symbol_info"
+	MethodOptimizeSqlContract     = "worker.optimize_sql"
+	MethodConvertSqlContract      = "worker.convert_sql"
+	MethodColumnLineage           = "engine.column_lineage"
 	MethodRollbackPlanContract    = "worker.rollback_plan"
 	MethodPolicyCheckContract     = "worker.policy_check"
 )
@@ -258,6 +266,217 @@ type SummarizeEntityResponse struct {
 	ViewColumnOrigins []SemanticOriginRefDto      `json:"viewColumnOrigins,omitempty"`
 }
 
+// FormatSqlRequest — Request payload for worker.format_sql.
+type FormatSqlRequest struct {
+	Driver          string `json:"driver,omitempty"`
+	SQL             string `json:"sql"`
+	DialectOverride string `json:"dialectOverride,omitempty"`
+}
+
+// FormatSqlResponse — Formatted SQL payload returned by worker.format_sql.
+type FormatSqlResponse struct {
+	FormattedSQL string `json:"formattedSql"`
+}
+
+// OutlineSqlRequest — Request payload for worker.outline_sql.
+type OutlineSqlRequest struct {
+	Driver string `json:"driver,omitempty"`
+	SQL    string `json:"sql"`
+}
+
+// OutlineSqlItemDto — Single statement/symbol entry returned by worker.outline_sql.
+type OutlineSqlItemDto struct {
+	Kind   string `json:"kind"`
+	Name   string `json:"name"`
+	Line   int32  `json:"line"`
+	Column int32  `json:"column"`
+}
+
+// OutlineSqlResponse — SQL outline entries returned by worker.outline_sql.
+type OutlineSqlResponse struct {
+	Items []OutlineSqlItemDto `json:"items,omitempty"`
+}
+
+// SqlDiagnosticItemDto — Single lexical, syntax, semantic, or lint diagnostic.
+type SqlDiagnosticItemDto struct {
+	Line        int32  `json:"line"`
+	Column      int32  `json:"column,omitempty"`
+	EndLine     int32  `json:"endLine,omitempty"`
+	EndColumn   int32  `json:"endColumn,omitempty"`
+	Severity    string `json:"severity"`
+	Code        string `json:"code,omitempty"`
+	Message     string `json:"message"`
+	Unnecessary bool   `json:"unnecessary,omitempty"`
+}
+
+// DiagnoseSqlRequest — Request payload for worker.diagnose_sql.
+type DiagnoseSqlRequest struct {
+	Driver          string `json:"driver,omitempty"`
+	Database        string `json:"database,omitempty"`
+	Schema          string `json:"schema,omitempty"`
+	SQL             string `json:"sql"`
+	DialectOverride string `json:"dialectOverride,omitempty"`
+}
+
+// DiagnoseSqlResponse — Diagnostics returned by worker.diagnose_sql.
+type DiagnoseSqlResponse struct {
+	Diagnostics        []SqlDiagnosticItemDto `json:"diagnostics,omitempty"`
+	MetadataFresh      bool                   `json:"metadataFresh,omitempty"`
+	CatalogObjectCount int32                  `json:"catalogObjectCount,omitempty"`
+}
+
+// SqlCompletionItemDto — Single completion proposal returned by worker.complete_sql.
+type SqlCompletionItemDto struct {
+	Label      string `json:"label"`
+	InsertText string `json:"insertText"`
+	Detail     string `json:"detail,omitempty"`
+	Kind       string `json:"kind"`
+	Comment    string `json:"comment,omitempty"`
+	Priority   int32  `json:"priority,omitempty"`
+	From       int32  `json:"from,omitempty"`
+	To         int32  `json:"to,omitempty"`
+	Cursor     int32  `json:"cursor,omitempty"`
+	Selection  int32  `json:"selection,omitempty"`
+}
+
+// CompleteSqlRequest — Request payload for worker.complete_sql.
+type CompleteSqlRequest struct {
+	Driver   string `json:"driver,omitempty"`
+	Database string `json:"database,omitempty"`
+	Schema   string `json:"schema,omitempty"`
+	SQL      string `json:"sql"`
+	Cursor   int32  `json:"cursor"`
+}
+
+// CompleteSqlResponse — Completion result returned by worker.complete_sql.
+type CompleteSqlResponse struct {
+	From          int32                  `json:"from"`
+	To            int32                  `json:"to"`
+	MetadataFresh bool                   `json:"metadataFresh"`
+	ParsedScope   bool                   `json:"parsedScope"`
+	Suppressed    bool                   `json:"suppressed"`
+	Truncated     bool                   `json:"truncated,omitempty"`
+	Items         []SqlCompletionItemDto `json:"items,omitempty"`
+}
+
+// SymbolInfoColumnDto — Column metadata inside SymbolInfoResponse.
+type SymbolInfoColumnDto struct {
+	Name       string `json:"name"`
+	Type       string `json:"type"`
+	PrimaryKey bool   `json:"primaryKey,omitempty"`
+	Comment    string `json:"comment,omitempty"`
+}
+
+// SymbolInfoRequest — Request payload for worker.symbol_info.
+type SymbolInfoRequest struct {
+	Driver   string `json:"driver,omitempty"`
+	Database string `json:"database,omitempty"`
+	Schema   string `json:"schema,omitempty"`
+	SQL      string `json:"sql"`
+	Cursor   int32  `json:"cursor"`
+	Symbol   string `json:"symbol,omitempty"`
+}
+
+// SymbolInfoResponse — Hover/definition metadata returned by worker.symbol_info.
+type SymbolInfoResponse struct {
+	Found      bool                  `json:"found"`
+	Kind       string                `json:"kind"`
+	Schema     string                `json:"schema,omitempty"`
+	Name       string                `json:"name"`
+	TableName  string                `json:"tableName,omitempty"`
+	Detail     string                `json:"detail,omitempty"`
+	Comment    string                `json:"comment,omitempty"`
+	Columns    []SymbolInfoColumnDto `json:"columns,omitempty"`
+	Signature  string                `json:"signature,omitempty"`
+	TargetKind string                `json:"targetKind,omitempty"`
+	From       int32                 `json:"from,omitempty"`
+	To         int32                 `json:"to,omitempty"`
+}
+
+// OptimizeSqlAdviceItemDto — Single optimizer recommendation returned by worker.optimize_sql.
+type OptimizeSqlAdviceItemDto struct {
+	Title  string `json:"title"`
+	Detail string `json:"detail"`
+	Line   int32  `json:"line,omitempty"`
+}
+
+// OptimizeSqlRequest — Request payload for worker.optimize_sql.
+type OptimizeSqlRequest struct {
+	Driver   string `json:"driver,omitempty"`
+	Database string `json:"database,omitempty"`
+	Schema   string `json:"schema,omitempty"`
+	SQL      string `json:"sql"`
+}
+
+// OptimizeSqlResponse — Optimizer output returned by worker.optimize_sql.
+type OptimizeSqlResponse struct {
+	Ok           bool                       `json:"ok"`
+	ElapsedMs    int64                      `json:"elapsedMs"`
+	BaselineCost float64                    `json:"baselineCost"`
+	BestCost     float64                    `json:"bestCost"`
+	RulesApplied []string                   `json:"rulesApplied,omitempty"`
+	Advice       []OptimizeSqlAdviceItemDto `json:"advice,omitempty"`
+	PlanReport   string                     `json:"planReport,omitempty"`
+	Diagnostics  []SqlDiagnosticItemDto     `json:"diagnostics,omitempty"`
+}
+
+// ConvertSqlChangeItemDto — Single rewrite transformation recorded by worker.convert_sql.
+type ConvertSqlChangeItemDto struct {
+	Statement string `json:"statement,omitempty"`
+	Before    string `json:"before"`
+	After     string `json:"after"`
+}
+
+// ConvertSqlRequest — Request payload for worker.convert_sql.
+type ConvertSqlRequest struct {
+	SourceDialect string `json:"sourceDialect"`
+	TargetDialect string `json:"targetDialect"`
+	SQL           string `json:"sql"`
+}
+
+// ConvertSqlResponse — Dialect conversion output returned by worker.convert_sql.
+type ConvertSqlResponse struct {
+	Ok              bool                      `json:"ok"`
+	TargetValidated bool                      `json:"targetValidated"`
+	SourceDialect   string                    `json:"sourceDialect"`
+	TargetDialect   string                    `json:"targetDialect"`
+	ConvertedSQL    string                    `json:"convertedSql"`
+	Notes           []string                  `json:"notes,omitempty"`
+	Changes         []ConvertSqlChangeItemDto `json:"changes,omitempty"`
+	Diagnostics     []SqlDiagnosticItemDto    `json:"diagnostics,omitempty"`
+}
+
+// ColumnLineageNodeDto — Node in a compiler-backed SQL column lineage graph.
+type ColumnLineageNodeDto struct {
+	ID           string `json:"id"`
+	Kind         string `json:"kind"`
+	TableOrScope string `json:"tableOrScope,omitempty"`
+	ColumnName   string `json:"columnName,omitempty"`
+	Layer        int32  `json:"layer"`
+}
+
+// ColumnLineageEdgeDto — Directed data-flow edge in a SQL column lineage graph.
+type ColumnLineageEdgeDto struct {
+	FromNodeID string `json:"fromNodeId"`
+	ToNodeID   string `json:"toNodeId"`
+	Transform  string `json:"transform"`
+}
+
+// ColumnLineageRequest — Request payload for engine.column_lineage.
+type ColumnLineageRequest struct {
+	Driver     string `json:"driver,omitempty"`
+	SQL        string `json:"sql"`
+	TableName  string `json:"tableName,omitempty"`
+	ColumnName string `json:"columnName,omitempty"`
+}
+
+// ColumnLineageResponse — Column lineage graph returned by engine.column_lineage.
+type ColumnLineageResponse struct {
+	Nodes    []ColumnLineageNodeDto `json:"nodes,omitempty"`
+	Edges    []ColumnLineageEdgeDto `json:"edges,omitempty"`
+	Warnings []string               `json:"warnings,omitempty"`
+}
+
 // RollbackPlanRequest — Request payload for worker.rollback_plan.
 type RollbackPlanRequest struct {
 	Driver string `json:"driver"`
@@ -335,6 +554,62 @@ func (c *UDSClient) SemanticImpact(ctx context.Context, p SemanticImpactRequest)
 func (c *UDSClient) SummarizeEntity(ctx context.Context, p SummarizeEntityRequest) (SummarizeEntityResponse, error) {
 	var res SummarizeEntityResponse
 	err := c.call(ctx, MethodSummarizeEntity, p, &res, "")
+	return res, err
+}
+
+// FormatSqlContract — Formats SQL using the dialect-aware CST formatter.
+func (c *UDSClient) FormatSqlContract(ctx context.Context, p FormatSqlRequest) (FormatSqlResponse, error) {
+	var res FormatSqlResponse
+	err := c.call(ctx, MethodFormatSqlContract, p, &res, "")
+	return res, err
+}
+
+// OutlineSqlContract — Extracts structural outline entries for a SQL script.
+func (c *UDSClient) OutlineSqlContract(ctx context.Context, p OutlineSqlRequest) (OutlineSqlResponse, error) {
+	var res OutlineSqlResponse
+	err := c.call(ctx, MethodOutlineSqlContract, p, &res, "")
+	return res, err
+}
+
+// DiagnoseSqlContract — Runs deterministic SQL syntax, semantic, and lint diagnostics.
+func (c *UDSClient) DiagnoseSqlContract(ctx context.Context, p DiagnoseSqlRequest) (DiagnoseSqlResponse, error) {
+	var res DiagnoseSqlResponse
+	err := c.call(ctx, MethodDiagnoseSqlContract, p, &res, "")
+	return res, err
+}
+
+// CompleteSqlContract — Computes schema-aware SQL completion items at the cursor offset.
+func (c *UDSClient) CompleteSqlContract(ctx context.Context, p CompleteSqlRequest) (CompleteSqlResponse, error) {
+	var res CompleteSqlResponse
+	err := c.call(ctx, MethodCompleteSqlContract, p, &res, "")
+	return res, err
+}
+
+// SymbolInfoContract — Returns hover and definition metadata for the symbol at the cursor.
+func (c *UDSClient) SymbolInfoContract(ctx context.Context, p SymbolInfoRequest) (SymbolInfoResponse, error) {
+	var res SymbolInfoResponse
+	err := c.call(ctx, MethodSymbolInfoContract, p, &res, "")
+	return res, err
+}
+
+// OptimizeSqlContract — Runs the SQL cost-based optimizer and returns rewrite recommendations.
+func (c *UDSClient) OptimizeSqlContract(ctx context.Context, p OptimizeSqlRequest) (OptimizeSqlResponse, error) {
+	var res OptimizeSqlResponse
+	err := c.call(ctx, MethodOptimizeSqlContract, p, &res, "")
+	return res, err
+}
+
+// ConvertSqlContract — Converts SQL between database dialects using compiler IR and validation.
+func (c *UDSClient) ConvertSqlContract(ctx context.Context, p ConvertSqlRequest) (ConvertSqlResponse, error) {
+	var res ConvertSqlResponse
+	err := c.call(ctx, MethodConvertSqlContract, p, &res, "")
+	return res, err
+}
+
+// ColumnLineage — Extracts compiler-backed column-level lineage edges for SQL statements.
+func (c *UDSClient) ColumnLineage(ctx context.Context, p ColumnLineageRequest) (ColumnLineageResponse, error) {
+	var res ColumnLineageResponse
+	err := c.call(ctx, MethodColumnLineage, p, &res, "")
 	return res, err
 }
 
