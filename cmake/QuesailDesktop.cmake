@@ -35,6 +35,7 @@ set(quesail_desktop_ui_sources
     apps/desktop/task_center.cpp
     apps/desktop/task_scope.cpp
     apps/desktop/command_registry.cpp
+    apps/desktop/change_plan_card.cpp
     apps/desktop/task_hover_popup.cpp
     apps/desktop/task_toast_overlay.cpp
     apps/desktop/theme_style.cpp

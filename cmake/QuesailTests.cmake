@@ -88,6 +88,13 @@ quesail_add_core_test(quesail-engine-registry-traits-tests quesail-engine-regist
 quesail_add_core_test(quesail-semantic-graph-tests quesail-semantic-graph SOURCES tests/semantic_graph_test.cpp)
 quesail_add_core_test(quesail-capability-catalog-tests quesail-capability-catalog SOURCES tests/capability_catalog_test.cpp)
 quesail_add_core_test(quesail-change-plan-tests quesail-change-plan SOURCES tests/change_plan_pipeline_test.cpp)
+quesail_add_core_test(quesail-change-plan-card-tests quesail-change-plan-card
+    SOURCES tests/change_plan_card_test.cpp ${quesail_icon_resources}
+    LIBS quesail_desktop_ui
+    LABELS desktop-offscreen
+    TIMEOUT 30)
+set_property(TARGET quesail-change-plan-card-tests PROPERTY AUTORCC ON)
+set_tests_properties(quesail-change-plan-card PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 quesail_add_desktop_test(quesail-search-index-ux-tests quesail-search-index-ux SOURCES tests/search_index_ux_test.cpp PCH)
 quesail_add_core_test(quesail-query-history-tests quesail-query-history SOURCES tests/query_history_test.cpp)
 quesail_add_core_test(quesail-xlsx-codec-tests quesail-xlsx-codec SOURCES tests/xlsx_codec_test.cpp)
