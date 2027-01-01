@@ -20,6 +20,7 @@
 #include "quesail/database.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/database_tools.hpp"
+#include "quesail/datagen_runtime.hpp"
 #include "quesail/er_model.hpp"
 #include "quesail/profile_store.hpp"
 #include "quesail/connection_archive.hpp"
@@ -69,7 +70,6 @@
 #include <mutex>
 #include <thread>
 #include <vector>
-
 class TriggerMetadataFixture final : public quesail::Database {
 public:
     QVector<quesail::QueryResult> responses;
@@ -5266,7 +5266,7 @@ private slots:
     void catalogLoadingDoesNotBlockQueryLanesAndCancelIsScoped(){
         using namespace quesail;QueryService service;QSignalSpy queries(&service,&QueryService::completed),catalogs(&service,&QueryService::catalogCompleted);CatalogNode node;node.kind="connection";QVERIFY(service.catalog(profile_,node,"owned-context-list"));QVERIFY(service.catalogBusy());QVERIFY(!service.operationBusy());QueryExecutionOptions options;options.sessionId="owned-context-parallel";QVERIFY(service.run(profile_,"SELECT 53",{},options));service.cancelCatalog();QTRY_COMPARE_WITH_TIMEOUT(catalogs.count(),1,3000);QTRY_COMPARE_WITH_TIMEOUT(queries.count(),1,3000);auto result=qvariant_cast<QueryOutcome>(queries[0][0]);QVERIFY2(result.result.error.isEmpty(),qPrintable(result.result.error));QVERIFY(!result.result.cancelled);QCOMPARE(result.result.rows[0][0].toInt(),53);QVERIFY(!service.catalogBusy());QVERIFY(!service.operationBusy());
     }
-    void initTestCase() {
+    void initTestCase() { quesail::installDatagenRuntimeHooks();
         QVERIFY(dir_.isValid()); profile_.id = "test"; profile_.name = "Test";
         profile_.database = quesail::test::sqliteFixture(dir_.path());
     }

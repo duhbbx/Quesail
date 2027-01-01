@@ -112,7 +112,7 @@ run_check "[21/22] Checking MainWindow friend & header freeze ratchet (ADR-0007)
   python3 scripts/check-mainwindow-freeze.py
 
 run_check "[22/24] Checking Database virtuals & switch(DatabaseKind) ratchet (ADR-0006)..." \
-  python3 scripts/check-engine-switch-ratchet.py
+  python3 scripts/check-engine-switch-ratchet.py "${DIFF_ARGS[@]}"
 
 run_check "[23/24] Checking unified statusLabel error usage..." \
   python3 scripts/check-status-label-usage.py "${DIFF_ARGS[@]}"

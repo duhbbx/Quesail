@@ -6210,6 +6210,7 @@
     "数据生成方案的目标引擎类型无效": "Invalid target engine type in data generation preset",
     "数据生成方案的配置参数格式无效": "Invalid configuration parameters format in data generation preset",
     "数据生成方案超过 1 MiB": "Data generation preset exceeds 1 MiB",
+    "数据生成模块未初始化。": "Data generation module is not initialized.",
     "数据生成适用于 Manticore 本地实时表。": "Data generation applies to local Manticore real-time tables.",
     "数据生成配置包含无效的字段规则：": "Data generation configuration contains an invalid column rule:",
     "数据生成配置包含无效的字段规则：%1": "Data generation profile contains invalid column rule: %1",

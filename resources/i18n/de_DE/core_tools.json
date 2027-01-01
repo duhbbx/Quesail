@@ -1,4 +1,7 @@
 {
+  "locale": "de_DE",
+  "module": "core_tools",
+  "version": 1,
   "entries": {
     "\n... [差异内容已截断，超过 %1 字节]\n": "\n... [Diff-Inhalt gekürzt, über %1 Bytes]\n",
     "\n... [已截断]": "\n... [gekürzt]",
@@ -1748,6 +1751,7 @@
     "每秒读写行数": "Gelesene/geschriebene Zeilen/s",
     "每秒页读写": "Seiten gelesen/geschrieben/s",
     "比例": "Verhältnis",
+    "比对模块未初始化。": "Das Vergleichsmodul ist nicht initialisiert.",
     "活动": "Aktivität",
     "活跃会话": "Aktive Sitzungen",
     "活跃客户端": "Aktive Clients",
@@ -2335,8 +2339,5 @@
     "默认区域 (us-east-1)": "Standardregion (us-east-1)",
     "默认桶": "Standard-Bucket",
     "默认角色授权": "Standard-Rollenberechtigungen"
-  },
-  "locale": "de_DE",
-  "module": "core_tools",
-  "version": 1
+  }
 }

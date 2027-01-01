@@ -13,8 +13,6 @@ set(quesail_core_sources
     include/quesail/worker_protocol.hpp
     include/quesail/quesail_engine.hpp
     include/quesail/mq_workbench.hpp
-    include/quesail/ai_agent.hpp
-    include/quesail/ai_local_cli.hpp
     include/quesail/ai_completion.hpp
     include/quesail/local_wire_proxy.hpp
     src/core/background_tasks.cpp
@@ -95,13 +93,9 @@ set(quesail_core_sources
     src/core/agent_sample.cpp
     src/core/agent_server_query.cpp
     src/core/agent_ssh.cpp
-    src/core/ai_agent.cpp
     src/core/ai_completion.cpp
-    src/core/ai_local_cli.cpp
     src/core/ai_protocol.cpp
     src/core/ai_profiles.cpp
-    src/core/ai_rag_advisor.cpp
-    src/core/ai_skills.cpp
     resources/agent/quesail_agent.qrc
 
     # Metadata, query execution, multi-query, federation & safety
@@ -185,14 +179,9 @@ set(quesail_core_sources
     src/core/data_edit_cql.cpp
     src/core/data_edit_policy.cpp
     src/core/data_edit_warehouse.cpp
-    src/core/data_generation.cpp
-    src/core/data_generation_conflict.cpp
-    src/core/data_generation_external_loader.cpp
-    src/core/data_generation_pushdown.cpp
-    src/core/data_generation_scale.cpp
-    src/core/data_generation_unique.cpp
+    src/core/compare_hooks.cpp
+    src/core/datagen_hooks.cpp
     src/core/databend_routines.cpp
-    src/core/document_data_generation.cpp
     src/core/exasol_routines.cpp
     src/core/expression_routines.cpp
     src/core/extended_objects.cpp
@@ -201,15 +190,10 @@ set(quesail_core_sources
     src/core/firebird_data_transfer.cpp
     src/core/firebird_profiler.cpp
     src/core/firebird_pure_sql_export.cpp
-    src/core/firebird_schema_compare.cpp
     src/core/firebird_services.cpp
     src/core/firebird_table_design_ext.cpp
     src/core/firebird_trigger_design.cpp
     src/core/server_dashboard_firebird.cpp
-    src/core/generation_configuration.cpp
-    src/core/generation_regex.cpp
-    src/core/generation_rules.cpp
-    src/core/data_generation_helpers.cpp
     src/core/mysql_event_design.cpp
     src/core/mysql_trigger_design.cpp
     src/core/namespace_design.cpp
@@ -235,7 +219,6 @@ set(quesail_core_sources
     src/core/duckdb_ops.cpp
     src/core/mariadb_ops.cpp
     src/core/mariadb_table_features.cpp
-    src/core/mariadb_schema_compare.cpp
     src/core/mariadb_backup.cpp
     src/core/mariadb_rbac.cpp
     src/core/dameng_dba.cpp
@@ -265,7 +248,6 @@ set(quesail_core_sources
     src/core/capability_catalog.cpp
     src/core/change_plan_pipeline.cpp
     src/core/change_plan_rules.cpp
-    src/core/change_plan_audit.cpp
     src/core/rpc_contract_adapters.cpp
     src/core/quesail_engine.cpp
     src/core/database_storage_memory.cpp
@@ -458,8 +440,6 @@ set(quesail_core_sources
     src/core/vault_secret_client.cpp
     src/core/column_lineage.cpp
     src/core/comm_tools.cpp
-    src/core/data_compare.cpp
-    src/core/schema_data_compare.cpp
     src/core/database_clone.cpp
     src/core/database_clone_extended_meta.cpp
     src/core/database_clone_cql.cpp
@@ -474,14 +454,10 @@ set(quesail_core_sources
     src/core/data_transfer_batch_meta.cpp
     src/core/db_monitor.cpp
     src/core/server_dashboard.cpp
-    src/core/er_compare.cpp
-    src/core/er_layout.cpp
     src/core/er_model.cpp
     src/core/er_diagrams.cpp
     src/core/er_reverse.cpp
     src/core/er_reverse_ext_queries.cpp
-    src/core/er_routing.cpp
-    src/core/er_svg_export.cpp
     src/core/fk_navigation.cpp
     src/core/file_open_routing.cpp
     src/core/git_workspace.cpp
@@ -518,8 +494,6 @@ set(quesail_core_sources
     src/core/referential_subset.cpp
     src/core/plugin_sdk.cpp
     src/core/recovery_wizard.cpp
-    src/core/schema_compare.cpp
-    src/core/schema_compare_partitions.cpp
     src/core/server_tools.cpp
     src/core/sftp_sync_ops.cpp
     src/core/sql_folding.cpp

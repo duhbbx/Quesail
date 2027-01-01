@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "generation_rules.hpp"
 #include "quesail/data_generation.hpp"
+#include "quesail/datagen_runtime.hpp"
 #include "quesail/database.hpp"
 #include "quesail/database_scope.hpp"
 #include "quesail/postgres_routine.hpp"
@@ -26,6 +27,7 @@ class DataGenerationTypesTest final : public QObject {
     Q_OBJECT
 
 private slots:
+    void initTestCase() { quesail::installDatagenRuntimeHooks(); }
     void domainOverNumericWithCheckGeneratesPositiveValues() {
         TableDefinition table;
         table.node.kind = QStringLiteral("table");

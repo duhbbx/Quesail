@@ -1,4 +1,5 @@
 #include "quesail/automation_pipeline.hpp"
+#include "quesail/compare_runtime.hpp"
 #include "quesail/database.hpp"
 #include "quesail/team_sync.hpp"
 
@@ -48,6 +49,7 @@ class AutomationTeamSyncTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void initTestCase() { quesail::installCompareRuntimeHooks(); }
     void serializeAndFileRoundTrip() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

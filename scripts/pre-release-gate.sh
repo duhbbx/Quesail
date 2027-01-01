@@ -68,6 +68,11 @@ echo "==> [5/5] Technical debt & release checklist..."
 python3 scripts/check-file-line-limits.py --top 10
 echo ""
 echo "Manual checklist before tagging release:"
-echo "  - Confirm latest live-top20-regression.yml workflow run is green."
+if command -v gh >/dev/null 2>&1; then
+  echo "  - Latest live-top20-regression.yml run:"
+  gh run list --workflow live-top20-regression.yml --limit 1 2>/dev/null | sed 's/^/      /' || true
+else
+  echo "  - Confirm latest live-top20-regression.yml workflow run is green."
+fi
 echo "  - Confirm local macOS dSYM symbols exist under ~/Library/Caches/quesail-dsyms/."
 echo "Pre-release gate passed."

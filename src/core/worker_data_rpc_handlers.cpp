@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "worker_protocol_internal.hpp"
+#include "quesail/compare_hooks.hpp"
 #include <cmath>
 
 namespace quesail {
@@ -904,7 +905,13 @@ QJsonObject WorkerRpcServer::Impl::handleSchemaCompare(const QJsonValue &id,
     }
 
     try {
-        const SchemaCompareResult res = compareSchemas(
+        const auto hooks = compareRuntimeHooks();
+        if (!hooks.compareSchemas || !hooks.generateSchemaSyncSql) {
+            return makeRpcErrorObject(id,
+                                      static_cast<int>(WorkerRpcErrorCode::ExecutionError),
+                                      QStringLiteral("compare module not initialized"));
+        }
+        const SchemaCompareResult res = hooks.compareSchemas(
             sourceProfile, sourceSchema, targetProfile, targetSchema, opts, cancel);
         if (res.cancelled || (cancel && cancel->load())) {
             return makeRpcErrorObject(id,
@@ -918,7 +925,7 @@ QJsonObject WorkerRpcServer::Impl::handleSchemaCompare(const QJsonValue &id,
             QString itemSyncSql;
             if (diff.kind != SchemaDiffKind::Identical) {
                 allNonIdenticalObjects.append(diff.objectName);
-                const QStringList stmts = generateSchemaSyncSql(
+                const QStringList stmts = hooks.generateSchemaSyncSql(
                     targetProfile, res, QStringList{diff.objectName}, false);
                 itemSyncSql = joinFormattedSqlStatements(stmts);
             }
@@ -949,7 +956,7 @@ QJsonObject WorkerRpcServer::Impl::handleSchemaCompare(const QJsonValue &id,
         const QString allSyncSql = allNonIdenticalObjects.isEmpty()
             ? QString()
             : joinFormattedSqlStatements(
-                  generateSchemaSyncSql(targetProfile, res, allNonIdenticalObjects, false));
+                  hooks.generateSchemaSyncSql(targetProfile, res, allNonIdenticalObjects, false));
 
         return makeRpcSuccessObject(
             id,
@@ -1053,7 +1060,13 @@ QJsonObject WorkerRpcServer::Impl::handleDataCompare(const QJsonValue &id,
     }
 
     try {
-        const DataCompareResult res = compareTableData(
+        const auto hooks = compareRuntimeHooks();
+        if (!hooks.compareTableData || !hooks.generateDataSyncSql) {
+            return makeRpcErrorObject(id,
+                                      static_cast<int>(WorkerRpcErrorCode::ExecutionError),
+                                      QStringLiteral("compare module not initialized"));
+        }
+        const DataCompareResult res = hooks.compareTableData(
             sourceProfile, srcNode, targetProfile, tgtNode, opts, cancel);
         if (res.cancelled || (cancel && cancel->load())) {
             return makeRpcErrorObject(id,
@@ -1072,7 +1085,7 @@ QJsonObject WorkerRpcServer::Impl::handleDataCompare(const QJsonValue &id,
             QString rowSyncSql;
             if (diff.kind != DataRowDiffKind::Identical) {
                 nonIdenticalIndices.append(i);
-                const QStringList stmts = generateDataSyncSql(
+                const QStringList stmts = hooks.generateDataSyncSql(
                     targetProfile, tgtNode, res, QVector<int>{i}, false);
                 rowSyncSql = joinFormattedSqlStatements(stmts);
             }
@@ -1103,7 +1116,7 @@ QJsonObject WorkerRpcServer::Impl::handleDataCompare(const QJsonValue &id,
         const QString allSyncSql = nonIdenticalIndices.isEmpty()
             ? QString()
             : joinFormattedSqlStatements(
-                  generateDataSyncSql(targetProfile, tgtNode, res, nonIdenticalIndices, false));
+                  hooks.generateDataSyncSql(targetProfile, tgtNode, res, nonIdenticalIndices, false));
 
         return makeRpcSuccessObject(
             id,

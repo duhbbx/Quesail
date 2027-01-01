@@ -6210,6 +6210,7 @@
     "数据生成方案的目标引擎类型无效": "Type de moteur cible invalide dans le préréglage de génération de données",
     "数据生成方案的配置参数格式无效": "Format des paramètres de configuration invalide dans le préréglage de génération de données",
     "数据生成方案超过 1 MiB": "Le préréglage de génération de données dépasse 1 Mio",
+    "数据生成模块未初始化。": "Le module de génération de données n'est pas initialisé.",
     "数据生成适用于 Manticore 本地实时表。": "La génération de données s'applique aux tables temps réel locales Manticore.",
     "数据生成配置包含无效的字段规则：": "La configuration de génération de données contient une règle de colonne invalide :",
     "数据生成配置包含无效的字段规则：%1": "La configuration de génération de données contient une règle de colonne invalide : %1",

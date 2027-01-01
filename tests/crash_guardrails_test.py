@@ -26,6 +26,7 @@ def load_module(name: str, rel_path: str):
 reentrancy = load_module("check_event_bus_reentrancy", "scripts/check-event-bus-reentrancy.py")
 qt_lifetime = load_module("check_qt_lifetime", "scripts/check-qt-lifetime.py")
 symbolicate = load_module("symbolicate_crash", "scripts/symbolicate-crash.py")
+engine_ratchet = load_module("check_engine_switch_ratchet", "scripts/check-engine-switch-ratchet.py")
 
 
 class CrashGuardrailsTest(unittest.TestCase):
@@ -127,6 +128,24 @@ Binary Images:
             dwarf.write_bytes(b"stub")
             found = symbolicate.find_dwarf_binary("quesail", [Path(tmp)])
             self.assertEqual(found, dwarf)
+
+    def test_longtail_engine_freeze_catches_non_flagship_branches(self) -> None:
+        errs = engine_ratchet.check_longtail_lines(
+            "apps/desktop/query_pane.cpp",
+            [
+                (10, "if (driver == DatabaseKind::Firebird) return;"),
+                (11, "if (driver == DatabaseKind::OpenGauss) return;"),
+                (12, "if (driver == DatabaseKind::Firebird) return; // longtail-ok: legacy compat"),
+            ],
+        )
+        self.assertEqual(len(errs), 1)
+        self.assertIn("DatabaseKind::Firebird", errs[0])
+
+        exempt = engine_ratchet.check_longtail_lines(
+            "apps/desktop/catalog_surface_spec.cpp",
+            [(5, "if (d == K::Firebird) return true;")],
+        )
+        self.assertEqual(exempt, [])
 
 
 if __name__ == "__main__":

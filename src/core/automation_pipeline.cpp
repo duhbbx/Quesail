@@ -2,11 +2,10 @@
 #include "quesail/i18n.hpp"
 
 #include "quesail/catalog.hpp"
-#include "quesail/data_compare.hpp"
+#include "quesail/compare_hooks.hpp"
 #include "quesail/data_transfer.hpp"
 #include "quesail/database.hpp"
 #include "quesail/database_sql.hpp"
-#include "quesail/schema_compare.hpp"
 
 #include <QElapsedTimer>
 #include <QFile>
@@ -197,7 +196,12 @@ StepOutcome executeSingleAttempt(const AutomationStep &step,
 
         const QString srcSchema = effectiveSchema(src, step.sourceSchema);
         const QString dstSchema = effectiveSchema(dst, step.targetSchema);
-        const SchemaCompareResult cmp = compareSchemas(src, srcSchema, dst, dstSchema, {}, cancel);
+        const auto hooks = compareRuntimeHooks();
+        if (!hooks.compareSchemas) {
+            out.error = trText(QStringLiteral("比对模块未初始化。"));
+            return out;
+        }
+        const SchemaCompareResult cmp = hooks.compareSchemas(src, srcSchema, dst, dstSchema, {}, cancel);
         if (cmp.cancelled || isCancelled(cancel)) {
             out.cancelled = true;
             out.error = QStringLiteral("结构比对已取消");
@@ -247,7 +251,12 @@ StepOutcome executeSingleAttempt(const AutomationStep &step,
         dstNode.object = table;
         dstNode.name = table;
 
-        const DataCompareResult cmp = compareTableData(src, srcNode, dst, dstNode, {}, cancel);
+        const auto hooks = compareRuntimeHooks();
+        if (!hooks.compareTableData) {
+            out.error = trText(QStringLiteral("比对模块未初始化。"));
+            return out;
+        }
+        const DataCompareResult cmp = hooks.compareTableData(src, srcNode, dst, dstNode, {}, cancel);
         if (cmp.cancelled || isCancelled(cancel)) {
             out.cancelled = true;
             out.error = QStringLiteral("数据比对已取消");

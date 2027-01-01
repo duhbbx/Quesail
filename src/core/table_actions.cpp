@@ -36,7 +36,7 @@
 #include "quesail/sqlserver_dependency_drop.hpp"
 #include "quesail/navigation_menu_spec.hpp"
 #include "quesail/object_management.hpp"
-#include "data_generation_internal.hpp"
+#include "quesail/datagen_hooks.hpp"
 #include "dolt_catalog.hpp"
 #include <QUuid>
 #include "quesail/tdsql_table.hpp"
@@ -3207,11 +3207,11 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             }
             if (!task.generation.preview && p.driver==K::Dremio && !dremioIcebergTable(*db,task.node,cancel))
                 fail("测试数据写入需要可写 Iceberg 表。");
-            std::optional<generation::FastLoadSessionGuard> sqliteFastGuard;
+            std::shared_ptr<void> sqliteFastGuard;
             if (!task.generation.preview && !isTrinoFamily(p.driver) && p.driver!=K::Dremio && p.driver!=K::DatabricksSql && p.driver!=K::CnosDb && p.driver!=K::IoTDb && p.driver!=K::Tdengine &&
                 !singleRequestTransport && !warehouse && !cql && !kwdbSeries && p.driver!=K::RisingWave) {
                 if (p.driver == K::SQLite) {
-                    if (task.generation.fastLoadSessionOptions) sqliteFastGuard.emplace(*db, p.driver, true, cancel, false);
+                    if (task.generation.fastLoadSessionOptions) sqliteFastGuard = makeFastLoadSessionGuard(*db, p.driver, true, cancel, false);
                     run("BEGIN IMMEDIATE"); transaction = true;
                 } else {
                     if (mysql(p.driver) && p.driver != K::TdSql) {
@@ -3243,7 +3243,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     fail("请选择可写的 Vertica 普通用户表。");
             }
             if (backgroundProgress) backgroundProgress({0, 0, TaskUnit::Rows, "正在校验字段规则与外键"});
-            generation::generateTable(*db, p, task, cancel, out, [&](qint64 done, qint64 total) {
+            invokeTableGenerateData(*db, p, task, cancel, out, [&](qint64 done, qint64 total) {
                 if (progress) progress(done, total);
                 if (backgroundProgress) backgroundProgress({done, total, TaskUnit::Rows,
                     done == total && p.driver!=K::IoTDb && p.driver!=K::Tdengine ? "正在提交事务" : "正在生成并写入"});

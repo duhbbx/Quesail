@@ -22,6 +22,7 @@
 #include "quesail/query_safety.hpp"
 #include "quesail/object_management.hpp"
 #include "quesail/namespace_design.hpp"
+#include "quesail/datagen_runtime.hpp"
 #include "quesail/pgwire_export.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
@@ -38,7 +39,6 @@
 #include "quesail/source_design.hpp"
 #include "quesail/trigger_design.hpp"
 #include "quesail/er_model.hpp"
-
 // Own temporary cluster, Unix socket only, no access to existing servers or credentials.
 class PostgresTest : public QObject {
     Q_OBJECT
@@ -53,7 +53,7 @@ class PostgresTest : public QObject {
         return process.exitStatus()==QProcess::NormalExit && process.exitCode()==0;
     }
 private slots:
-    void initTestCase() {
+    void initTestCase() { quesail::installDatagenRuntimeHooks();
         if(!quesail::availableDrivers().contains(quesail::DatabaseKind::PostgreSQL)) QSKIP("libpq not compiled");
         QString prefix=qEnvironmentVariable("QUESAIL_TEST_PG_BIN");
         const auto initdb=prefix.isEmpty() ? QStandardPaths::findExecutable("initdb") : prefix+"/initdb";

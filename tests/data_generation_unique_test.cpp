@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/data_generation.hpp"
+#include "quesail/datagen_runtime.hpp"
 #include "quesail/database.hpp"
 #include "quesail/table_actions.hpp"
 #include "data_generation_conflict.hpp"
@@ -39,6 +40,7 @@ class DataGenerationUniqueTest final : public QObject {
     Q_OBJECT
 
 private slots:
+    void initTestCase() { quesail::installDatagenRuntimeHooks(); }
     void suggestedRulesRespectUniqueConstraints() {
         TableDefinition table;
         table.node.object = QStringLiteral("AAA");

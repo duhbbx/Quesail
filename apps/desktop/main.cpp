@@ -9,7 +9,9 @@
 #include "quesail/agent_desktop.hpp"
 #include "quesail/app_logger.hpp"
 #include "quesail/brand_compatibility.hpp"
+#include "quesail/compare_runtime.hpp"
 #include "quesail/database.hpp"
+#include "quesail/datagen_runtime.hpp"
 #include "quesail/database_types.hpp"
 #include "quesail/driver_packages.hpp"
 #include "quesail/i18n.hpp"
@@ -171,6 +173,8 @@ int main(int argc, char **argv) {
     // 通过监听全局事件（尤其是鼠标按下、点击、焦点切换），来判断用户是否点击了 popup 外部，从而自动关闭弹出菜单；
     // 或者统一拦截/调整某些事件，来应用一致的 popup 样式与行为（例如 macOS 上的阴影、圆角、定位）。
     app.installEventFilter(&menuPopupStyle);
+    quesail::installDatagenRuntimeHooks();
+    quesail::installCompareRuntimeHooks();
     quesail::ui::installUiAutoTranslator(&app);
     quesail::ui::installGlobalSearchHighlight(&app);
     quesail::ui::UiPerfMonitor::instance().install(&app);

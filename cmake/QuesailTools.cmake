@@ -31,11 +31,11 @@ if(NOT QUESAIL_HARMONYOS)
         add_dependencies(quesail-cli quesail)
     else()
         add_executable(quesail-cli apps/tools/agent_cli.cpp apps/tools/agent_mcp.cpp apps/tools/cli_ci_commands.cpp apps/tools/cli_governance_commands.cpp)
-        target_link_libraries(quesail-cli PRIVATE quesail_core quesail_sql_lint)
+        target_link_libraries(quesail-cli PRIVATE quesail_core quesail_ai quesail_compare quesail_sql_lint)
     endif()
 
     add_executable(quesail-worker apps/tools/quesail_worker.cpp)
-    target_link_libraries(quesail-worker PRIVATE quesail_core quesail_migration)
+    target_link_libraries(quesail-worker PRIVATE quesail_core quesail_migration quesail_compare)
 
     add_executable(quesail-driver-host apps/tools/quesail_driver_host.cpp)
     target_include_directories(quesail-driver-host PRIVATE src/core)

@@ -1,3 +1,4 @@
+#include "quesail/compare_runtime.hpp"
 #include "quesail/worker_protocol.hpp"
 
 #include <QCoreApplication>
@@ -112,6 +113,7 @@ class WorkerProtocolTest final : public QObject {
     Q_OBJECT
 
 private slots:
+    void initTestCase() { quesail::installCompareRuntimeHooks(); }
     void encodesAndDecodesFramesAndRejectsOversized() {
         const QByteArray payload = R"({"jsonrpc":"2.0","id":"1","method":"worker.ping","params":{}})";
         QString err;

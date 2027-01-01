@@ -7,6 +7,7 @@
 #include "task_origin_snapshots.hpp"
 #include "editor.hpp"
 #include "result_model.hpp"
+#include "quesail/datagen_runtime.hpp"
 #include "quesail/generation_configuration.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/navigation_display.hpp"
@@ -295,7 +296,10 @@ TableTaskDialog::TableTaskDialog(const quesail::ConnectionProfile& p,quesail::Ta
     :Dialog(parent),profile_(p),original_(task),service_(service),
       requireNameConfirm_(requireNameConfirm),
       configurationStorePath_(std::move(configurationStorePath)) {
-    if (task.action == A::GenerateData) profile_.advanced.initialSql.clear();
+    if (task.action == A::GenerateData) {
+        quesail::installDatagenRuntimeHooks();
+        profile_.advanced.initialSql.clear();
+    }
     if (quesail::tableActionRunsInBackground(task.action)) tasks_ = quesail::ui::backgroundTasksFor(parent);
     setObjectName("tableTaskDialog");setWindowTitle(p.driver==quesail::DatabaseKind::ScyllaDb && task.action==A::Check ? "检查表目录" : quesail::tableActionName(task.action));
     resize(task.action==A::GrantPrivileges ? QSize(740, 640) : task.action==A::Drop ? QSize(740, 580) : QSize(680, 580));

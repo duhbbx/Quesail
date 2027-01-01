@@ -22,6 +22,7 @@
 #include "quesail/query_data_source.hpp"
 #include "quesail/catalog.hpp"
 #include <QVersionNumber>
+#include "quesail/datagen_runtime.hpp"
 #include "quesail/query_plan.hpp"
 #include "quesail/query_parameters.hpp"
 #include "quesail/query_snippets.hpp"
@@ -49,7 +50,7 @@ class MySqlSchemaTest:public QObject {
     quesail::ConnectionProfile p_;
     QString serverBinary_,container_;
 private slots:
-    void initTestCase(){
+    void initTestCase(){ quesail::installDatagenRuntimeHooks();
 #ifdef QUESAIL_MARIADB_TEST
         using namespace quesail;const auto image=qEnvironmentVariable("QUESAIL_TEST_MARIADB_IMAGE");if(image.isEmpty() || !availableDrivers().contains(DatabaseKind::MariaDB))QSKIP("Set QUESAIL_TEST_MARIADB_IMAGE to a disposable official MariaDB image");
         QVERIFY(dir_.isValid());container_="quesail-owned-mariadb-"+QUuid::createUuid().toString(QUuid::Id128).left(12);p_.id=container_;p_.driver=DatabaseKind::MariaDB;p_.host="127.0.0.1";p_.user="root";p_.tls=false;p_.password="N9_"+QUuid::createUuid().toString(QUuid::Id128);p_.advanced.connectTimeout=2;
@@ -159,7 +160,6 @@ private slots:
             QVERIFY(queryEditTableIdentity(*db, key, cancel, p_.driver).isEmpty());
         }
     }
-
     void explicitTransactionsSpanRunRequests() {
         using namespace quesail;
         auto observer = connectDatabase(p_);

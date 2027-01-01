@@ -3,6 +3,7 @@
 #include "../src/core/table_design_internal.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/data_generation.hpp"
+#include "quesail/datagen_runtime.hpp"
 #include "quesail/database.hpp"
 #include "quesail/object_dependencies.hpp"
 #include "quesail/object_management.hpp"
@@ -84,6 +85,7 @@ class SqliteTableMetadataTest final : public QObject {
     Q_OBJECT
 
 private slots:
+    void initTestCase() { quesail::installDatagenRuntimeHooks(); }
     void parsesCommentsQuotingConstraintsAndGeneratedColumns() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

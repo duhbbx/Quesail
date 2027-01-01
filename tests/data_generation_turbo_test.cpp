@@ -6,6 +6,7 @@
 #include "data_generation_unique.hpp"
 #include "quesail/data_generation.hpp"
 #include "quesail/data_generation_turbo.hpp"
+#include "quesail/datagen_runtime.hpp"
 #include "quesail/database.hpp"
 #include "quesail/driver_traits.hpp"
 #include "quesail/table_actions.hpp"
@@ -393,6 +394,7 @@ class DataGenerationTurboTest final : public QObject {
     Q_OBJECT
 
 private slots:
+    void initTestCase() { quesail::installDatagenRuntimeHooks(); }
     void testDeterministicUniqueCodec() {
         constexpr quint64 kRows = 200000;
         constexpr quint64 kDomain = 1000000;

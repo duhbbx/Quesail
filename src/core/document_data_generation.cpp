@@ -445,19 +445,6 @@ QString mongoTypeNameFromJsonValue(const QJsonValue &val) {
 
 } // namespace
 
-DataGenerationTargetKind dataGenerationTargetKind(DatabaseKind kind) {
-    if (supportsSearchIndexManagement(kind))
-        return DataGenerationTargetKind::Elasticsearch;
-    if (isMongoFamily(kind))
-        return DataGenerationTargetKind::MongoDb;
-    return DataGenerationTargetKind::Relational;
-}
-
-bool supportsUnifiedDataGeneration(DatabaseKind kind) {
-    return supportsSearchIndexManagement(kind) || isMongoFamily(kind) ||
-           supportsTableAction(kind, TableAction::GenerateData);
-}
-
 QStringList documentGenerationRuleKeys() {
     QStringList keys;
     for (const auto &item : docRuleCatalog())

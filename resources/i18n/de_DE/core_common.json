@@ -6210,6 +6210,7 @@
     "数据生成方案的目标引擎类型无效": "Ungültiger Ziel-Engine-Typ in der Datengenerierungsvorlage",
     "数据生成方案的配置参数格式无效": "Ungültiges Konfigurationsparameterformat in der Datengenerierungsvorlage",
     "数据生成方案超过 1 MiB": "Die Datengenerierungsvorlage überschreitet 1 MiB",
+    "数据生成模块未初始化。": "Das Datengenerierungsmodul ist nicht initialisiert.",
     "数据生成适用于 Manticore 本地实时表。": "Datengenerierung gilt für lokale Manticore-Echtzeittabellen.",
     "数据生成配置包含无效的字段规则：": "Die Konfiguration zur Datengenerierung enthält eine ungültige Spaltenregel:",
     "数据生成配置包含无效的字段规则：%1": "Datengenerierungskonfiguration enthält ungültige Spaltenregel: %1",

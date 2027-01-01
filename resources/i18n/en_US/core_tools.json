@@ -1,4 +1,7 @@
 {
+  "locale": "en_US",
+  "module": "core_tools",
+  "version": 1,
   "entries": {
     "\n... [差异内容已截断，超过 %1 字节]\n": "\n... [diff content truncated, exceeded %1 bytes]\n",
     "\n... [已截断]": "\n... [truncated]",
@@ -1748,6 +1751,7 @@
     "每秒读写行数": "Rows Read/Write/s",
     "每秒页读写": "Page Reads/Writes/s",
     "比例": "Ratio",
+    "比对模块未初始化。": "Compare module is not initialized.",
     "活动": "Activity",
     "活跃会话": "Active Sessions",
     "活跃客户端": "Active Clients",
@@ -2335,8 +2339,5 @@
     "默认区域 (us-east-1)": "Default Region (us-east-1)",
     "默认桶": "Default Bucket",
     "默认角色授权": "Default Role Grants"
-  },
-  "locale": "en_US",
-  "module": "core_tools",
-  "version": 1
+  }
 }

@@ -33,6 +33,9 @@ option(QUESAIL_DYNAMIC_NATIVE_DRIVERS "Build native ODBC and Redis drivers as la
 
 include(cmake/QuesailCore.cmake)
 include(cmake/QuesailDba.cmake)
+include(cmake/QuesailAi.cmake)
+include(cmake/QuesailDatagen.cmake)
+include(cmake/QuesailCompare.cmake)
 include(cmake/QuesailMigration.cmake)
 include(cmake/QuesailRedis.cmake)
 include(cmake/QuesailExtendedDrivers.cmake)

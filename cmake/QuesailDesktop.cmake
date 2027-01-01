@@ -61,7 +61,7 @@ add_library(quesail_desktop_ui STATIC ${quesail_desktop_ui_sources})
 set_property(TARGET quesail_desktop_ui PROPERTY AUTORCC ON)
 quesail_apply_host_qt_tools(quesail_desktop_ui)
 target_include_directories(quesail_desktop_ui PUBLIC apps/desktop)
-target_link_libraries(quesail_desktop_ui PUBLIC quesail_core ${QUESAIL_QT}::Widgets)
+target_link_libraries(quesail_desktop_ui PUBLIC quesail_core quesail_ai ${QUESAIL_QT}::Widgets)
 set(quesail_fonts_src_dir "${CMAKE_SOURCE_DIR}/resources/fonts")
 set(quesail_fonts_out_dir "${CMAKE_BINARY_DIR}/fonts")
 set(quesail_font_files
@@ -281,7 +281,7 @@ set(quesail_desktop_transfer_sources
 )
 add_library(quesail_desktop_transfer STATIC ${quesail_desktop_transfer_sources})
 quesail_apply_host_qt_tools(quesail_desktop_transfer)
-target_link_libraries(quesail_desktop_transfer PUBLIC quesail_desktop_editor quesail_desktop_ui quesail_migration)
+target_link_libraries(quesail_desktop_transfer PUBLIC quesail_desktop_editor quesail_desktop_ui quesail_migration quesail_compare)
 if(QUESAIL_ENABLE_PCH)
     target_precompile_headers(quesail_desktop_transfer REUSE_FROM quesail_desktop_ui)
 endif()
@@ -318,7 +318,7 @@ set(quesail_desktop_design_sources
 )
 add_library(quesail_desktop_design STATIC ${quesail_desktop_design_sources})
 quesail_apply_host_qt_tools(quesail_desktop_design)
-target_link_libraries(quesail_desktop_design PUBLIC quesail_desktop_editor quesail_desktop_ui)
+target_link_libraries(quesail_desktop_design PUBLIC quesail_desktop_editor quesail_desktop_ui quesail_compare)
 if(QUESAIL_ENABLE_PCH)
     target_precompile_headers(quesail_desktop_design REUSE_FROM quesail_desktop_ui)
 endif()
@@ -611,7 +611,7 @@ set(quesail_desktop_library_sources
 add_library(quesail_desktop_core STATIC ${quesail_desktop_library_sources})
 quesail_apply_host_qt_tools(quesail_desktop_core)
 target_link_libraries(quesail_desktop_core PRIVATE
-    quesail_desktop_design quesail_desktop_transfer quesail_desktop_infra quesail_desktop_editor quesail_desktop_ui quesail_dba)
+    quesail_desktop_design quesail_desktop_transfer quesail_desktop_infra quesail_desktop_editor quesail_desktop_ui quesail_dba quesail_datagen quesail_compare)
 if(QUESAIL_ENABLE_PCH)
     target_precompile_headers(quesail_desktop_core REUSE_FROM quesail_desktop_infra)
 endif()
@@ -619,10 +619,10 @@ endif()
 add_library(quesail_desktop INTERFACE)
 if(APPLE OR MSVC)
     target_link_libraries(quesail_desktop INTERFACE
-        quesail_desktop_core quesail_desktop_design quesail_desktop_transfer quesail_desktop_infra quesail_desktop_editor quesail_desktop_ui quesail_dba quesail_migration)
+        quesail_desktop_core quesail_desktop_design quesail_desktop_transfer quesail_desktop_infra quesail_desktop_editor quesail_desktop_ui quesail_dba quesail_ai quesail_datagen quesail_compare quesail_migration)
 else()
     target_link_libraries(quesail_desktop INTERFACE
-        "$<LINK_GROUP:RESCAN,quesail_desktop_core,quesail_desktop_design,quesail_desktop_transfer,quesail_desktop_infra,quesail_desktop_editor,quesail_desktop_ui,quesail_dba,quesail_migration>")
+        "$<LINK_GROUP:RESCAN,quesail_desktop_core,quesail_desktop_design,quesail_desktop_transfer,quesail_desktop_infra,quesail_desktop_editor,quesail_desktop_ui,quesail_dba,quesail_ai,quesail_datagen,quesail_compare,quesail_migration>")
 endif()
 
 set(quesail_icon_resources

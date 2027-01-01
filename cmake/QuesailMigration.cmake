@@ -28,4 +28,4 @@ set(quesail_migration_sources
 add_library(quesail_migration STATIC ${quesail_migration_sources})
 quesail_apply_host_qt_tools(quesail_migration)
 target_include_directories(quesail_migration PUBLIC include PRIVATE src/core)
-target_link_libraries(quesail_migration PUBLIC quesail_core)
+target_link_libraries(quesail_migration PUBLIC quesail_core quesail_ai)

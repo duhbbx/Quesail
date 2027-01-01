@@ -78,7 +78,7 @@ quesail_add_core_test(quesail-query-preview-stream-tests quesail-query-preview-s
     TIMEOUT 30)
 quesail_add_core_test(quesail-debugger-tests quesail-debugger SOURCES tests/debugger_test.cpp)
 quesail_add_core_test(quesail-plan-tests quesail-estimated-plan SOURCES tests/plan_test.cpp)
-quesail_add_core_test(quesail-result-export-tests quesail-result-exports SOURCES tests/result_export_test.cpp)
+quesail_add_core_test(quesail-result-export-tests quesail-result-exports SOURCES tests/result_export_test.cpp LIBS quesail_datagen)
 quesail_add_core_test(quesail-query-edit-identity-tests quesail-query-edit-identity
     SOURCES tests/query_edit_identity_test.cpp
     INCLUDES src/core)
@@ -91,9 +91,9 @@ quesail_add_core_test(quesail-protocol-family-contract-tests quesail-protocol-fa
     LIBS ${QUESAIL_QT}::Network)
 quesail_add_desktop_test(quesail-all-connectors-ui-smoke-tests quesail-all-connectors-ui-smoke
     SOURCES tests/all_connectors_ui_smoke_test.cpp PCH)
-quesail_add_core_test(quesail-schema-compare-tests quesail-schema-compare SOURCES tests/schema_compare_test.cpp LIBS quesail_migration)
-quesail_add_core_test(quesail-data-compare-tests quesail-data-compare SOURCES tests/data_compare_test.cpp)
-quesail_add_core_test(quesail-schema-data-compare-tests quesail-schema-data-compare SOURCES tests/schema_data_compare_test.cpp)
+quesail_add_core_test(quesail-schema-compare-tests quesail-schema-compare SOURCES tests/schema_compare_test.cpp LIBS quesail_migration quesail_compare)
+quesail_add_core_test(quesail-data-compare-tests quesail-data-compare SOURCES tests/data_compare_test.cpp LIBS quesail_compare)
+quesail_add_core_test(quesail-schema-data-compare-tests quesail-schema-data-compare SOURCES tests/schema_data_compare_test.cpp LIBS quesail_compare)
 quesail_add_core_test(quesail-schema-payload-codec-tests quesail-schema-payload-codec SOURCES tests/schema_payload_codec_test.cpp)
 quesail_add_core_test(quesail-local-wire-proxy-tests quesail-local-wire-proxy SOURCES tests/local_wire_proxy_test.cpp)
 quesail_add_core_test(quesail-local-kv-reader-tests quesail-local-kv-reader SOURCES tests/local_kv_reader_test.cpp)
@@ -106,9 +106,9 @@ quesail_add_core_test(quesail-engine-registry-traits-tests quesail-engine-regist
 quesail_add_core_test(quesail-semantic-graph-tests quesail-semantic-graph SOURCES tests/semantic_graph_test.cpp)
 quesail_add_desktop_test(quesail-semantic-graph-workspace-tests quesail-semantic-graph-workspace SOURCES tests/semantic_graph_workspace_test.cpp PCH TIMEOUT 30)
 quesail_add_core_test(quesail-capability-catalog-tests quesail-capability-catalog SOURCES tests/capability_catalog_test.cpp)
-quesail_add_core_test(quesail-change-plan-tests quesail-change-plan SOURCES tests/change_plan_pipeline_test.cpp LIBS ${QUESAIL_QT}::Network)
-quesail_add_core_test(quesail-change-plan-live-probe-tests quesail-change-plan-live-probe SOURCES tests/change_plan_live_probe_test.cpp)
-quesail_add_core_test(quesail-change-plan-eval-tests quesail-change-plan-eval SOURCES tests/change_plan_eval_benchmark_test.cpp)
+quesail_add_core_test(quesail-change-plan-tests quesail-change-plan SOURCES tests/change_plan_pipeline_test.cpp LIBS quesail_ai ${QUESAIL_QT}::Network)
+quesail_add_core_test(quesail-change-plan-live-probe-tests quesail-change-plan-live-probe SOURCES tests/change_plan_live_probe_test.cpp LIBS quesail_ai)
+quesail_add_core_test(quesail-change-plan-eval-tests quesail-change-plan-eval SOURCES tests/change_plan_eval_benchmark_test.cpp LIBS quesail_ai)
 quesail_add_desktop_test(quesail-change-plan-card-tests quesail-change-plan-card
     SOURCES tests/change_plan_card_test.cpp
     PCH
@@ -117,6 +117,9 @@ quesail_add_core_test(quesail-rpc-contracts-tests quesail-rpc-contracts SOURCES 
 quesail_add_core_test(quesail-engine-tests quesail-engine SOURCES tests/quesail_engine_test.cpp TIMEOUT 30)
 quesail_add_core_test(quesail-dba-module-tests quesail-dba-module SOURCES tests/dba_module_boundary_test.cpp LIBS quesail_dba TIMEOUT 30)
 quesail_add_core_test(quesail-migration-module-tests quesail-migration-module SOURCES tests/migration_module_boundary_test.cpp LIBS quesail_migration TIMEOUT 30)
+quesail_add_core_test(quesail-ai-module-tests quesail-ai-module SOURCES tests/ai_module_boundary_test.cpp LIBS quesail_ai TIMEOUT 30)
+quesail_add_core_test(quesail-datagen-module-tests quesail-datagen-module SOURCES tests/datagen_module_boundary_test.cpp LIBS quesail_datagen TIMEOUT 30)
+quesail_add_core_test(quesail-compare-module-tests quesail-compare-module SOURCES tests/compare_module_boundary_test.cpp LIBS quesail_compare TIMEOUT 30)
 quesail_add_desktop_test(quesail-search-index-ux-tests quesail-search-index-ux SOURCES tests/search_index_ux_test.cpp PCH)
 quesail_add_core_test(quesail-query-history-tests quesail-query-history SOURCES tests/query_history_test.cpp)
 quesail_add_core_test(quesail-xlsx-codec-tests quesail-xlsx-codec SOURCES tests/xlsx_codec_test.cpp)
@@ -163,7 +166,7 @@ quesail_add_core_test(quesail-ops-script-routine-profiler-tests quesail-ops-scri
 quesail_add_core_test(quesail-cli-ci-commands-tests quesail-cli-ci-commands
     SOURCES tests/cli_ci_commands_test.cpp apps/tools/cli_ci_commands.cpp apps/tools/cli_governance_commands.cpp
     INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/apps/tools"
-    LIBS quesail_sql_lint
+    LIBS quesail_compare quesail_sql_lint
     TIMEOUT 60)
 quesail_add_core_test(quesail-repo-lineage-impact-tests quesail-repo-lineage-impact
     SOURCES tests/repo_lineage_and_impact_test.cpp apps/tools/cli_ci_commands.cpp apps/tools/cli_governance_commands.cpp
@@ -191,10 +194,10 @@ quesail_add_desktop_test(quesail-result-profile-ui-tests quesail-result-profile-
     SOURCES tests/result_profile_ui_test.cpp
     PCH)
 quesail_add_desktop_test(quesail-wave2-desktop-ux-tests quesail-wave2-desktop-ux SOURCES tests/wave2_desktop_ux_test.cpp PCH)
-quesail_add_core_test(quesail-visual-query-builder-tests quesail-visual-query-builder SOURCES tests/visual_query_builder_test.cpp)
+quesail_add_core_test(quesail-visual-query-builder-tests quesail-visual-query-builder SOURCES tests/visual_query_builder_test.cpp LIBS quesail_compare)
 quesail_add_core_test(quesail-sql-folding-dashboard-tests quesail-sql-folding-dashboard SOURCES tests/sql_folding_dashboard_test.cpp)
 quesail_add_core_test(quesail-sql-script-includes-tests quesail-sql-script-includes SOURCES tests/sql_script_includes_test.cpp)
-quesail_add_core_test(quesail-automation-team-sync-tests quesail-automation-team-sync SOURCES tests/automation_team_sync_test.cpp)
+quesail_add_core_test(quesail-automation-team-sync-tests quesail-automation-team-sync SOURCES tests/automation_team_sync_test.cpp LIBS quesail_compare)
 quesail_add_core_test(quesail-automation-orchestration-tests quesail-automation-orchestration SOURCES tests/automation_orchestration_test.cpp)
 quesail_add_core_test(quesail-i18n-fk-tests quesail-i18n-fk SOURCES tests/i18n_fk_test.cpp LIBS quesail_migration)
 quesail_add_core_test(quesail-security-logging-tests quesail-security-logging SOURCES tests/security_logging_test.cpp TIMEOUT 60)
@@ -223,7 +226,7 @@ quesail_add_core_test(quesail-plugin-examples-tests quesail-plugin-examples
     DEFS QUESAIL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 quesail_add_core_test(quesail-worker-protocol-tests quesail-worker-protocol
     SOURCES tests/worker_protocol_test.cpp
-    LIBS ${QUESAIL_QT}::Network SQLite::SQLite3)
+    LIBS quesail_compare ${QUESAIL_QT}::Network SQLite::SQLite3)
 quesail_add_core_test(quesail-protocol-contract-tests quesail-protocol-contract
     SOURCES tests/protocol_contract_test.cpp
     DEFS QUESAIL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
@@ -236,7 +239,7 @@ quesail_add_core_test(quesail-worker-migration-rpc-tests quesail-worker-migratio
     SOURCES tests/worker_migration_rpc_test.cpp
     LIBS quesail_migration ${QUESAIL_QT}::Network SQLite::SQLite3
     TIMEOUT 90)
-quesail_add_core_test(quesail-ai-rag-mq-ssh-tests quesail-ai-rag-mq-ssh SOURCES tests/ai_rag_mq_ssh_test.cpp)
+quesail_add_core_test(quesail-ai-rag-mq-ssh-tests quesail-ai-rag-mq-ssh SOURCES tests/ai_rag_mq_ssh_test.cpp LIBS quesail_ai)
 quesail_add_core_test(quesail-enterprise-guard-tests quesail-enterprise-guard SOURCES tests/enterprise_guard_inspection_test.cpp)
 quesail_add_core_test(quesail-modern-db-features-tests quesail-modern-db-features SOURCES tests/modern_db_features_test.cpp)
 quesail_add_core_test(quesail-ssh-network-profiles-tests quesail-ssh-network-profiles SOURCES tests/ssh_network_profiles_test.cpp)
@@ -248,14 +251,17 @@ quesail_add_core_test(quesail-table-design-impact-tests quesail-table-design-imp
 quesail_add_core_test(quesail-data-generation-types-tests quesail-data-generation-types
     SOURCES tests/data_generation_types_test.cpp
     INCLUDES src/core
+    LIBS quesail_datagen
     TIMEOUT 30)
 quesail_add_core_test(quesail-data-generation-unique-tests quesail-data-generation-unique
     SOURCES tests/data_generation_unique_test.cpp
     INCLUDES src/core
+    LIBS quesail_datagen
     TIMEOUT 30)
 quesail_add_core_test(quesail-data-generation-turbo-tests quesail-data-generation-turbo
     SOURCES tests/data_generation_turbo_test.cpp
     INCLUDES src/core
+    LIBS quesail_datagen
     TIMEOUT 60)
 quesail_add_desktop_test(quesail-data-generator-context-tests quesail-data-generator-context
     SOURCES tests/data_generator_context_test.cpp
@@ -289,6 +295,7 @@ quesail_add_core_test(quesail-er-reverse-dameng-batch-tests quesail-er-reverse-d
 quesail_add_core_test(quesail-batch-metadata-groups-tests quesail-batch-metadata-groups
     SOURCES tests/batch_metadata_groups_test.cpp
     INCLUDES src/core
+    LIBS quesail_compare
     TIMEOUT 30)
 quesail_add_core_test(quesail-batch-object-rename-tests quesail-batch-object-rename
     SOURCES tests/batch_object_rename_test.cpp
@@ -351,6 +358,7 @@ endif()
 
 quesail_add_core_test(quesail-tests quesail-core
     SOURCES tests/core_test.cpp
+    LIBS quesail_datagen
     DEPS quesail-federate
     TIMEOUT 90)
 if(TARGET quesail-jdbc)
@@ -381,7 +389,7 @@ endif()
 
 quesail_add_core_test(quesail-priority-datasources-tests quesail-priority-datasources
     SOURCES tests/priority_datasources_regression_test.cpp
-    LIBS ${QUESAIL_QT}::Network
+    LIBS quesail_datagen ${QUESAIL_QT}::Network
     TIMEOUT 90)
 if(QUESAIL_DUCKDB_EMBED AND QUESAIL_DUCKDB_ROOT AND NOT QUESAIL_WIN7 AND NOT QUESAIL_HARMONYOS)
     target_compile_definitions(quesail-priority-datasources-tests PRIVATE QUESAIL_TEST_HAS_DUCKDB=1)
@@ -465,7 +473,7 @@ quesail_add_core_test(quesail-mariadb-ops-tests quesail-mariadb-ops
 quesail_add_core_test(quesail-mariadb-deep-features-tests quesail-mariadb-deep-features
     SOURCES tests/mariadb_deep_features_test.cpp
     INCLUDES src/core
-    LIBS quesail_migration quesail_sql_lint
+    LIBS quesail_migration quesail_compare quesail_sql_lint
     TIMEOUT 30)
 
 quesail_add_core_test(quesail-mariadb-backup-rbac-tests quesail-mariadb-backup-rbac
@@ -475,6 +483,7 @@ quesail_add_core_test(quesail-mariadb-backup-rbac-tests quesail-mariadb-backup-r
 
 quesail_add_core_test(quesail-sqlite-table-metadata-tests quesail-sqlite-table-metadata
     SOURCES tests/sqlite_table_metadata_test.cpp
+    LIBS quesail_datagen
     TIMEOUT 60)
 
 quesail_add_core_test(quesail-sqlite-ops-and-options-tests quesail-sqlite-ops-and-options
@@ -889,6 +898,7 @@ quesail_add_desktop_test(quesail-dictionary-web-html-tests quesail-dictionary-we
     TIMEOUT 30)
 quesail_add_core_test(quesail-er-pro-modeling-tests quesail-er-pro-modeling
     SOURCES tests/er_pro_modeling_test.cpp
+    LIBS quesail_compare
     TIMEOUT 60)
 
 quesail_add_desktop_test(quesail-file-open-tests quesail-file-open
@@ -993,6 +1003,7 @@ quesail_add_desktop_test(quesail-connection-copy-uri-tests quesail-connection-co
 # Driver integration tests
 quesail_add_core_test(quesail-postgres-tests quesail-postgres
     SOURCES tests/postgres_test.cpp
+    LIBS quesail_datagen
     DEPS quesail-federate
     LABELS live-db
     TIMEOUT 120)
@@ -1006,21 +1017,21 @@ if(MYSQL_FOUND)
     find_package(${QUESAIL_QT} REQUIRED COMPONENTS Network)
     quesail_add_core_test(quesail-mysql-schema-tests quesail-mysql-schema
         SOURCES tests/mysql_schema_test.cpp
-        LIBS ${QUESAIL_QT}::Network
+        LIBS quesail_datagen ${QUESAIL_QT}::Network
         DEFS QUESAIL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
         DEPS quesail-federate
         LABELS live-db
         TIMEOUT 60)
     quesail_add_core_test(quesail-mariadb-tests quesail-mariadb
         SOURCES tests/mysql_schema_test.cpp
-        LIBS ${QUESAIL_QT}::Network
+        LIBS quesail_datagen ${QUESAIL_QT}::Network
         DEFS QUESAIL_MARIADB_TEST=1 QUESAIL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
         LABELS live-db
         TIMEOUT 180)
     quesail_add_core_test(quesail-mariadb-live-deep-tests quesail-mariadb-live-deep
         SOURCES tests/mariadb_live_deep_test.cpp
         INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/src/core"
-        LIBS ${QUESAIL_QT}::Network
+        LIBS quesail_compare ${QUESAIL_QT}::Network
         LABELS live-db
         TIMEOUT 180)
     quesail_add_core_test(quesail-mysql-auth-tests quesail-mysql-auth
@@ -1041,12 +1052,14 @@ endif()
 if(NOT QUESAIL_HARMONYOS)
     quesail_add_core_test(quesail-agent-tests quesail-agent
         SOURCES tests/agent_access_test.cpp
+        LIBS quesail_ai
         DEFS QUESAIL_TEST_AGENT_CLI="$<TARGET_FILE:quesail-cli>"
         DEPS quesail-cli)
 endif()
 
 quesail_add_core_test(quesail-firebird-extended-objects-tests quesail-firebird-extended-objects
     SOURCES tests/firebird_extended_objects_test.cpp
+    LIBS quesail_compare
     TIMEOUT 120)
 
 quesail_add_core_test(quesail-trigger-header-firebird-tests quesail-trigger-header-firebird
