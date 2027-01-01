@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "migration_dialect_caps.hpp"
+#include "migration_query_rewrite.hpp"
 #include "value_normalize.hpp"
 #include "quesail/data_edit.hpp"
 #include "quesail/database.hpp"
@@ -588,6 +589,96 @@ private slots:
             QVERIFY2(split.primaryKeySql.isEmpty(), qPrintable(split.primaryKeySql));
             QVERIFY2(!split.baseTableSql.isEmpty(), "Doris baseTableSql should not be empty");
         }
+    }
+
+    void compareSampledBooleanVariants() {
+        auto idTs = [](const QString &s) { return s; };
+        // Match when source is tinyint(1) / BIT(1) or target is BOOLEAN
+        QVERIFY(quesail::transfer_detail::compareNormalizedSampleValues(
+            QStringLiteral("0"), QStringLiteral("f"), QStringLiteral("tinyint(1)"), QStringLiteral("boolean"), idTs));
+        QVERIFY(quesail::transfer_detail::compareNormalizedSampleValues(
+            QStringLiteral("1"), QStringLiteral("t"), QStringLiteral("tinyint(1)"), QStringLiteral("boolean"), idTs));
+        QVERIFY(quesail::transfer_detail::compareNormalizedSampleValues(
+            QStringLiteral("0"), QStringLiteral("f"), QStringLiteral("varchar(1)"), QStringLiteral("BOOL"), idTs));
+        QVERIFY(quesail::transfer_detail::compareNormalizedSampleValues(
+            QStringLiteral("1"), QStringLiteral("t"), QStringLiteral("BIT(1)"), QStringLiteral("varchar(1)"), idTs));
+        // Opposite values still mismatch
+        QVERIFY(!quesail::transfer_detail::compareNormalizedSampleValues(
+            QStringLiteral("0"), QStringLiteral("t"), QStringLiteral("tinyint(1)"), QStringLiteral("boolean"), idTs));
+        QVERIFY(!quesail::transfer_detail::compareNormalizedSampleValues(
+            QStringLiteral("1"), QStringLiteral("f"), QStringLiteral("tinyint(1)"), QStringLiteral("boolean"), idTs));
+        // Plain VARCHAR(1) columns MUST NOT equate "0" with "f" or "1" with "t"
+        QVERIFY(!quesail::transfer_detail::compareNormalizedSampleValues(
+            QStringLiteral("0"), QStringLiteral("f"), QStringLiteral("VARCHAR(1)"), QStringLiteral("VARCHAR(1)"), idTs));
+        QVERIFY(!quesail::transfer_detail::compareNormalizedSampleValues(
+            QStringLiteral("1"), QStringLiteral("t"), QStringLiteral("VARCHAR(1)"), QStringLiteral("VARCHAR(1)"), idTs));
+    }
+
+    void disambiguateSchemaScopedIndexNames() {
+        const QList<K> schemaScoped = {K::OpenGauss, K::PostgreSQL, K::Oracle, K::Dameng};
+        for (const K k : schemaScoped) {
+            QHash<QString, QSet<QString>> seen;
+            QStringList notes;
+            quesail::migration_qrw::seedSchemaIndexNamespace(QStringLiteral("forge-test_copy"),
+                                                             QStringLiteral("t_activity"), seen);
+            quesail::migration_qrw::seedSchemaIndexNamespace(QStringLiteral("forge-test_copy"),
+                                                             QStringLiteral("t_order"), seen);
+
+            quesail::TableObject idx1;
+            idx1.kind = quesail::TableObjectKind::Index;
+            idx1.name = QStringLiteral("idx_status");
+            quesail::migration_qrw::disambiguateIndexName(idx1, QStringLiteral("t_activity"),
+                                                          QStringLiteral("forge-test_copy"), k, seen, notes);
+            QCOMPARE(idx1.name, QStringLiteral("idx_status"));
+
+            quesail::TableObject idx2;
+            idx2.kind = quesail::TableObjectKind::Index;
+            idx2.name = QStringLiteral("idx_status");
+            quesail::migration_qrw::disambiguateIndexName(idx2, QStringLiteral("t_order"),
+                                                          QStringLiteral("forge-test_copy"), k, seen, notes);
+            QCOMPARE(idx2.name, QStringLiteral("t_order_idx_status"));
+            QCOMPARE(idx2.originalName, QStringLiteral("idx_status"));
+            QVERIFY(!notes.isEmpty());
+
+            // Long name truncation respects PG/openGauss 63-char limit
+            quesail::TableObject long1;
+            long1.kind = quesail::TableObjectKind::Index;
+            long1.name = QStringLiteral("idx_very_long_status_and_deleted_and_create_time_lookup");
+            quesail::migration_qrw::disambiguateIndexName(long1, QStringLiteral("t_very_long_table_name_alpha"),
+                                                          QStringLiteral("forge-test_copy"), k, seen, notes);
+            quesail::TableObject long2;
+            long2.kind = quesail::TableObjectKind::Index;
+            long2.name = QStringLiteral("idx_very_long_status_and_deleted_and_create_time_lookup");
+            quesail::migration_qrw::disambiguateIndexName(long2, QStringLiteral("t_very_long_table_name_beta"),
+                                                          QStringLiteral("forge-test_copy"), k, seen, notes);
+            QVERIFY(long2.name != long1.name);
+            if (k == K::OpenGauss || k == K::PostgreSQL)
+                QVERIFY(long2.name.size() <= 63);
+        }
+
+        // Table-scoped engines keep duplicate index names unchanged
+        for (const K k : {K::MySQL, K::SQLServer}) {
+            QHash<QString, QSet<QString>> seen;
+            QStringList notes;
+            quesail::TableObject idx1;
+            idx1.kind = quesail::TableObjectKind::Index;
+            idx1.name = QStringLiteral("idx_status");
+            quesail::migration_qrw::disambiguateIndexName(idx1, QStringLiteral("t_activity"),
+                                                          QStringLiteral("s"), k, seen, notes);
+            quesail::TableObject idx2;
+            idx2.kind = quesail::TableObjectKind::Index;
+            idx2.name = QStringLiteral("idx_status");
+            quesail::migration_qrw::disambiguateIndexName(idx2, QStringLiteral("t_order"),
+                                                          QStringLiteral("s"), k, seen, notes);
+            QCOMPARE(idx1.name, QStringLiteral("idx_status"));
+            QCOMPARE(idx2.name, QStringLiteral("idx_status"));
+            QVERIFY(notes.isEmpty());
+        }
+    }
+
+    void ubtreeClassifiedAsBTree() {
+        QCOMPARE(quesail::classifyIndexStorageType(QStringLiteral("ubtree")), quesail::IndexStorageType::BTree);
+        QCOMPARE(quesail::classifyIndexStorageType(QStringLiteral("UBTREE")), quesail::IndexStorageType::BTree);
     }
 };
 

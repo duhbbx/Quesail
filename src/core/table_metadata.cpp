@@ -170,7 +170,7 @@ bool postgresIndexDefinition(TableObject &object, const QString &ddl, K kind) {
 }
 void parseIndex(TableObject& o,const QString& ddl,K k){
     o.sql=ddl;
-    if (usesNativePostgres(k)) {
+    if (usesNativePostgres(k) || usesGaussJdbc(k) || usesPostgresTableDesignJdbc(k)) {
         postgresIndexDefinition(o, ddl, k);
         return;
     }

@@ -32,6 +32,25 @@ void disambiguateForeignKeyName(TableObject &tobj,
 void disambiguatePlanForeignKeyNames(MigrationTaskPlan &plan, DatabaseKind targetKind);
 
 /**
+ * Reserves a relation/table name inside the schema-scoped index namespace so generated
+ * or renamed indexes cannot collide with tables/views in engines sharing pg_class / schema namespaces.
+ */
+void seedSchemaIndexNamespace(const QString &targetSchema,
+                              const QString &relationName,
+                              QHash<QString, QSet<QString>> &seenBySchema);
+
+/**
+ * Ensures schema-global uniqueness for secondary index names on targets where index names
+ * are scoped to the schema rather than the table (e.g. PostgreSQL, openGauss/Gauss, Oracle, Dameng, SQLite).
+ */
+void disambiguateIndexName(TableObject &tobj,
+                           const QString &tableName,
+                           const QString &targetSchema,
+                           DatabaseKind targetKind,
+                           QHash<QString, QSet<QString>> &seenBySchema,
+                           QStringList &notes);
+
+/**
  * Rewrites Oracle/Dameng hierarchical queries (START WITH ... CONNECT BY [NOCYCLE] PRIOR ...)
  * including LEVEL and SYS_CONNECT_BY_PATH(...) into ANSI WITH RECURSIVE CTEs for targets
  * that lack native CONNECT BY support.

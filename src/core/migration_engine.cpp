@@ -1,5 +1,6 @@
 #include "migration_engine_internal.hpp"
 #include "migration_procedural_lower.hpp"
+#include "migration_query_rewrite.hpp"
 #include "value_normalize.hpp"
 #include "quesail/er_model.hpp"
 
@@ -905,6 +906,14 @@ MigrationTaskPlan planMigrationTask(const ConnectionProfile &source, const QStri
             prefetchedSrcTables = er::prefetchTableDefinitionsByName(*srcDb, scopedSrc, effSrcSchema, srcNodes, cancel);
         }
 
+        QHash<QString, QSet<QString>> seenIdxNamesBySchema;
+        for (const auto &tpSeed : dtPlan.tables) {
+            const QString seedName = (objectConflict == ObjectConflictPolicy::Rename)
+                                         ? (tpSeed.sourceTable.object + QStringLiteral("_migrated"))
+                                         : tpSeed.sourceTable.object;
+            migration_qrw::seedSchemaIndexNamespace(plan.targetSchema, seedName, seenIdxNamesBySchema);
+        }
+
         for (auto &tp : dtPlan.tables) {
             if (cancel && cancel->load()) {
                 plan.cancelled = true;
@@ -1022,6 +1031,9 @@ MigrationTaskPlan planMigrationTask(const ConnectionProfile &source, const QStri
                 if (tobj.kind == TableObjectKind::ForeignKey) {
                     normalizeForeignKeyReferenceTarget(tobj, target.driver, plan.targetSchema,
                                                        scopedDst.database, objSrcQuals, Qt::CaseInsensitive);
+                } else if (tobj.kind == TableObjectKind::Index && !tobj.constraint) {
+                    migration_qrw::disambiguateIndexName(tobj, obj.targetName, plan.targetSchema,
+                                                         target.driver, seenIdxNamesBySchema, obj.conversionNotes);
                 }
             }
 

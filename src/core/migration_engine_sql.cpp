@@ -1956,7 +1956,7 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
     QHash<const MigrationObjectPlan *, QHash<QString, QString>> ownFoldedColMaps;
     QHash<const MigrationObjectPlan *, QHash<QString, QString>> previousColumnMaps;
     KnownMigratedObjects knownObjects;
-    QHash<QString, QSet<QString>> seenFkNamesBySchema;
+    QHash<QString, QSet<QString>> seenFkNamesBySchema, seenIdxNamesBySchema;
 
     for (auto &obj : plan.objects) {
         obj.targetName = computeAlignedObjectTargetName(obj, plan.objectConflict, casePolicy, target.driver);
@@ -1969,6 +1969,7 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
             continue;
 
         auto &tp = obj.tablePlan;
+        migration_qrw::seedSchemaIndexNamespace(effTargetSchema, obj.targetName, seenIdxNamesBySchema);
         tp.targetTable.kind = QStringLiteral("table");
         tp.targetTable.object = tp.targetTable.name = obj.targetName;
         if (isMySqlFamily(target.driver)) {
@@ -2166,6 +2167,7 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
                             !decision.ir.clustered)
                             tobj.method.clear();
                     }
+                    if (!tobj.constraint) migration_qrw::disambiguateIndexName(tobj, obj.targetName, effTargetSchema, target.driver, seenIdxNamesBySchema, obj.conversionNotes);
                 }
 
                 if (tobj.kind == TableObjectKind::ForeignKey) {

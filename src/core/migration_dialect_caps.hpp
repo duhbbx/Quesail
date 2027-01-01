@@ -48,6 +48,7 @@ struct MigrationDialectCapabilities {
     bool usesPlPgSqlProceduralFamily = false;
     bool usesTsqlProceduralFamily = false;
     bool constraintNamesCaseSensitive = true;
+    bool schemaScopedIndexNames = false;
 };
 
 MigrationDialectCapabilities capabilitiesFor(DatabaseKind kind);

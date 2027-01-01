@@ -947,6 +947,7 @@
     "目标库占用空间约为源库的 %1 倍": "El espacio ocupado por la base de datos de destino es aproximadamente %1 veces el de la base de datos de origen",
     "目标库可用存储容量检查": "Comprobación de capacidad de almacenamiento disponible de la base de datos de destino",
     "目标库同 Schema 下外键约束名大小写不敏感且全局唯一，已将重名外键 %1 自动重命名为 %2": "Los nombres de claves foráneas son únicos e insensibles a mayúsculas en el esquema destino; se renombró %1 a %2",
+    "目标库同 Schema 下索引名全局唯一，已将重名索引 %1 自动重命名为 %2": "Los nombres de índice deben ser únicos dentro del mismo esquema en la base de datos de destino; el índice duplicado %1 se renombró automáticamente a %2",
     "目标库字符集为 %1，完整兼容源库字符集 %2": "El juego de caracteres de la base de datos de destino es %1, totalmente compatible con el de la base de datos de origen %2",
     "目标库存在 %1 个未通过编译检查的函数/存储过程/视图/触发器。": "La base de datos de destino tiene %1 función(es)/procedimiento(s) almacenado(s)/vista(s)/disparador(es) que no pasaron la comprobación de compilación.",
     "目标库对 %1 缺少等价列存储物理索引能力，已按规则跳过并保留父表与数据；仅影响分析型查询性能，不影响数据完整性。": "La base de datos de destino carece de una capacidad equivalente de índice físico en columnas para %1; se omitió según las reglas conservando la tabla principal y los datos. Solo afecta al rendimiento de consultas analíticas, no a la integridad de los datos.",

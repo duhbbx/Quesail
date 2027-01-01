@@ -1861,7 +1861,7 @@ IndexStorageType classifyIndexStorageType(const QString &rawMethod, bool *cluste
         return IndexStorageType::FullText;
     }
     if (upper.isEmpty() ||
-        upper == QLatin1String("BTREE") ||
+        upper == QLatin1String("BTREE") || upper == QLatin1String("UBTREE") ||
         upper == QLatin1String("B-TREE") ||
         upper == QLatin1String("NORMAL") ||
         upper == QLatin1String("NONCLUSTERED") ||

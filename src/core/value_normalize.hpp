@@ -13,6 +13,8 @@
 #include <QTime>
 #include <QVariant>
 #include <cmath>
+#include <functional>
+#include <optional>
 
 namespace quesail::transfer_detail {
 
@@ -116,6 +118,75 @@ inline QVariant normalizeValueForTargetColumn(const QVariant &value,
     }
 
     return value;
+}
+
+inline bool isBooleanLikeColumnType(const QString &typeSql) {
+    const QString compact = typeSql.trimmed().toUpper().remove(QLatin1Char(' '));
+    return compact == QLatin1String("BOOLEAN") || compact == QLatin1String("BOOL") ||
+           compact == QLatin1String("BIT") || compact == QLatin1String("BIT(1)") ||
+           compact == QLatin1String("TINYINT(1)");
+}
+
+inline std::optional<bool> parseCanonicalBoolText(const QString &s, bool allowSingleCharTF) {
+    const QString norm = s.trimmed().toLower();
+    if (norm == QLatin1String("true") || norm == QLatin1String("1"))
+        return true;
+    if (norm == QLatin1String("false") || norm == QLatin1String("0"))
+        return false;
+    if (allowSingleCharTF) {
+        if (norm == QLatin1String("t"))
+            return true;
+        if (norm == QLatin1String("f"))
+            return false;
+    }
+    return std::nullopt;
+}
+
+inline bool compareNormalizedSampleValues(const QVariant &a, const QVariant &b,
+                                          const QString &srcType, const QString &dstType,
+                                          const std::function<QString(const QString &)> &normalizeTs) {
+    if ((!a.isValid() || a.isNull()) && (!b.isValid() || b.isNull()))
+        return true;
+    if ((!a.isValid() || a.isNull()) != (!b.isValid() || b.isNull()))
+        return false;
+    if (a == b)
+        return true;
+    auto normStr = [&](const QVariant &v) -> QString {
+        if (v.userType() == QMetaType::Bool)
+            return v.toBool() ? QStringLiteral("1") : QStringLiteral("0");
+        if (v.userType() == QMetaType::QDateTime)
+            return normalizeTs(v.toDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")));
+        if (v.userType() == QMetaType::QDate)
+            return v.toDate().toString(QStringLiteral("yyyy-MM-dd"));
+        if (v.userType() == QMetaType::QTime)
+            return normalizeTs(v.toTime().toString(QStringLiteral("HH:mm:ss.zzz")));
+        if (v.userType() == QMetaType::QByteArray)
+            return QString::fromLatin1(v.toByteArray().toHex());
+        return normalizeTs(v.toString());
+    };
+    const QString sa = normStr(a);
+    const QString sb = normStr(b);
+    if (sa == sb)
+        return true;
+    if (a.userType() == QMetaType::Bool || b.userType() == QMetaType::Bool ||
+        isBooleanLikeColumnType(srcType) || isBooleanLikeColumnType(dstType)) {
+        const auto ba = parseCanonicalBoolText(sa, true);
+        const auto bb = parseCanonicalBoolText(sb, true);
+        if (ba && bb)
+            return *ba == *bb;
+    }
+    bool okA = false, okB = false;
+    const double da = sa.toDouble(&okA);
+    const double db = sb.toDouble(&okB);
+    if (okA && okB)
+        return std::abs(da - db) <= 1e-9 * qMax(1.0, qMax(std::abs(da), std::abs(db)));
+    if ((sa.compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0 && sb == QLatin1String("1")) ||
+        (sa.compare(QStringLiteral("false"), Qt::CaseInsensitive) == 0 && sb == QLatin1String("0")) ||
+        (sb.compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0 && sa == QLatin1String("1")) ||
+        (sb.compare(QStringLiteral("false"), Qt::CaseInsensitive) == 0 && sa == QLatin1String("0"))) {
+        return true;
+    }
+    return false;
 }
 
 } // namespace quesail::transfer_detail

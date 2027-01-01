@@ -24,6 +24,11 @@ void escalateStatus(DdlConversionStatus &status, DdlConversionStatus next) {
 }
 
 int maxConstraintIdentLength(DatabaseKind targetKind) {
+    if (usesPostgresCompatibleSql(targetKind) || usesPostgresCatalogDdl(targetKind) ||
+        usesGaussCatalog(targetKind) || targetKind == DatabaseKind::Kingbase ||
+        targetKind == DatabaseKind::UxDb) {
+        return 63;
+    }
     return isMySqlFamily(targetKind) ? 64 : 128;
 }
 
@@ -236,6 +241,65 @@ void disambiguatePlanForeignKeyNames(MigrationTaskPlan &plan, DatabaseKind targe
                                        obj.conversionNotes, obj.conversionStatus, obj.manuallyEdited);
         }
     }
+}
+
+void seedSchemaIndexNamespace(const QString &targetSchema,
+                              const QString &relationName,
+                              QHash<QString, QSet<QString>> &seenBySchema) {
+    const QString rel = relationName.trimmed();
+    if (rel.isEmpty())
+        return;
+    seenBySchema[targetSchema.trimmed().toCaseFolded()].insert(rel.toCaseFolded());
+}
+
+void disambiguateIndexName(TableObject &tobj,
+                           const QString &tableName,
+                           const QString &targetSchema,
+                           DatabaseKind targetKind,
+                           QHash<QString, QSet<QString>> &seenBySchema,
+                           QStringList &notes) {
+    if (tobj.kind != TableObjectKind::Index || tobj.constraint)
+        return;
+    if (!migration_caps::capabilitiesFor(targetKind).schemaScopedIndexNames)
+        return;
+    const QString orig = tobj.name.trimmed();
+    if (orig.isEmpty())
+        return;
+
+    const QString schemaKey = targetSchema.trimmed().toCaseFolded();
+    QSet<QString> &used = seenBySchema[schemaKey];
+    const QString folded = orig.toCaseFolded();
+    if (!used.contains(folded)) {
+        used.insert(folded);
+        return;
+    }
+
+    if (tobj.originalName.trimmed().isEmpty())
+        tobj.originalName = orig;
+
+    const int maxLen = maxConstraintIdentLength(targetKind);
+    const QString tblPrefix = tableName.trimmed();
+    const QString preferredBase = tblPrefix.isEmpty() ? orig : (tblPrefix + QLatin1Char('_') + orig);
+
+    QString candidate = preferredBase.left(qMax(1, maxLen));
+    if (used.contains(candidate.toCaseFolded())) {
+        candidate.clear();
+        for (int seq = 2; seq < 10000; ++seq) {
+            const QString suffix = QStringLiteral("_%1").arg(seq);
+            const QString trial = preferredBase.left(qMax(1, maxLen - suffix.size())) + suffix;
+            if (!used.contains(trial.toCaseFolded())) {
+                candidate = trial;
+                break;
+            }
+        }
+    }
+    if (candidate.isEmpty())
+        return;
+    used.insert(candidate.toCaseFolded());
+    tobj.name = candidate;
+    addUniqueNote(notes, quesail::trText(
+        QStringLiteral("目标库同 Schema 下索引名全局唯一，已将重名索引 %1 自动重命名为 %2"))
+        .arg(orig, candidate));
 }
 
 QString rewriteConnectByToRecursiveCte(const QString &querySql,

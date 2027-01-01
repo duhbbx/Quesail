@@ -947,6 +947,7 @@
     "目标库占用空间约为源库的 %1 倍": "Target database space usage is approximately %1 times that of the source database",
     "目标库可用存储容量检查": "Target Database Available Storage Capacity Check",
     "目标库同 Schema 下外键约束名大小写不敏感且全局唯一，已将重名外键 %1 自动重命名为 %2": "Foreign key constraint names are case-insensitive and schema-global on target; renamed duplicate FK %1 to %2",
+    "目标库同 Schema 下索引名全局唯一，已将重名索引 %1 自动重命名为 %2": "Index names must be unique within the same schema in the target database; duplicate index %1 was automatically renamed to %2",
     "目标库字符集为 %1，完整兼容源库字符集 %2": "Target database character set is %1, fully compatible with source database character set %2",
     "目标库存在 %1 个未通过编译检查的函数/存储过程/视图/触发器。": "The target database has %1 function(s)/stored procedure(s)/view(s)/trigger(s) that failed compilation checks.",
     "目标库对 %1 缺少等价列存储物理索引能力，已按规则跳过并保留父表与数据；仅影响分析型查询性能，不影响数据完整性。": "The target database lacks equivalent columnar physical index capability for %1; skipped per rules while preserving the parent table and data. Only analytical query performance is affected, not data integrity.",

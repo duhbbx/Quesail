@@ -731,6 +731,10 @@ MigrationDialectCapabilities capabilitiesFor(DatabaseKind kind) {
     caps.usesPlPgSqlProceduralFamily = usesPostgresStyleDdl(kind);
     caps.usesTsqlProceduralFamily = (kind == K::SQLServer);
     caps.constraintNamesCaseSensitive = !isMySqlFamily(kind);
+    caps.schemaScopedIndexNames = usesPostgresStyleDdl(kind) || usesOracleStyleDdl(kind) ||
+                                  isSqliteFamily(kind) || isH2Family(kind) ||
+                                  kind == K::HsqlDb || kind == K::Derby ||
+                                  kind == K::Firebird || kind == K::SapHana;
     return caps;
 }
 

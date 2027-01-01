@@ -1,4 +1,5 @@
 #include "migration_engine_internal.hpp"
+#include "value_normalize.hpp"
 
 namespace quesail {
 namespace migration_detail {
@@ -35,41 +36,7 @@ QString normalizeTimestampLikeString(const QString &raw) {
 
 
 bool compareNormalizedVariants(const QVariant &a, const QVariant &b) {
-    if ((!a.isValid() || a.isNull()) && (!b.isValid() || b.isNull()))
-        return true;
-    if ((!a.isValid() || a.isNull()) != (!b.isValid() || b.isNull()))
-        return false;
-    if (a == b)
-        return true;
-    auto normStr = [](const QVariant &v) -> QString {
-        if (v.userType() == QMetaType::Bool)
-            return v.toBool() ? QStringLiteral("1") : QStringLiteral("0");
-        if (v.userType() == QMetaType::QDateTime)
-            return normalizeTimestampLikeString(v.toDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")));
-        if (v.userType() == QMetaType::QDate)
-            return v.toDate().toString(QStringLiteral("yyyy-MM-dd"));
-        if (v.userType() == QMetaType::QTime)
-            return normalizeTimestampLikeString(v.toTime().toString(QStringLiteral("HH:mm:ss.zzz")));
-        if (v.userType() == QMetaType::QByteArray)
-            return QString::fromLatin1(v.toByteArray().toHex());
-        return normalizeTimestampLikeString(v.toString());
-    };
-    const QString sa = normStr(a);
-    const QString sb = normStr(b);
-    if (sa == sb)
-        return true;
-    bool okA = false, okB = false;
-    const double da = sa.toDouble(&okA);
-    const double db = sb.toDouble(&okB);
-    if (okA && okB)
-        return std::abs(da - db) <= 1e-9 * qMax(1.0, qMax(std::abs(da), std::abs(db)));
-    if ((sa.compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0 && sb == QLatin1String("1")) ||
-        (sa.compare(QStringLiteral("false"), Qt::CaseInsensitive) == 0 && sb == QLatin1String("0")) ||
-        (sb.compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0 && sa == QLatin1String("1")) ||
-        (sb.compare(QStringLiteral("false"), Qt::CaseInsensitive) == 0 && sa == QLatin1String("0"))) {
-        return true;
-    }
-    return false;
+    return transfer_detail::compareNormalizedSampleValues(a, b, {}, {}, normalizeTimestampLikeString);
 }
 
 
@@ -342,7 +309,11 @@ PostMigrationVerification runPostMigrationVerification(const ConnectionProfile &
                                 const auto &dRow = dstRowRes.rows.front();
                                 bool rowMatch = true;
                                 for (int c = 0; c < srcCols.size(); ++c) {
-                                    if (!compareNormalizedVariants(sRow.value(c), dRow.value(c))) {
+                                    if (!transfer_detail::compareNormalizedSampleValues(
+                                            sRow.value(c), dRow.value(c),
+                                            resolvedCols.srcColTypes.value(c),
+                                            resolvedCols.dstColTypes.value(c),
+                                            normalizeTimestampLikeString)) {
                                         rowMatch = false;
                                         const QString srcColName = resolvedCols.srcColNames.value(c);
                                         const QString srcColType = resolvedCols.srcColTypes.value(c);
