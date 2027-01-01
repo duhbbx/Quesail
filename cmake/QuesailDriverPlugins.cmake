@@ -50,6 +50,7 @@ function(quesail_add_driver_plugin target_name output_dir manifest_in)
 endfunction()
 
 set(_quesail_built_plugins "")
+set(_quesail_built_plugin_manifests "")
 
 if(QUESAIL_POSTGRES_PLUGIN_ENABLED)
     set(_quesail_pg_plugin_libs PostgreSQL::PostgreSQL ${QUESAIL_QT}::Network)
@@ -66,6 +67,7 @@ if(QUESAIL_POSTGRES_PLUGIN_ENABLED)
         DEFS QUESAIL_HAS_POSTGRES=1
         LIBS ${_quesail_pg_plugin_libs})
     list(APPEND _quesail_built_plugins quesail_driver_postgres)
+    list(APPEND _quesail_built_plugin_manifests "${QUESAIL_DRIVER_PLUGINS_DIR}/postgres.driver.json")
 endif()
 
 if(QUESAIL_MYSQL_PLUGIN_ENABLED)
@@ -89,6 +91,7 @@ if(QUESAIL_MYSQL_PLUGIN_ENABLED)
         DEFS QUESAIL_HAS_MYSQL=1 ${QUESAIL_MYSQL_PLUGIN_DEFS}
         LIBS ${_quesail_my_plugin_libs})
     list(APPEND _quesail_built_plugins quesail_driver_mysql)
+    list(APPEND _quesail_built_plugin_manifests "${QUESAIL_DRIVER_PLUGINS_DIR}/mysql.driver.json")
 endif()
 
 if(QUESAIL_ODBC_PLUGIN_ENABLED)
@@ -101,6 +104,7 @@ if(QUESAIL_ODBC_PLUGIN_ENABLED)
             src/drivers/sqlserver.cpp
         LIBS ODBC::ODBC)
     list(APPEND _quesail_built_plugins quesail_driver_odbc)
+    list(APPEND _quesail_built_plugin_manifests "${QUESAIL_DRIVER_PLUGINS_DIR}/odbc.driver.json")
 endif()
 
 if(QUESAIL_REDIS_PLUGIN_ENABLED)
@@ -117,6 +121,7 @@ if(QUESAIL_REDIS_PLUGIN_ENABLED)
             src/drivers/redis.cpp
         LIBS ${_quesail_redis_plugin_libs})
     list(APPEND _quesail_built_plugins quesail_driver_redis)
+    list(APPEND _quesail_built_plugin_manifests "${QUESAIL_DRIVER_PLUGINS_DIR}/redis.driver.json")
 endif()
 
 if(QUESAIL_ORACLE_PLUGIN_ENABLED)
@@ -134,7 +139,11 @@ if(QUESAIL_ORACLE_PLUGIN_ENABLED)
         DEFS QUESAIL_HAS_ORACLE=1
         LIBS ${_quesail_oracle_plugin_libs})
     list(APPEND _quesail_built_plugins quesail_driver_oracle)
+    list(APPEND _quesail_built_plugin_manifests "${QUESAIL_DRIVER_PLUGINS_DIR}/oracle.driver.json")
 endif()
+
+set(QUESAIL_BUILT_DRIVER_PLUGINS ${_quesail_built_plugins})
+set(QUESAIL_BUILT_DRIVER_MANIFESTS ${_quesail_built_plugin_manifests})
 
 if(_quesail_built_plugins)
     add_custom_target(quesail_driver_plugins ALL DEPENDS ${_quesail_built_plugins})
