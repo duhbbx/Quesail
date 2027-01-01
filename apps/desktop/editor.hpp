@@ -74,8 +74,6 @@ class SqlReadOnlyView final : public SqlTextView {
 public:
     enum class DdlDisplayMode { Raw, Formatted };
     explicit SqlReadOnlyView(QWidget* parent=nullptr);
-    static DdlDisplayMode defaultDisplayMode();
-    static void setDefaultDisplayMode(DdlDisplayMode mode);
     DdlDisplayMode displayMode() const { return displayMode_; }
     void setDisplayMode(DdlDisplayMode mode);
     QString sourceSql() const { return sourceSql_; }
@@ -106,7 +104,7 @@ private:
     QString formattedSql_;
     quint64 formatContext_ = 0;
     DdlDisplayMode displayMode_ = DdlDisplayMode::Raw;
-    bool formattingEnabled_ = true, formatting_ = false, hasFormattedSql_ = false, autoFormatOnSource_ = false;
+    bool formattingEnabled_ = true, formatting_ = false, hasFormattedSql_ = false;
 };
 
 class SqlEditor : public SqlTextView {

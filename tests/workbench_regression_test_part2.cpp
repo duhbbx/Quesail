@@ -1764,7 +1764,6 @@ void WorkbenchRegressionTest::testSprintNFilterDefaultsInlineCommentsDdlModeHigh
     struct SettingsRestorer {
         const QVariant savedFilter = QSettings().value(QStringLiteral("dataPane/defaultFilterOperator"));
         const QVariant savedInlineComments = QSettings().value(QStringLiteral("tablePane/inlineColumnComments"));
-        const QVariant savedDdlMode = QSettings().value(QStringLiteral("sqlPreview/defaultDisplayMode"));
         ~SettingsRestorer() {
             auto restore = [](const QString &key, const QVariant &val) {
                 if (val.isValid())
@@ -1774,7 +1773,6 @@ void WorkbenchRegressionTest::testSprintNFilterDefaultsInlineCommentsDdlModeHigh
             };
             restore(QStringLiteral("dataPane/defaultFilterOperator"), savedFilter);
             restore(QStringLiteral("tablePane/inlineColumnComments"), savedInlineComments);
-            restore(QStringLiteral("sqlPreview/defaultDisplayMode"), savedDdlMode);
         }
     } settingsGuard;
 
@@ -1852,13 +1850,8 @@ void WorkbenchRegressionTest::testSprintNFilterDefaultsInlineCommentsDdlModeHigh
         QVERIFY(inlineBtn->isCheckable());
     }
 
-    // 3. SqlReadOnlyView DDL display mode toggle & persisted default (#16751)
+    // 3. SqlReadOnlyView DDL display mode toggle (#16751)
     {
-        SqlReadOnlyView::setDefaultDisplayMode(SqlReadOnlyView::DdlDisplayMode::Formatted);
-        QCOMPARE(SqlReadOnlyView::defaultDisplayMode(), SqlReadOnlyView::DdlDisplayMode::Formatted);
-        SqlReadOnlyView::setDefaultDisplayMode(SqlReadOnlyView::DdlDisplayMode::Raw);
-        QCOMPARE(SqlReadOnlyView::defaultDisplayMode(), SqlReadOnlyView::DdlDisplayMode::Raw);
-
         auto *view = new SqlReadOnlyView;
         view->setDatabaseKind(quesail::DatabaseKind::MySQL);
         const QString rawSql = QStringLiteral("create table t(id int,name varchar(32));");
@@ -1870,7 +1863,7 @@ void WorkbenchRegressionTest::testSprintNFilterDefaultsInlineCommentsDdlModeHigh
         QScopedPointer<QWidget> panel(view->withActions(true));
         QVERIFY(panel->findChild<QToolButton *>(QStringLiteral("sqlPreviewRawMode")) != nullptr);
         QVERIFY(panel->findChild<QToolButton *>(QStringLiteral("formatSqlPreview")) != nullptr);
-        QVERIFY(panel->findChild<QToolButton *>(QStringLiteral("sqlPreviewSetDefaultMode")) != nullptr);
+        QVERIFY(panel->findChild<QToolButton *>(QStringLiteral("sqlPreviewSetDefaultMode")) == nullptr);
     }
 
     // 4. Separate highlight colors for schema qualifiers and table aliases (#16599)

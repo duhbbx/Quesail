@@ -974,9 +974,7 @@ QString logCopyTextAt(const QTextBlock &block) {
 }
 
 SqlReadOnlyView::SqlReadOnlyView(QWidget* parent)
-    : SqlTextView(parent), highlighter_(new SqlHighlighter(document())),
-      displayMode_(defaultDisplayMode()),
-      autoFormatOnSource_(displayMode_ == DdlDisplayMode::Formatted) {
+    : SqlTextView(parent), highlighter_(new SqlHighlighter(document())) {
   setSqlTextStyle(this);
   setReadOnly(true);
 }
@@ -998,8 +996,6 @@ void SqlReadOnlyView::setDialect(quesail::sql::compiler::Dialect dialect) {
   ++formatContext_;
   highlighter_->setDialect(dialect);
   emit formatAvailabilityChanged();
-  if (autoFormatOnSource_ && !sourceSql_.isEmpty() && canFormat())
-    formatSql();
 }
 void SqlReadOnlyView::setDatabaseKind(quesail::DatabaseKind kind) {
   const auto extension = quesail::compilerExtensionFor(kind);
@@ -1014,8 +1010,6 @@ void SqlReadOnlyView::setDatabaseKind(quesail::DatabaseKind kind) {
   highlighter_->setDialect(dialect_, extension_);
   ++formatContext_;
   emit formatAvailabilityChanged();
-  if (autoFormatOnSource_ && !sourceSql_.isEmpty() && canFormat())
-    formatSql();
 }
 void SqlReadOnlyView::setSourceSql(const QString &sql) {
   if (sourceSql_ == sql)
@@ -1025,15 +1019,12 @@ void SqlReadOnlyView::setSourceSql(const QString &sql) {
   hasFormattedSql_ = false;
   formatting_ = false;
   ++formatContext_;
-  const auto nextMode = autoFormatOnSource_ ? DdlDisplayMode::Formatted : DdlDisplayMode::Raw;
-  const bool modeChanged = (displayMode_ != nextMode);
-  displayMode_ = nextMode;
+  const bool modeChanged = (displayMode_ != DdlDisplayMode::Raw);
+  displayMode_ = DdlDisplayMode::Raw;
   setPlainText(sourceSql_);
   emit formatAvailabilityChanged();
   if (modeChanged)
     emit displayModeChanged(displayMode_);
-  if (autoFormatOnSource_ && canFormat())
-    formatSql();
 }
 SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
     : SqlTextView(parent), highlighter_(new SqlHighlighter(document(), false, this)),

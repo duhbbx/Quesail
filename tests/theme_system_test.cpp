@@ -1128,20 +1128,20 @@ void ThemeSystemTest::enUsRuntimeNoUntranslatedCjk() {
     collectCjkViolations(&msgDlg, QStringLiteral("MessageDialog"), violations);
     msgDlg.close();
 
-    // Verify SqlReadOnlyView default-mode status, TablePane column buttons, TableTaskDialog dictionary prompt, and data generation rules under en_US.
+    // Verify SqlReadOnlyView mode buttons, TablePane column buttons, TableTaskDialog dictionary prompt, and data generation rules under en_US.
     auto *readonlyPreview = new SqlReadOnlyView;
     readonlyPreview->setDatabaseKind(DatabaseKind::PostgreSQL);
     readonlyPreview->setSourceSql(QStringLiteral("SELECT 1;"));
     QScopedPointer<QWidget> previewPanel(readonlyPreview->withActions());
     previewPanel->show();
     QCoreApplication::processEvents();
-    readonlyPreview->setDisplayMode(SqlReadOnlyView::DdlDisplayMode::Formatted);
-    if (auto *setDefaultBtn = previewPanel->findChild<QToolButton *>(QStringLiteral("sqlPreviewSetDefaultMode")))
-        setDefaultBtn->click();
-    auto *previewStatus = previewPanel->findChild<QLabel *>(QStringLiteral("sqlPreviewStatus"));
-    QVERIFY(previewStatus);
-    QVERIFY(!hasCjkChar(previewStatus->text()));
-    QVERIFY(previewStatus->text().contains(QStringLiteral("Format")));
+    QVERIFY(previewPanel->findChild<QToolButton *>(QStringLiteral("sqlPreviewSetDefaultMode")) == nullptr);
+    auto *rawBtn = previewPanel->findChild<QToolButton *>(QStringLiteral("sqlPreviewRawMode"));
+    auto *formatBtn = previewPanel->findChild<QToolButton *>(QStringLiteral("formatSqlPreview"));
+    QVERIFY(rawBtn && formatBtn);
+    QVERIFY(!hasCjkChar(rawBtn->text()));
+    QVERIFY(!hasCjkChar(formatBtn->text()));
+    QVERIFY(formatBtn->text().contains(QStringLiteral("Format")));
     collectCjkViolations(previewPanel.data(), QStringLiteral("SqlReadOnlyView"), violations);
     previewPanel->close();
 

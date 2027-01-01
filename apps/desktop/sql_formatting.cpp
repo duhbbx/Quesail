@@ -1,4 +1,3 @@
-#include <QSettings>
 #include "export_paths.hpp"
 #include "quesail/operation_timing.hpp"
 #include "quesail/local_store.hpp"
@@ -232,16 +231,6 @@ bool SqlReadOnlyView::canFormat() const {
   return formattingEnabled_ && !formatting_ && (!sourceSql_.isEmpty() || !document()->isEmpty());
 }
 
-SqlReadOnlyView::DdlDisplayMode SqlReadOnlyView::defaultDisplayMode() {
-  const QString raw = QSettings().value(QStringLiteral("sqlPreview/defaultDisplayMode"), QStringLiteral("raw")).toString();
-  return raw == QLatin1String("formatted") ? DdlDisplayMode::Formatted : DdlDisplayMode::Raw;
-}
-
-void SqlReadOnlyView::setDefaultDisplayMode(DdlDisplayMode mode) {
-  QSettings().setValue(QStringLiteral("sqlPreview/defaultDisplayMode"),
-                       mode == DdlDisplayMode::Formatted ? QStringLiteral("formatted") : QStringLiteral("raw"));
-}
-
 void SqlReadOnlyView::setDisplayMode(DdlDisplayMode mode) {
   const bool changed = (displayMode_ != mode);
   displayMode_ = mode;
@@ -291,10 +280,6 @@ QWidget *SqlReadOnlyView::withActions(bool showCopy) {
   toolbar->addWidget(format);
   connect(format, &QToolButton::clicked, this, [this] { setDisplayMode(DdlDisplayMode::Formatted); });
 
-  auto *setDefaultBtn = new quesail::ui::Button("设为默认", "sqlPreviewSetDefaultMode");
-  setDefaultBtn->setToolTip("将当前 DDL 显示方式设为新标签页的默认值");
-  toolbar->addWidget(setDefaultBtn);
-
   auto *foldAllBtn = new quesail::ui::Button("全部折叠", "sqlPreviewFoldAll");
   auto *unfoldAllBtn = new quesail::ui::Button("全部展开", "sqlPreviewUnfoldAll");
   toolbar->addWidget(foldAllBtn);
@@ -322,12 +307,6 @@ QWidget *SqlReadOnlyView::withActions(bool showCopy) {
   toolbar->addWidget(status, 1);
   connect(this, &SqlReadOnlyView::formatStatusChanged, status, &QLabel::setText);
   connect(this, &QPlainTextEdit::textChanged, status, &QLabel::clear);
-  connect(setDefaultBtn, &QToolButton::clicked, this, [this, status] {
-    setDefaultDisplayMode(displayMode_);
-    autoFormatOnSource_ = (displayMode_ == DdlDisplayMode::Formatted);
-    status->setText(quesail::trText(QStringLiteral("已将%1设为默认 DDL 显示方式"))
-        .arg(quesail::trText(displayMode_ == DdlDisplayMode::Formatted ? QStringLiteral("格式化") : QStringLiteral("原始"))));
-  });
   const auto syncModeButtons = [this, rawBtn, format] {
     const QSignalBlocker b1(rawBtn), b2(format);
     rawBtn->setChecked(displayMode_ == DdlDisplayMode::Raw);
