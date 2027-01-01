@@ -15,6 +15,7 @@ public:
     explicit TopUtilityToolbar(QWidget *parent = nullptr);
 
     void setUpdateBadge(int readyCount, int availableCount);
+    void setNavigationSidebarActive(bool active);
     void setTasksActive(bool active, int activeCount = 0);
     void setQueryLibraryActive(bool active);
     void setScriptRepoActive(bool active);
@@ -26,6 +27,7 @@ public:
 
 signals:
     void updateRequested();
+    void navigationSidebarRequested();
     void tasksRequested();
     void queryLibraryRequested();
     void scriptRepoRequested();
@@ -50,6 +52,7 @@ private:
     int activeTaskCount_ = 0;
 
     QToolButton *updateBtn_ = nullptr;
+    QToolButton *navSidebarBtn_ = nullptr;
     QToolButton *tasksBtn_ = nullptr;
     QToolButton *queryLibraryBtn_ = nullptr;
     QToolButton *scriptRepoBtn_ = nullptr;

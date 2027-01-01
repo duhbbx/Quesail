@@ -28,6 +28,7 @@ class WorkspaceTabs final : public QTabWidget {
 public:
     explicit WorkspaceTabs(QWidget* parent = nullptr);
     void applyPreferences(const WorkspaceTabSettings& settings);
+    void setNavigationSidebarVisible(bool visible);
     void setConnectionNameResolver(std::function<QString(const QWidget*)> resolver);
     static QString formatTabTitleWithConnectionPrefix(const QString& title, const QString& connectionName, bool enabled);
     static QString formatConnectionPrefixLabel(const QString& connectionName, const QString& userName, bool includeUser);
@@ -54,6 +55,7 @@ public:
 
 signals:
     void newQueryRequested();
+    void expandNavigationRequested();
     void tabRenamed(int index, const QString& newBaseTitle);
 
 protected:
@@ -79,6 +81,7 @@ private:
     QWidget* leftTools_;
     QWidget* rightTools_;
     QToolButton* newQuery_;
+    QToolButton* expandNavigation_ = nullptr;
     QToolButton* overflow_;
     QToolButton* tabFilterButton_ = nullptr;
     QLineEdit* tabFilterInput_ = nullptr;
@@ -91,6 +94,7 @@ private:
     QPointer<QWidget> renameTargetPane_;
     qulonglong clock_ = 0;
     bool layoutPending_ = false;
+    bool navigationSidebarVisible_ = true;
     bool restoring_ = false;
     bool pickerAllTabs_ = true;
     bool renameHadUnsavedSuffix_ = false;

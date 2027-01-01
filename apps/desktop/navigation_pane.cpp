@@ -1059,6 +1059,11 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
     collapse->setAccessibleName("收起");
     collapse->setToolTip("折叠全部导航节点");
     navQuickBtns->addWidget(collapse);
+    auto *collapsePanel = new quesail::ui::Button({}, "collapseNavigationPanel", quesail::ui::QuickActionIcon::Sidebar, this);
+    collapsePanel->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    collapsePanel->setAccessibleName("收起左侧导航面板");
+    collapsePanel->setToolTip("收起左侧导航面板 (Ctrl+B)");
+    navQuickBtns->addWidget(collapsePanel);
     searchRow->addLayout(navQuickBtns);
     layout->addLayout(searchRow);
     updateSearchOptionsUi();
@@ -1112,6 +1117,7 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
         else
             tree_->collapseAll();
     });
+    connect(collapsePanel, &QToolButton::clicked, this, &NavigationPane::collapsePanelRequested);
     connect(search_, &QLineEdit::textChanged, this, [this] {
         const bool active = !search_->text().trimmed().isEmpty();
         search_->setProperty("filterActive", active);

@@ -298,6 +298,13 @@ WorkspaceTabs::WorkspaceTabs(QWidget* parent) : QTabWidget(parent) {
     }
     setCornerWidget(leftTools_, Qt::TopLeftCorner);
     setCornerWidget(rightTools_, Qt::TopRightCorner);
+    expandNavigation_ = new Button({}, "expandNavigationPanel", QuickActionIcon::Sidebar, leftTools_);
+    expandNavigation_->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    expandNavigation_->setAccessibleName("展开左侧导航面板");
+    expandNavigation_->setToolTip("展开左侧导航面板 (Ctrl+B)");
+    static_cast<QHBoxLayout*>(leftTools_->layout())->addWidget(expandNavigation_);
+    expandNavigation_->hide();
+    connect(expandNavigation_, &QToolButton::clicked, this, &WorkspaceTabs::expandNavigationRequested);
     newQuery_ = new Button("新建查询", "workspaceNewTab", QuickActionIcon::NewQuery);
     newQuery_->setToolButtonStyle(Qt::ToolButtonIconOnly);
     newQuery_->setAccessibleName("新建查询");
@@ -359,10 +366,20 @@ void WorkspaceTabs::applyPreferences(const WorkspaceTabSettings& settings) {
     leftTools_->layout()->removeWidget(newQuery_);
     rightTools_->layout()->removeWidget(newQuery_);
     auto* controls = settings_.newButtonOnLeft ? leftTools_ : rightTools_;
-    static_cast<QHBoxLayout*>(controls->layout())->insertWidget(0, newQuery_);
-    leftTools_->setVisible(settings_.newButtonOnLeft);
+    static_cast<QHBoxLayout*>(controls->layout())->insertWidget(
+        settings_.newButtonOnLeft && expandNavigation_ ? 1 : 0, newQuery_);
+    leftTools_->setVisible(settings_.newButtonOnLeft || !navigationSidebarVisible_);
     newQuery_->show();
     refreshAllTabTitles();
+    scheduleLayout();
+}
+
+void WorkspaceTabs::setNavigationSidebarVisible(bool visible) {
+    navigationSidebarVisible_ = visible;
+    if (expandNavigation_)
+        expandNavigation_->setVisible(!visible);
+    if (leftTools_)
+        leftTools_->setVisible(settings_.newButtonOnLeft || !visible);
     scheduleLayout();
 }
 
@@ -808,9 +825,9 @@ void WorkspaceTabs::fitTabs() {
     addRightTool(tabFilterButton_);
     if (rightVisibleCount > 1)
         rightControlsWidth += spacing * (rightVisibleCount - 1);
-    const int controlsWidth = settings_.newButtonOnLeft
-        ? (leftTools_->sizeHint().width() + rightControlsWidth)
-        : rightControlsWidth;
+    const int leftControlsWidth = (leftTools_ && !leftTools_->isHidden())
+        ? leftTools_->sizeHint().width() : 0;
+    const int controlsWidth = leftControlsWidth + rightControlsWidth;
     int remaining = contentsRect().width() - controlsWidth - margins.left() - margins.right() - 8;
     const QString activeFilter = tabFilterText_.trimmed();
     QList<int> candidates;

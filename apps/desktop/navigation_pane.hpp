@@ -172,6 +172,7 @@ class NavigationPane final : public QWidget {
     bool navigationRestoreActive() const;
 
   signals:
+    void collapsePanelRequested();
     void selectionChanged();
     void sshRequested(const QString &id);
     void infraNodeRequested(const QString &profileId, const quesail::CatalogNode &node);

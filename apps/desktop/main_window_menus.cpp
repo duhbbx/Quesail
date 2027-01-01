@@ -1275,8 +1275,7 @@ void MainWindow::setupMenus() {
     connect(edit, &QMenu::aboutToShow, this, commandActions); commandActions();
     auto *view = addTopMenu("视图");
     auto *sidebar = addIconAction(*view, Icon::Sidebar, "连接资源");
-    sidebar->setObjectName("menuConnectionResources"); sidebar->setCheckable(true); sidebar->setChecked(true);
-    connect(sidebar, &QAction::toggled, this, [this](bool visible) { if (auto *s = findChild<QSplitter *>(QStringLiteral("workspaceSplitter"))) quesail::ui::animateSplitterPane(s, s->indexOf(navigation_), visible, 260); else navigation_->setVisible(visible); });
+    sidebar->setObjectName("menuConnectionResources"); sidebar->setCheckable(true); sidebar->setChecked(true); sidebar->setShortcut(QKeySequence(QStringLiteral("Ctrl+B")));
     refreshAction_ = addIconAction(*view, Icon::Refresh, "刷新选中对象", this, [this] {
         navigation_->expandCatalog(navigation_->currentItem(), true);
     });

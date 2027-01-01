@@ -22,6 +22,7 @@ namespace {
 
 enum class UtilityGlyph {
     Update,
+    SidebarLeft,
     Tasks,
     QueryLibrary,
     ScriptRepo,
@@ -80,6 +81,16 @@ QPixmap renderUtilityGlyph(UtilityGlyph glyph, const QColor &color, int sizePx =
         p.drawLine(QPointF(12.0, 11.5), QPointF(12.0, 19.5));
         p.drawLine(QPointF(9.0, 16.8), QPointF(12.0, 19.8));
         p.drawLine(QPointF(15.0, 16.8), QPointF(12.0, 19.8));
+        break;
+    }
+    case UtilityGlyph::SidebarLeft: {
+        // Window with left navigation sidebar
+        QPainterPath frame;
+        frame.addRoundedRect(QRectF(3.5, 4.5, 17.0, 15.0), 2.4, 2.4);
+        p.drawPath(frame);
+        p.drawLine(QPointF(9.0, 4.5), QPointF(9.0, 19.5));
+        p.drawLine(QPointF(5.4, 8.5), QPointF(7.3, 8.5));
+        p.drawLine(QPointF(5.4, 11.5), QPointF(7.3, 11.5));
         break;
     }
     case UtilityGlyph::Tasks: {
@@ -357,6 +368,7 @@ TopUtilityToolbar::TopUtilityToolbar(QWidget *parent)
     updateBtn_->setFixedHeight(28);
     updateBtn_->setIconSize(QSize(16, 16));
 
+    navSidebarBtn_ = addBtn(UtilityGlyph::SidebarLeft, QStringLiteral("utilityNavSidebarButton"));
     tasksBtn_ = addBtn(UtilityGlyph::Tasks, QStringLiteral("utilityTasksButton"));
     queryLibraryBtn_ = addBtn(UtilityGlyph::QueryLibrary, QStringLiteral("utilityQueryLibraryButton"));
     scriptRepoBtn_ = addBtn(UtilityGlyph::ScriptRepo, QStringLiteral("utilityScriptRepoButton"));
@@ -368,6 +380,7 @@ TopUtilityToolbar::TopUtilityToolbar(QWidget *parent)
     settingsBtn_ = addBtn(UtilityGlyph::Settings, QStringLiteral("utilitySettingsButton"));
 
     connect(updateBtn_, &QToolButton::clicked, this, &TopUtilityToolbar::updateRequested);
+    connect(navSidebarBtn_, &QToolButton::clicked, this, &TopUtilityToolbar::navigationSidebarRequested);
     connect(tasksBtn_, &QToolButton::clicked, this, &TopUtilityToolbar::tasksRequested);
     connect(queryLibraryBtn_, &QToolButton::clicked, this, &TopUtilityToolbar::queryLibraryRequested);
     connect(scriptRepoBtn_, &QToolButton::clicked, this, &TopUtilityToolbar::scriptRepoRequested);
@@ -398,6 +411,13 @@ void TopUtilityToolbar::setUpdateBadge(int readyCount, int availableCount) {
     refreshTheme();
     updateGeometry();
     emit layoutChanged();
+}
+
+void TopUtilityToolbar::setNavigationSidebarActive(bool active) {
+    static_cast<UtilityToolButton *>(navSidebarBtn_)->setActive(active);
+    navSidebarBtn_->setToolTip(active
+        ? quesail::trText(QStringLiteral("收起左侧导航面板 (Ctrl+B)"))
+        : quesail::trText(QStringLiteral("展开左侧导航面板 (Ctrl+B)")));
 }
 
 void TopUtilityToolbar::setTasksActive(bool active, int activeCount) {
@@ -443,7 +463,7 @@ void TopUtilityToolbar::setExpanded(bool expanded, bool persist) {
 void TopUtilityToolbar::applyExpansionState() {
     const Qt::ToolButtonStyle mode = expanded_ ? Qt::ToolButtonTextBesideIcon : Qt::ToolButtonIconOnly;
     const QList<QToolButton *> toggleable{
-        tasksBtn_, queryLibraryBtn_, scriptRepoBtn_, historyBtn_,
+        navSidebarBtn_, tasksBtn_, queryLibraryBtn_, scriptRepoBtn_, historyBtn_,
         aiBtn_, themeBtn_, githubBtn_, settingsBtn_
     };
     for (auto *btn : toggleable) {
@@ -483,6 +503,10 @@ void TopUtilityToolbar::refreshUpdateLabel() {
 void TopUtilityToolbar::retranslate() {
     refreshUpdateLabel();
     updateBtn_->setToolTip(quesail::trText(QStringLiteral("检查应用与驱动更新")));
+    navSidebarBtn_->setText(quesail::trText(QStringLiteral("导航")));
+    navSidebarBtn_->setToolTip(static_cast<UtilityToolButton *>(navSidebarBtn_)->isActive()
+        ? quesail::trText(QStringLiteral("收起左侧导航面板 (Ctrl+B)"))
+        : quesail::trText(QStringLiteral("展开左侧导航面板 (Ctrl+B)")));
     tasksBtn_->setText(quesail::trText(QStringLiteral("后台任务")));
     if (activeTaskCount_ > 0) {
         tasksBtn_->setToolTip(quesail::trText(QStringLiteral("后台任务 (%1)")).arg(activeTaskCount_));
@@ -517,7 +541,7 @@ void TopUtilityToolbar::refreshTheme() {
 
     static_cast<UtilityToolButton *>(updateBtn_)->refreshIcon(pillIcon);
     const QList<QToolButton *> standardButtons{
-        tasksBtn_, queryLibraryBtn_, scriptRepoBtn_, historyBtn_,
+        navSidebarBtn_, tasksBtn_, queryLibraryBtn_, scriptRepoBtn_, historyBtn_,
         aiBtn_, themeBtn_, githubBtn_, expandBtn_, settingsBtn_
     };
     for (auto *raw : standardButtons) {

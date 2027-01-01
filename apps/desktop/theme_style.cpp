@@ -773,7 +773,7 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QTabWidget::tab-bar { alignment:left; }
         QToolButton#closeWorkspaceTab { font-size:%40px; min-width:14px; border-radius:2px; padding:0px; margin:0px; }
         QToolButton#closeWorkspaceTab:hover { background:%5; border-color:transparent; }
-        QToolButton#collapseNavigation { padding:3px; min-width:22px; min-height:22px; }
+        QToolButton#collapseNavigation, QToolButton#collapseNavigationPanel { padding:3px; min-width:22px; min-height:22px; }
         QWidget#globalToolbar { background:%14; border-bottom:1px solid %28; }
         QWidget[compactToolbar="true"] QToolButton, QWidget[compactToolbar="true"] QPushButton { padding:3px 5px; }
         QWidget#globalToolbar QToolButton { border-radius:3px; min-width:36px; padding:4px 6px; }

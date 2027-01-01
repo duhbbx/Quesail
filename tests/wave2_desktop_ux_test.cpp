@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "command_registry.hpp"
 #include "editor.hpp"
 #include "editor_hover_preview.hpp"
 #include "editor_live_template_session.hpp"
@@ -1141,6 +1142,110 @@ private slots:
         quesail::ui::DiagnosticCard::ObjectPreview colPv;
         quesail::ui::enrichHoverPreviewFromSemanticGraph(colPv, &graph, viewCol);
         QVERIFY(colPv.body.contains(QStringLiteral("public.users.id")));
+    }
+
+    void leftNavigationSidebarCollapseAndExpand() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        {
+            MainWindow window(dir.path(), nullptr, nullptr, false, true);
+            window.resize(1280, 820);
+            window.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&window));
+            QCoreApplication::processEvents();
+
+            auto *wsSplit = window.findChild<QSplitter *>(QStringLiteral("workspaceSplitter"));
+            QVERIFY(wsSplit != nullptr);
+            auto *nav = qobject_cast<NavigationPane *>(wsSplit->widget(0));
+            QVERIFY(nav != nullptr);
+            auto *sidebarAct = window.findChild<QAction *>(QStringLiteral("menuConnectionResources"));
+            auto *utilityNavBtn = window.findChild<QToolButton *>(QStringLiteral("utilityNavSidebarButton"));
+            auto *collapseBtn = nav->findChild<QToolButton *>(QStringLiteral("collapseNavigationPanel"));
+            auto *expandBtn = window.findChild<QToolButton *>(QStringLiteral("expandNavigationPanel"));
+            QVERIFY(sidebarAct && utilityNavBtn && collapseBtn && expandBtn);
+
+            // Initial state: expanded and synchronized across all entry points.
+            QVERIFY(!nav->isHidden());
+            QVERIFY(sidebarAct->isChecked());
+            QCOMPARE(sidebarAct->shortcut(), QKeySequence(QStringLiteral("Ctrl+B")));
+            QCOMPARE(utilityNavBtn->property("utilityActive").toBool(), true);
+            QVERIFY(expandBtn->isHidden());
+
+            // Resize navigation panel to a custom width, then collapse via NavigationPane button.
+            const int totalW = wsSplit->width();
+            wsSplit->setSizes({340, qMax(200, totalW - 340)});
+            QCoreApplication::processEvents();
+            QVERIFY2(qAbs(nav->width() - 340) <= 6,
+                     qPrintable(QStringLiteral("Expected nav width ~340, got %1").arg(nav->width())));
+
+            collapseBtn->click();
+            QTRY_VERIFY(nav->isHidden());
+            QVERIFY(!sidebarAct->isChecked());
+            QCOMPARE(utilityNavBtn->property("utilityActive").toBool(), false);
+            QVERIFY(!expandBtn->isHidden());
+
+            // Expand via WorkspaceTabs corner button and verify custom width is restored.
+            expandBtn->click();
+            QTRY_VERIFY(!nav->isHidden());
+            QVERIFY(sidebarAct->isChecked());
+            QCOMPARE(utilityNavBtn->property("utilityActive").toBool(), true);
+            QVERIFY(expandBtn->isHidden());
+            QTRY_VERIFY2(qAbs(nav->width() - 340) <= 6,
+                         qPrintable(QStringLiteral("Expected restored nav width ~340, got %1").arg(nav->width())));
+
+            // Toggle via TopUtilityToolbar button.
+            utilityNavBtn->click();
+            QTRY_VERIFY(nav->isHidden());
+            QVERIFY(!sidebarAct->isChecked());
+            QCOMPARE(utilityNavBtn->property("utilityActive").toBool(), false);
+            QVERIFY(!expandBtn->isHidden());
+
+            utilityNavBtn->click();
+            QTRY_VERIFY(!nav->isHidden());
+            QVERIFY(sidebarAct->isChecked());
+            QCOMPARE(utilityNavBtn->property("utilityActive").toBool(), true);
+            QVERIFY(expandBtn->isHidden());
+
+            // Toggle via CommandRegistry.
+            auto *registry = window.commandRegistry();
+            QVERIFY(registry && registry->contains(QStringLiteral("view.toggleNavigationSidebar")));
+            QVERIFY(registry->execute(QStringLiteral("view.toggleNavigationSidebar")));
+            QTRY_VERIFY(nav->isHidden());
+            QVERIFY(!sidebarAct->isChecked());
+            QVERIFY(!expandBtn->isHidden());
+
+            QVERIFY(registry->execute(QStringLiteral("view.toggleNavigationSidebar")));
+            QTRY_VERIFY(!nav->isHidden());
+            QVERIFY(sidebarAct->isChecked());
+            QVERIFY(expandBtn->isHidden());
+
+            // Collapse before closing so session restore is verified.
+            collapseBtn->click();
+            QTRY_VERIFY(nav->isHidden());
+            window.close();
+            QCoreApplication::processEvents();
+        }
+
+        // Recreate MainWindow on the same data directory and verify collapsed state persists.
+        {
+            MainWindow restored(dir.path(), nullptr, nullptr, false, true);
+            restored.resize(1280, 820);
+            restored.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&restored));
+            QCoreApplication::processEvents();
+
+            auto *wsSplit = restored.findChild<QSplitter *>(QStringLiteral("workspaceSplitter"));
+            QVERIFY(wsSplit != nullptr);
+            auto *nav = qobject_cast<NavigationPane *>(wsSplit->widget(0));
+            auto *sidebarAct = restored.findChild<QAction *>(QStringLiteral("menuConnectionResources"));
+            auto *utilityNavBtn = restored.findChild<QToolButton *>(QStringLiteral("utilityNavSidebarButton"));
+            auto *expandBtn = restored.findChild<QToolButton *>(QStringLiteral("expandNavigationPanel"));
+            QVERIFY(nav && sidebarAct && utilityNavBtn && expandBtn);
+            QTRY_VERIFY(nav->isHidden());
+            QVERIFY(!sidebarAct->isChecked());
+            QCOMPARE(utilityNavBtn->property("utilityActive").toBool(), false);
+            QVERIFY(!expandBtn->isHidden());
+        }
     }
 };
 

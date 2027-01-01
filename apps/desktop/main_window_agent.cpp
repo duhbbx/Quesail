@@ -1,4 +1,5 @@
 #include "main_window_internal.hpp"
+#include "command_registry.hpp"
 #include "app_lock_controller.hpp"
 #include "editor_script_includes.hpp"
 #include "git_repo_registry.hpp"
@@ -601,10 +602,79 @@ ScriptRepoDock *MainWindow::ensureScriptRepoDock() {
 }
 
 void MainWindow::setupRightScriptRepoAndUtilityBar(QSplitter *workspaceSplit) {
-    Q_UNUSED(workspaceSplit);
     auto *bar = quickEntries_ ? quickEntries_->utilityBar() : nullptr;
     if (!bar)
         return;
+
+    auto saveLastNavWidth = [this, workspaceSplit] {
+        if (!workspaceSplit || !navigation_ || navigation_->isHidden())
+            return;
+        const int navIdx = workspaceSplit->indexOf(navigation_);
+        const QList<int> sizes = workspaceSplit->sizes();
+        if (navIdx >= 0 && navIdx < int(sizes.size()) && sizes[navIdx] >= 120)
+            workspaceSplit->setProperty("_quesailLastNavWidth", qBound(180, sizes[navIdx], 640));
+    };
+    if (workspaceSplit) {
+        connect(workspaceSplit, &QSplitter::splitterMoved, this, [saveLastNavWidth](int, int) {
+            saveLastNavWidth();
+        });
+    }
+    if (auto *sidebar = findChild<QAction *>(QStringLiteral("menuConnectionResources"))) {
+        connect(sidebar, &QAction::toggled, this, [this, workspaceSplit, saveLastNavWidth](bool visible) {
+            if (workspaceSplit && navigation_) {
+                const int navIdx = workspaceSplit->indexOf(navigation_);
+                if (!visible)
+                    saveLastNavWidth();
+                int targetWidth = workspaceSplit->property("_quesailLastNavWidth").toInt();
+                if (targetWidth < 120)
+                    targetWidth = 260;
+                quesail::ui::animateSplitterPane(workspaceSplit, navIdx, visible, targetWidth);
+            } else if (navigation_) {
+                navigation_->setVisible(visible);
+            }
+            if (auto *uBar = quickEntries_ ? quickEntries_->utilityBar() : nullptr)
+                uBar->setNavigationSidebarActive(visible);
+            if (tabs_)
+                tabs_->setNavigationSidebarVisible(visible);
+        });
+    }
+    connect(bar, &quesail::ui::TopUtilityToolbar::navigationSidebarRequested, this, [this] {
+        if (auto *sidebar = findChild<QAction *>(QStringLiteral("menuConnectionResources")))
+            sidebar->toggle();
+    });
+    if (navigation_) {
+        connect(navigation_, &NavigationPane::collapsePanelRequested, this, [this] {
+            if (auto *sidebar = findChild<QAction *>(QStringLiteral("menuConnectionResources"));
+                sidebar && sidebar->isChecked()) {
+                sidebar->setChecked(false);
+            }
+        });
+    }
+    if (tabs_) {
+        connect(tabs_, &quesail::ui::WorkspaceTabs::expandNavigationRequested, this, [this] {
+            if (auto *sidebar = findChild<QAction *>(QStringLiteral("menuConnectionResources"));
+                sidebar && !sidebar->isChecked()) {
+                sidebar->setChecked(true);
+            }
+        });
+    }
+    if (commandRegistry_ && !commandRegistry_->contains(QStringLiteral("view.toggleNavigationSidebar"))) {
+        quesail::ui::CommandDescriptor desc;
+        desc.id = QStringLiteral("view.toggleNavigationSidebar");
+        desc.actionObjectName = QStringLiteral("menuConnectionResources");
+        desc.titleKey = QStringLiteral("切换左侧导航面板");
+        desc.categoryPath = QStringLiteral("视图");
+        desc.icon = quesail::ui::QuickActionIcon::Sidebar;
+        desc.defaultShortcut = QStringLiteral("Ctrl+B");
+        desc.category = quesail::ui::CommandCategory::View;
+        desc.riskTier = quesail::ui::CommandRiskTier::ReadOnly;
+        desc.aiCallable = true;
+        desc.execute = [this] {
+            if (auto *sidebar = findChild<QAction *>(QStringLiteral("menuConnectionResources")))
+                sidebar->toggle();
+        };
+        commandRegistry_->registerCommand(std::move(desc));
+    }
 
     connect(bar, &quesail::ui::TopUtilityToolbar::updateRequested, this, [this] {
         openUpdateCenter(0);
@@ -736,6 +806,11 @@ void MainWindow::syncTopUtilityBarState() {
     const bool isAiOpen = aiAssistant_ && !aiAssistant_->isHidden();
     const int activeTasks = tasks_ ? tasks_->activeCount() : 0;
 
+    const auto *sidebarAct = findChild<QAction *>(QStringLiteral("menuConnectionResources"));
+    const bool isNavVisible = sidebarAct ? sidebarAct->isChecked() : (navigation_ && !navigation_->isHidden());
+    bar->setNavigationSidebarActive(isNavVisible);
+    if (tabs_)
+        tabs_->setNavigationSidebarVisible(isNavVisible);
     bar->setQueryLibraryActive(isLibrary);
     bar->setHistoryActive(isHistory);
     bar->setScriptRepoActive(isScriptRepoOpen);
