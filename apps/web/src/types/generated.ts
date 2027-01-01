@@ -121,6 +121,100 @@ export interface DatabaseStorageSnapshotResponse {
   partial: boolean;
 }
 
+/** Request payload for worker.list_databases. */
+export interface WorkerListDatabasesRequest {
+  connectionId?: string;
+  driver?: string;
+  includeSystem?: boolean;
+}
+
+/** Database listing returned by worker.list_databases. */
+export interface WorkerListDatabasesResponse {
+  databases: string[];
+  defaultDatabase?: string;
+}
+
+/** Request payload for worker.list_schemas. */
+export interface WorkerListSchemasRequest {
+  connectionId?: string;
+  driver?: string;
+  database?: string;
+}
+
+/** Schema listing returned by worker.list_schemas. */
+export interface WorkerListSchemasResponse {
+  schemas: string[];
+  defaultSchema?: string;
+}
+
+/** Lightweight catalog table or view entry returned by worker.list_tables. */
+export interface WorkerCatalogTableEntry {
+  name: string;
+  kind?: string;
+  comment?: string;
+  estimatedRows?: number;
+}
+
+/** Request payload for worker.list_tables. */
+export interface WorkerListTablesRequest {
+  connectionId?: string;
+  driver?: string;
+  database?: string;
+  schema?: string;
+  pattern?: string;
+}
+
+/** Table listing returned by worker.list_tables. */
+export interface WorkerListTablesResponse {
+  tables: WorkerCatalogTableEntry[];
+  truncated?: boolean;
+}
+
+/** Column metadata entry returned by worker.table_columns. */
+export interface WorkerCatalogColumnEntry {
+  name: string;
+  dataType: string;
+  nullable: boolean;
+  primaryKey?: boolean;
+  defaultValue?: string;
+  comment?: string;
+}
+
+/** Request payload for worker.table_columns. */
+export interface WorkerTableColumnsRequest {
+  connectionId?: string;
+  driver?: string;
+  database?: string;
+  schema?: string;
+  table: string;
+}
+
+/** Column metadata listing returned by worker.table_columns. */
+export interface WorkerTableColumnsResponse {
+  table: string;
+  columns: WorkerCatalogColumnEntry[];
+}
+
+/** Request payload for worker.explain_query. */
+export interface WorkerExplainQueryRequest {
+  connectionId?: string;
+  driver?: string;
+  database?: string;
+  schema?: string;
+  sql: string;
+  analyze?: boolean;
+}
+
+/** Execution plan summary returned by worker.explain_query. */
+export interface WorkerExplainQueryResponse {
+  supported: boolean;
+  rawPlan?: string;
+  estimatedRows?: number;
+  fullTableScan?: boolean;
+  elapsedMs?: number;
+  warnings?: string[];
+}
+
 /** Directed edge between two canonical EntityId keys in SemanticGraph. */
 export interface SemanticEdgeDto {
   from: string;

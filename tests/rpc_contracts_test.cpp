@@ -16,7 +16,7 @@ class RpcContractsTest final : public QObject {
 private slots:
     void methodCatalogAndLanes() {
         const auto methods = allGeneratedRpcMethods();
-        QCOMPARE(int(methods.size()), 18);
+        QCOMPARE(int(methods.size()), 23);
 
         QVERIFY(isGeneratedFastLaneMethod(QString::fromLatin1(kMethodVerifyChangePlan)));
         QVERIFY(isGeneratedFastLaneMethod(QString::fromLatin1(kMethodRollbackPlanContract)));
@@ -34,6 +34,13 @@ private slots:
         QVERIFY(!isGeneratedFastLaneMethod(QString::fromLatin1(kMethodDatabaseStorageSnapshot)));
 
         QVERIFY(isGeneratedQueryLaneMethod(QString::fromLatin1(kMethodDatabaseStorageSnapshot)));
+        QVERIFY(isGeneratedQueryLaneMethod(QString::fromLatin1(kMethodWorkerListDatabasesContract)));
+        QVERIFY(isGeneratedQueryLaneMethod(QString::fromLatin1(kMethodWorkerExplainQueryContract)));
+        QVERIFY(isGeneratedFastLaneMethod(QString::fromLatin1(kMethodWorkerListSchemasContract)));
+        QVERIFY(isGeneratedFastLaneMethod(QString::fromLatin1(kMethodWorkerListTablesContract)));
+        QVERIFY(isGeneratedFastLaneMethod(QString::fromLatin1(kMethodWorkerTableColumnsContract)));
+        QVERIFY(findGeneratedRpcMethod(QString::fromLatin1(kMethodWorkerListTablesContract)) != nullptr);
+        QVERIFY(findGeneratedRpcMethod(QStringLiteral("worker.unknown")) == nullptr);
         QVERIFY(!isGeneratedQueryLaneMethod(QString::fromLatin1(kMethodVerifyChangePlan)));
         QVERIFY(!isGeneratedQueryLaneMethod(QString::fromLatin1(kMethodRollbackPlanContract)));
         QVERIFY(!isGeneratedQueryLaneMethod(QString::fromLatin1(kMethodPolicyCheckContract)));
@@ -200,6 +207,37 @@ private slots:
         const PolicyCheckResponse polResp = PolicyCheckResponse::fromJson(polJson);
         QVERIFY(!polResp.allowed);
         QVERIFY(!polResp.violations.isEmpty());
+    }
+
+    void queryCatalogDtoRoundTrip() {
+        WorkerCatalogTableEntry entry;
+        entry.name = QStringLiteral("orders");
+        entry.kind = QStringLiteral("table");
+        entry.comment = QStringLiteral("customer orders");
+        entry.estimatedRows = 42000LL;
+
+        WorkerListTablesResponse tablesResp;
+        tablesResp.tables.append(entry);
+        tablesResp.truncated = false;
+
+        const QByteArray wire = QJsonDocument(tablesResp.toJson()).toJson(QJsonDocument::Compact);
+        const WorkerListTablesResponse decoded =
+            WorkerListTablesResponse::fromJson(QJsonDocument::fromJson(wire).object());
+        QCOMPARE(int(decoded.tables.size()), 1);
+        QCOMPARE(decoded.tables.at(0).name, QStringLiteral("orders"));
+        QCOMPARE(decoded.tables.at(0).kind, QStringLiteral("table"));
+        QCOMPARE(decoded.tables.at(0).estimatedRows, 42000LL);
+        QCOMPARE(decoded.truncated, false);
+
+        WorkerExplainQueryRequest expReq;
+        expReq.driver = QStringLiteral("postgresql");
+        expReq.sql = QStringLiteral("SELECT * FROM orders WHERE id = 1;");
+        expReq.analyze = false;
+        const WorkerExplainQueryRequest decodedExp =
+            WorkerExplainQueryRequest::fromJson(expReq.toJson());
+        QCOMPARE(decodedExp.driver, QStringLiteral("postgresql"));
+        QCOMPARE(decodedExp.sql, expReq.sql);
+        QCOMPARE(decodedExp.analyze, false);
     }
 };
 

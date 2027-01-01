@@ -1610,21 +1610,21 @@ export type {
   ColumnLineageRequest,
   ColumnLineageResponse,
 } from './generated';
+import type {
+  ConvertSqlResponse as GeneratedConvertSqlResponse,
+  DiagnoseSqlResponse as GeneratedDiagnoseSqlResponse,
+  OptimizeSqlAdviceItemDto,
+  OptimizeSqlResponse as GeneratedOptimizeSqlResponse,
+  PolicyCheckResponse as GeneratedPolicyCheckResponse,
+  SqlDiagnosticItemDto,
+} from './generated';
 
-export interface SqlDiagnosticItem {
-  line: number;
-  column?: number;
-  endLine?: number;
-  endColumn?: number;
+export interface SqlDiagnosticItem extends Omit<SqlDiagnosticItemDto, 'severity'> {
   severity: 'error' | 'warning' | 'info';
-  code?: string;
-  message: string; unnecessary?: boolean;
 }
 
-export interface DiagnoseSqlResponse {
+export interface DiagnoseSqlResponse extends Omit<GeneratedDiagnoseSqlResponse, 'diagnostics'> {
   diagnostics: SqlDiagnosticItem[];
-  metadataFresh?: boolean;
-  catalogObjectCount?: number;
 }
 
 export interface WarmMetadataResponse {
@@ -1663,9 +1663,7 @@ export interface PolicyViolation {
   action: 'allow' | 'warn' | 'confirm' | 'block';
 }
 
-export interface PolicyCheckResponse {
-  allowed: boolean;
-  requiresRollbackPlan: boolean;
+export interface PolicyCheckResponse extends Omit<GeneratedPolicyCheckResponse, 'effectiveAction' | 'violations'> {
   effectiveAction: 'allow' | 'warn' | 'confirm' | 'block';
   riskLevel?: RiskLevel;
   summary: string;
@@ -2568,14 +2566,9 @@ export interface CreateMigrationPayload {
 
 // Group 1-5 Platform V2 Extensions (SymbolInfo types re-exported from ./generated above)
 
-export interface OptimizeSqlResponse {
-  ok: boolean;
-  elapsedMs: number;
-  baselineCost: number;
-  bestCost: number;
+export interface OptimizeSqlResponse extends Omit<GeneratedOptimizeSqlResponse, 'rulesApplied' | 'advice' | 'diagnostics'> {
   rulesApplied: string[];
-  advice: import('./generated').OptimizeSqlAdviceItemDto[];
-  planReport?: string;
+  advice: OptimizeSqlAdviceItemDto[];
   diagnostics?: SqlDiagnosticItem[];
 }
 
@@ -2585,13 +2578,7 @@ export interface ConvertSqlChangeItem {
   after: string;
 }
 
-export interface ConvertSqlResponse {
-  ok: boolean;
-  targetValidated: boolean;
-  sourceDialect: string;
-  targetDialect: string;
-  convertedSql: string;
-  notes?: string[];
+export interface ConvertSqlResponse extends Omit<GeneratedConvertSqlResponse, 'changes' | 'diagnostics'> {
   changes?: ConvertSqlChangeItem[];
   diagnostics?: SqlDiagnosticItem[];
 }

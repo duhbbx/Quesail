@@ -32,17 +32,32 @@ import type {
   SymbolInfoResponse,
   VerifyChangePlanRequest,
   VerifyChangePlanResponse,
+  WorkerExplainQueryRequest,
+  WorkerExplainQueryResponse,
   WorkerHealthInspectRequest,
   WorkerHealthInspectResponse,
   WorkerKillSessionRequest,
   WorkerKillSessionResponse,
+  WorkerListDatabasesRequest,
+  WorkerListDatabasesResponse,
+  WorkerListSchemasRequest,
+  WorkerListSchemasResponse,
+  WorkerListTablesRequest,
+  WorkerListTablesResponse,
   WorkerSlowSqlRequest,
-  WorkerSlowSqlResponse
+  WorkerSlowSqlResponse,
+  WorkerTableColumnsRequest,
+  WorkerTableColumnsResponse
 } from '../types/generated';
 
 export const GENERATED_RPC_METHODS = {
   verifyChangePlan: 'worker.verify_change_plan',
   databaseStorageSnapshot: 'worker.database_storage_snapshot',
+  workerListDatabasesContract: 'worker.list_databases',
+  workerListSchemasContract: 'worker.list_schemas',
+  workerListTablesContract: 'worker.list_tables',
+  workerTableColumnsContract: 'worker.table_columns',
+  workerExplainQueryContract: 'worker.explain_query',
   semanticGraphStats: 'engine.graph_stats',
   semanticGraphImpact: 'engine.impact',
   semanticGraphSummarize: 'engine.summarize_entity',
@@ -93,6 +108,16 @@ export const generatedRpcApi = {
     generatedRpcPost<VerifyChangePlanResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/change-plan/verify`, payload),
   databaseStorageSnapshot: (assetId: string, payload: DatabaseStorageSnapshotRequest) =>
     generatedRpcPost<DatabaseStorageSnapshotResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/storage-usage`, payload),
+  workerListDatabasesContract: (assetId: string, payload: WorkerListDatabasesRequest) =>
+    generatedRpcPost<WorkerListDatabasesResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/databases`, payload),
+  workerListSchemasContract: (assetId: string, payload: WorkerListSchemasRequest) =>
+    generatedRpcPost<WorkerListSchemasResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/schemas`, payload),
+  workerListTablesContract: (assetId: string, payload: WorkerListTablesRequest) =>
+    generatedRpcPost<WorkerListTablesResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/tables`, payload),
+  workerTableColumnsContract: (assetId: string, payload: WorkerTableColumnsRequest) =>
+    generatedRpcPost<WorkerTableColumnsResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/table-columns`, payload),
+  workerExplainQueryContract: (assetId: string, payload: WorkerExplainQueryRequest) =>
+    generatedRpcPost<WorkerExplainQueryResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/explain-query`, payload),
   semanticGraphStats: (assetId: string, payload: GraphStatsRequest) =>
     generatedRpcPost<GraphStatsResponse>(`/api/v1/workbench/${encodeURIComponent(assetId)}/semantic-graph/stats`, payload),
   semanticGraphImpact: (assetId: string, payload: SemanticImpactRequest) =>

@@ -242,9 +242,7 @@ type FormatSQLParams struct {
 }
 
 // FormatSQLResult is returned by worker.format_sql.
-type FormatSQLResult struct {
-	FormattedSQL string `json:"formattedSql"`
-}
+type FormatSQLResult = FormatSqlResponse
 
 // HealthInspectParams configures worker.health_inspect.
 type HealthInspectParams struct {

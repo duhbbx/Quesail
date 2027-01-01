@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SCHEMA_DIR = ROOT / "schemas" / "rpc"
 
 CPP_OUT = ROOT / "include" / "quesail" / "rpc_contracts_generated.hpp"
+CPP_MODULES_DIR = ROOT / "include" / "quesail" / "rpc_contracts"
 GO_OUT = ROOT / "services" / "web-api" / "internal" / "worker" / "rpc_contracts_generated.go"
 TS_TYPES_OUT = ROOT / "apps" / "web" / "src" / "types" / "generated.ts"
 TS_CLIENT_OUT = ROOT / "apps" / "web" / "src" / "api" / "generatedRpcClient.ts"
@@ -111,7 +112,7 @@ def ts_field_type(base: str, is_array: bool) -> str:
     return f"{inner}[]" if is_array else inner
 
 
-def load_and_validate_schemas(schema_dir: Path) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+def load_and_validate_schemas(schema_dir: Path) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Tuple[str, List[Dict[str, Any]]]]]:
     if not schema_dir.is_dir():
         raise ValueError(f"Schema directory does not exist: {schema_dir}")
     files = sorted(schema_dir.glob("*.json"))
@@ -120,6 +121,7 @@ def load_and_validate_schemas(schema_dir: Path) -> Tuple[List[Dict[str, Any]], L
 
     all_types: List[Dict[str, Any]] = []
     all_methods: List[Dict[str, Any]] = []
+    module_types: List[Tuple[str, List[Dict[str, Any]]]] = []
     type_names: Set[str] = set()
     method_ids: Set[str] = set()
     method_names: Set[str] = set()
@@ -132,6 +134,7 @@ def load_and_validate_schemas(schema_dir: Path) -> Tuple[List[Dict[str, Any]], L
         if not isinstance(data.get("module"), str) or not IDENT_RE.match(data["module"]):
             raise ValueError(f"{path.name}: invalid module identifier")
 
+        mod_type_list: List[Dict[str, Any]] = []
         for t in data.get("types", []):
             name = t.get("name", "")
             if not IDENT_RE.match(name):
@@ -140,6 +143,8 @@ def load_and_validate_schemas(schema_dir: Path) -> Tuple[List[Dict[str, Any]], L
                 raise ValueError(f"{path.name}: duplicate type name '{name}'")
             type_names.add(name)
             all_types.append(t)
+            mod_type_list.append(t)
+        module_types.append((path.stem, mod_type_list))
 
         for m in data.get("methods", []):
             rpc_method = m.get("rpcMethod", "")
@@ -183,14 +188,15 @@ def load_and_validate_schemas(schema_dir: Path) -> Tuple[List[Dict[str, Any]], L
         if m.get("responseType") not in type_names:
             raise ValueError(f"Method '{m['rpcMethod']}': unknown responseType '{m.get('responseType')}'")
 
-    return all_types, all_methods
+    return all_types, all_methods, module_types
 
 
-def render_cpp(types: List[Dict[str, Any]], methods: List[Dict[str, Any]]) -> str:
+def render_cpp_module(stem: str, types: List[Dict[str, Any]]) -> str:
     lines: List[str] = [
         "// SPDX-License-Identifier: Apache-2.0",
         "// Copyright (c) 2026 Quesail Contributors",
         f"// {BANNER}",
+        f"// Module: {stem}",
         "#pragma once",
         "",
         '#include "quesail/json_integer.hpp"',
@@ -205,54 +211,7 @@ def render_cpp(types: List[Dict[str, Any]], methods: List[Dict[str, Any]]) -> st
         "",
         "namespace quesail::rpc {",
         "",
-        "struct RpcMethodDescriptor {",
-        "    const char *rpcMethod;",
-        "    const char *lane;",
-        "    const char *httpPath;",
-        "    const char *requestType;",
-        "    const char *responseType;",
-        "};",
-        "",
     ]
-
-    for m in methods:
-        lines.append(f'inline constexpr const char *kMethod{m["name"]} = "{m["rpcMethod"]}";')
-    lines.append("")
-
-    lines.append("inline QVector<RpcMethodDescriptor> allGeneratedRpcMethods() {")
-    lines.append("    QVector<RpcMethodDescriptor> out;")
-    lines.append(f"    out.reserve({len(methods)});")
-    for m in methods:
-        lines.append(
-            f'    out.append(RpcMethodDescriptor{{kMethod{m["name"]}, "{m["lane"]}", '
-            f'"{m["httpPath"]}", "{m["requestType"]}", "{m["responseType"]}"}});'
-        )
-    lines.append("    return out;")
-    lines.append("}")
-    lines.append("")
-
-    fast_methods = [f'kMethod{m["name"]}' for m in methods if m["lane"] == "fast"]
-    query_methods = [f'kMethod{m["name"]}' for m in methods if m["lane"] == "query"]
-
-    lines.append("inline bool isGeneratedFastLaneMethod(const QString &method) {")
-    if fast_methods:
-        cond = " || ".join(f"method == QLatin1String({m})" for m in fast_methods)
-        lines.append(f"    return {cond};")
-    else:
-        lines.append("    Q_UNUSED(method);")
-        lines.append("    return false;")
-    lines.append("}")
-    lines.append("")
-
-    lines.append("inline bool isGeneratedQueryLaneMethod(const QString &method) {")
-    if query_methods:
-        cond = " || ".join(f"method == QLatin1String({m})" for m in query_methods)
-        lines.append(f"    return {cond};")
-    else:
-        lines.append("    Q_UNUSED(method);")
-        lines.append("    return false;")
-    lines.append("}")
-    lines.append("")
 
     for t in types:
         name = t["name"]
@@ -340,6 +299,85 @@ def render_cpp(types: List[Dict[str, Any]], methods: List[Dict[str, Any]]) -> st
         lines.append("    }")
         lines.append("};")
         lines.append("")
+
+    lines.append("} // namespace quesail::rpc")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def render_cpp_umbrella(module_stems: List[str], methods: List[Dict[str, Any]]) -> str:
+    lines: List[str] = [
+        "// SPDX-License-Identifier: Apache-2.0",
+        "// Copyright (c) 2026 Quesail Contributors",
+        f"// {BANNER}",
+        "#pragma once",
+        "",
+    ]
+    for stem in module_stems:
+        lines.append(f'#include "quesail/rpc_contracts/{stem}_generated.hpp"')
+    lines.extend([
+        "",
+        "namespace quesail::rpc {",
+        "",
+        "struct RpcMethodDescriptor {",
+        "    const char *rpcMethod;",
+        "    const char *lane;",
+        "    const char *httpPath;",
+        "    const char *requestType;",
+        "    const char *responseType;",
+        "};",
+        "",
+    ])
+
+    for m in methods:
+        lines.append(f'inline constexpr const char *kMethod{m["name"]} = "{m["rpcMethod"]}";')
+    lines.append("")
+
+    lines.append("inline QVector<RpcMethodDescriptor> allGeneratedRpcMethods() {")
+    lines.append("    QVector<RpcMethodDescriptor> out;")
+    lines.append(f"    out.reserve({len(methods)});")
+    for m in methods:
+        lines.append(
+            f'    out.append(RpcMethodDescriptor{{kMethod{m["name"]}, "{m["lane"]}", '
+            f'"{m["httpPath"]}", "{m["requestType"]}", "{m["responseType"]}"}});'
+        )
+    lines.append("    return out;")
+    lines.append("}")
+    lines.append("")
+
+    fast_methods = [f'kMethod{m["name"]}' for m in methods if m["lane"] == "fast"]
+    query_methods = [f'kMethod{m["name"]}' for m in methods if m["lane"] == "query"]
+
+    lines.append("inline bool isGeneratedFastLaneMethod(const QString &method) {")
+    if fast_methods:
+        cond = " || ".join(f"method == QLatin1String({m})" for m in fast_methods)
+        lines.append(f"    return {cond};")
+    else:
+        lines.append("    Q_UNUSED(method);")
+        lines.append("    return false;")
+    lines.append("}")
+    lines.append("")
+
+    lines.append("inline bool isGeneratedQueryLaneMethod(const QString &method) {")
+    if query_methods:
+        cond = " || ".join(f"method == QLatin1String({m})" for m in query_methods)
+        lines.append(f"    return {cond};")
+    else:
+        lines.append("    Q_UNUSED(method);")
+        lines.append("    return false;")
+    lines.append("}")
+    lines.append("")
+
+    lines.append("inline const RpcMethodDescriptor *findGeneratedRpcMethod(const QString &method) {")
+    lines.append("    static const QVector<RpcMethodDescriptor> kMethods = allGeneratedRpcMethods();")
+    lines.append("    for (int i = 0; i < int(kMethods.size()); ++i) {")
+    lines.append("        if (method == QLatin1String(kMethods.at(i).rpcMethod)) {")
+    lines.append("            return &kMethods.at(i);")
+    lines.append("        }")
+    lines.append("    }")
+    lines.append("    return nullptr;")
+    lines.append("}")
+    lines.append("")
 
     lines.append("} // namespace quesail::rpc")
     lines.append("")
@@ -488,14 +526,39 @@ def render_ts_client(methods: List[Dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def split_cpp_module_types(stem: str, types: List[Dict[str, Any]], max_lines: int = 700) -> List[Tuple[str, List[Dict[str, Any]]]]:
+    full = render_cpp_module(stem, types)
+    if len(full.splitlines()) <= max_lines or len(types) <= 1:
+        return [(stem, types)]
+    chunks: List[List[Dict[str, Any]]] = []
+    current: List[Dict[str, Any]] = []
+    for t in types:
+        candidate = current + [t]
+        if current and len(render_cpp_module(stem, candidate).splitlines()) > max_lines:
+            chunks.append(current)
+            current = [t]
+        else:
+            current = candidate
+    if current:
+        chunks.append(current)
+    if len(chunks) == 1:
+        return [(stem, chunks[0])]
+    return [(f"{stem}_part{idx + 1}", chunk) for idx, chunk in enumerate(chunks)]
+
+
 def build_outputs(schema_dir: Path) -> List[Tuple[Path, str]]:
-    types, methods = load_and_validate_schemas(schema_dir)
-    return [
-        (CPP_OUT, render_cpp(types, methods)),
-        (GO_OUT, render_go(types, methods)),
-        (TS_TYPES_OUT, render_ts_types(types)),
-        (TS_CLIENT_OUT, render_ts_client(methods)),
-    ]
+    types, methods, module_types = load_and_validate_schemas(schema_dir)
+    outputs: List[Tuple[Path, str]] = []
+    module_stems: List[str] = []
+    for stem, mod_types in module_types:
+        for shard_stem, shard_types in split_cpp_module_types(stem, mod_types):
+            module_stems.append(shard_stem)
+            outputs.append((CPP_MODULES_DIR / f"{shard_stem}_generated.hpp", render_cpp_module(shard_stem, shard_types)))
+    outputs.append((CPP_OUT, render_cpp_umbrella(module_stems, methods)))
+    outputs.append((GO_OUT, render_go(types, methods)))
+    outputs.append((TS_TYPES_OUT, render_ts_types(types)))
+    outputs.append((TS_CLIENT_OUT, render_ts_client(methods)))
+    return outputs
 
 
 def main() -> int:
@@ -512,11 +575,20 @@ def main() -> int:
         print(f"Schema validation error: {exc}", file=sys.stderr)
         return 1
 
+    expected_module_paths = {p.resolve() for p, _ in outputs if p.parent == CPP_MODULES_DIR}
+    stale_modules: List[Path] = []
+    if CPP_MODULES_DIR.is_dir():
+        for existing in sorted(CPP_MODULES_DIR.glob("*_generated.hpp")):
+            if existing.resolve() not in expected_module_paths:
+                stale_modules.append(existing)
+
     if args.check:
         drifted: List[str] = []
         for path, content in outputs:
             if not path.is_file() or path.read_text(encoding="utf-8") != content:
                 drifted.append(str(path.relative_to(ROOT)))
+        for stale in stale_modules:
+            drifted.append(f"{stale.relative_to(ROOT)} (stale orphan)")
         if drifted:
             print("RPC contract drift detected in:", file=sys.stderr)
             for rel in drifted:
@@ -525,6 +597,10 @@ def main() -> int:
             return 1
         print(f"RPC contracts up to date ({len(outputs)} generated file(s) verified).")
         return 0
+
+    for stale in stale_modules:
+        stale.unlink()
+        print(f"Removed stale {stale.relative_to(ROOT)}")
 
     for path, content in outputs:
         path.parent.mkdir(parents=True, exist_ok=True)

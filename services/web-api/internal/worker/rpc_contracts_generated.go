@@ -7,6 +7,11 @@ import "context"
 const (
 	MethodVerifyChangePlan            = "worker.verify_change_plan"
 	MethodDatabaseStorageSnapshot     = "worker.database_storage_snapshot"
+	MethodWorkerListDatabasesContract = "worker.list_databases"
+	MethodWorkerListSchemasContract   = "worker.list_schemas"
+	MethodWorkerListTablesContract    = "worker.list_tables"
+	MethodWorkerTableColumnsContract  = "worker.table_columns"
+	MethodWorkerExplainQueryContract  = "worker.explain_query"
 	MethodGraphStats                  = "engine.graph_stats"
 	MethodSemanticImpact              = "engine.impact"
 	MethodSummarizeEntity             = "engine.summarize_entity"
@@ -144,6 +149,100 @@ type DatabaseStorageSnapshotResponse struct {
 	Error                string                `json:"error,omitempty"`
 	Cancelled            bool                  `json:"cancelled"`
 	Partial              bool                  `json:"partial"`
+}
+
+// WorkerListDatabasesRequest — Request payload for worker.list_databases.
+type WorkerListDatabasesRequest struct {
+	ConnectionId  string `json:"connectionId,omitempty"`
+	Driver        string `json:"driver,omitempty"`
+	IncludeSystem bool   `json:"includeSystem,omitempty"`
+}
+
+// WorkerListDatabasesResponse — Database listing returned by worker.list_databases.
+type WorkerListDatabasesResponse struct {
+	Databases       []string `json:"databases"`
+	DefaultDatabase string   `json:"defaultDatabase,omitempty"`
+}
+
+// WorkerListSchemasRequest — Request payload for worker.list_schemas.
+type WorkerListSchemasRequest struct {
+	ConnectionId string `json:"connectionId,omitempty"`
+	Driver       string `json:"driver,omitempty"`
+	Database     string `json:"database,omitempty"`
+}
+
+// WorkerListSchemasResponse — Schema listing returned by worker.list_schemas.
+type WorkerListSchemasResponse struct {
+	Schemas       []string `json:"schemas"`
+	DefaultSchema string   `json:"defaultSchema,omitempty"`
+}
+
+// WorkerCatalogTableEntry — Lightweight catalog table or view entry returned by worker.list_tables.
+type WorkerCatalogTableEntry struct {
+	Name          string `json:"name"`
+	Kind          string `json:"kind,omitempty"`
+	Comment       string `json:"comment,omitempty"`
+	EstimatedRows int64  `json:"estimatedRows,omitempty"`
+}
+
+// WorkerListTablesRequest — Request payload for worker.list_tables.
+type WorkerListTablesRequest struct {
+	ConnectionId string `json:"connectionId,omitempty"`
+	Driver       string `json:"driver,omitempty"`
+	Database     string `json:"database,omitempty"`
+	Schema       string `json:"schema,omitempty"`
+	Pattern      string `json:"pattern,omitempty"`
+}
+
+// WorkerListTablesResponse — Table listing returned by worker.list_tables.
+type WorkerListTablesResponse struct {
+	Tables    []WorkerCatalogTableEntry `json:"tables"`
+	Truncated bool                      `json:"truncated,omitempty"`
+}
+
+// WorkerCatalogColumnEntry — Column metadata entry returned by worker.table_columns.
+type WorkerCatalogColumnEntry struct {
+	Name         string `json:"name"`
+	DataType     string `json:"dataType"`
+	Nullable     bool   `json:"nullable"`
+	PrimaryKey   bool   `json:"primaryKey,omitempty"`
+	DefaultValue string `json:"defaultValue,omitempty"`
+	Comment      string `json:"comment,omitempty"`
+}
+
+// WorkerTableColumnsRequest — Request payload for worker.table_columns.
+type WorkerTableColumnsRequest struct {
+	ConnectionId string `json:"connectionId,omitempty"`
+	Driver       string `json:"driver,omitempty"`
+	Database     string `json:"database,omitempty"`
+	Schema       string `json:"schema,omitempty"`
+	Table        string `json:"table"`
+}
+
+// WorkerTableColumnsResponse — Column metadata listing returned by worker.table_columns.
+type WorkerTableColumnsResponse struct {
+	Table   string                     `json:"table"`
+	Columns []WorkerCatalogColumnEntry `json:"columns"`
+}
+
+// WorkerExplainQueryRequest — Request payload for worker.explain_query.
+type WorkerExplainQueryRequest struct {
+	ConnectionId string `json:"connectionId,omitempty"`
+	Driver       string `json:"driver,omitempty"`
+	Database     string `json:"database,omitempty"`
+	Schema       string `json:"schema,omitempty"`
+	SQL          string `json:"sql"`
+	Analyze      bool   `json:"analyze,omitempty"`
+}
+
+// WorkerExplainQueryResponse — Execution plan summary returned by worker.explain_query.
+type WorkerExplainQueryResponse struct {
+	Supported     bool     `json:"supported"`
+	RawPlan       string   `json:"rawPlan,omitempty"`
+	EstimatedRows int64    `json:"estimatedRows,omitempty"`
+	FullTableScan bool     `json:"fullTableScan,omitempty"`
+	ElapsedMs     int64    `json:"elapsedMs,omitempty"`
+	Warnings      []string `json:"warnings,omitempty"`
 }
 
 // SemanticEdgeDto — Directed edge between two canonical EntityId keys in SemanticGraph.
@@ -579,6 +678,41 @@ func (c *UDSClient) VerifyChangePlan(ctx context.Context, p VerifyChangePlanRequ
 func (c *UDSClient) DatabaseStorageSnapshot(ctx context.Context, p DatabaseStorageSnapshotRequest) (DatabaseStorageSnapshotResponse, error) {
 	var res DatabaseStorageSnapshotResponse
 	err := c.call(ctx, MethodDatabaseStorageSnapshot, p, &res, "")
+	return res, err
+}
+
+// WorkerListDatabasesContract — Lists accessible databases for an active connection.
+func (c *UDSClient) WorkerListDatabasesContract(ctx context.Context, p WorkerListDatabasesRequest) (WorkerListDatabasesResponse, error) {
+	var res WorkerListDatabasesResponse
+	err := c.call(ctx, MethodWorkerListDatabasesContract, p, &res, "")
+	return res, err
+}
+
+// WorkerListSchemasContract — Lists schemas inside the selected database.
+func (c *UDSClient) WorkerListSchemasContract(ctx context.Context, p WorkerListSchemasRequest) (WorkerListSchemasResponse, error) {
+	var res WorkerListSchemasResponse
+	err := c.call(ctx, MethodWorkerListSchemasContract, p, &res, "")
+	return res, err
+}
+
+// WorkerListTablesContract — Lists tables and views within the selected database/schema scope.
+func (c *UDSClient) WorkerListTablesContract(ctx context.Context, p WorkerListTablesRequest) (WorkerListTablesResponse, error) {
+	var res WorkerListTablesResponse
+	err := c.call(ctx, MethodWorkerListTablesContract, p, &res, "")
+	return res, err
+}
+
+// WorkerTableColumnsContract — Returns normalized column metadata for a target table.
+func (c *UDSClient) WorkerTableColumnsContract(ctx context.Context, p WorkerTableColumnsRequest) (WorkerTableColumnsResponse, error) {
+	var res WorkerTableColumnsResponse
+	err := c.call(ctx, MethodWorkerTableColumnsContract, p, &res, "")
+	return res, err
+}
+
+// WorkerExplainQueryContract — Runs a read-only EXPLAIN probe for a SQL statement.
+func (c *UDSClient) WorkerExplainQueryContract(ctx context.Context, p WorkerExplainQueryRequest) (WorkerExplainQueryResponse, error) {
+	var res WorkerExplainQueryResponse
+	err := c.call(ctx, MethodWorkerExplainQueryContract, p, &res, "")
 	return res, err
 }
 

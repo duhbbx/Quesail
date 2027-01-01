@@ -1,0 +1,177 @@
+{
+  "schemaVersion": 1,
+  "module": "query_catalog",
+  "doc": "Schema-first RPC contracts for catalog browsing and query execution plans.",
+  "types": [
+    {
+      "name": "WorkerListDatabasesRequest",
+      "doc": "Request payload for worker.list_databases.",
+      "fields": [
+        { "name": "connectionId", "type": "string", "optional": true },
+        { "name": "driver", "type": "string", "optional": true },
+        { "name": "includeSystem", "type": "bool", "default": false, "optional": true }
+      ]
+    },
+    {
+      "name": "WorkerListDatabasesResponse",
+      "doc": "Database listing returned by worker.list_databases.",
+      "fields": [
+        { "name": "databases", "type": "string[]" },
+        { "name": "defaultDatabase", "type": "string", "optional": true }
+      ]
+    },
+    {
+      "name": "WorkerListSchemasRequest",
+      "doc": "Request payload for worker.list_schemas.",
+      "fields": [
+        { "name": "connectionId", "type": "string", "optional": true },
+        { "name": "driver", "type": "string", "optional": true },
+        { "name": "database", "type": "string", "optional": true }
+      ]
+    },
+    {
+      "name": "WorkerListSchemasResponse",
+      "doc": "Schema listing returned by worker.list_schemas.",
+      "fields": [
+        { "name": "schemas", "type": "string[]" },
+        { "name": "defaultSchema", "type": "string", "optional": true }
+      ]
+    },
+    {
+      "name": "WorkerCatalogTableEntry",
+      "doc": "Lightweight catalog table or view entry returned by worker.list_tables.",
+      "fields": [
+        { "name": "name", "type": "string" },
+        { "name": "kind", "type": "string", "optional": true },
+        { "name": "comment", "type": "string", "optional": true },
+        { "name": "estimatedRows", "type": "int64", "default": 0, "optional": true }
+      ]
+    },
+    {
+      "name": "WorkerListTablesRequest",
+      "doc": "Request payload for worker.list_tables.",
+      "fields": [
+        { "name": "connectionId", "type": "string", "optional": true },
+        { "name": "driver", "type": "string", "optional": true },
+        { "name": "database", "type": "string", "optional": true },
+        { "name": "schema", "type": "string", "optional": true },
+        { "name": "pattern", "type": "string", "optional": true }
+      ]
+    },
+    {
+      "name": "WorkerListTablesResponse",
+      "doc": "Table listing returned by worker.list_tables.",
+      "fields": [
+        { "name": "tables", "type": "WorkerCatalogTableEntry[]" },
+        { "name": "truncated", "type": "bool", "default": false, "optional": true }
+      ]
+    },
+    {
+      "name": "WorkerCatalogColumnEntry",
+      "doc": "Column metadata entry returned by worker.table_columns.",
+      "fields": [
+        { "name": "name", "type": "string" },
+        { "name": "dataType", "type": "string" },
+        { "name": "nullable", "type": "bool", "default": true },
+        { "name": "primaryKey", "type": "bool", "default": false, "optional": true },
+        { "name": "defaultValue", "type": "string", "optional": true },
+        { "name": "comment", "type": "string", "optional": true }
+      ]
+    },
+    {
+      "name": "WorkerTableColumnsRequest",
+      "doc": "Request payload for worker.table_columns.",
+      "fields": [
+        { "name": "connectionId", "type": "string", "optional": true },
+        { "name": "driver", "type": "string", "optional": true },
+        { "name": "database", "type": "string", "optional": true },
+        { "name": "schema", "type": "string", "optional": true },
+        { "name": "table", "type": "string" }
+      ]
+    },
+    {
+      "name": "WorkerTableColumnsResponse",
+      "doc": "Column metadata listing returned by worker.table_columns.",
+      "fields": [
+        { "name": "table", "type": "string" },
+        { "name": "columns", "type": "WorkerCatalogColumnEntry[]" }
+      ]
+    },
+    {
+      "name": "WorkerExplainQueryRequest",
+      "doc": "Request payload for worker.explain_query.",
+      "fields": [
+        { "name": "connectionId", "type": "string", "optional": true },
+        { "name": "driver", "type": "string", "optional": true },
+        { "name": "database", "type": "string", "optional": true },
+        { "name": "schema", "type": "string", "optional": true },
+        { "name": "sql", "type": "string", "goName": "SQL" },
+        { "name": "analyze", "type": "bool", "default": false, "optional": true }
+      ]
+    },
+    {
+      "name": "WorkerExplainQueryResponse",
+      "doc": "Execution plan summary returned by worker.explain_query.",
+      "fields": [
+        { "name": "supported", "type": "bool", "default": false },
+        { "name": "rawPlan", "type": "string", "optional": true },
+        { "name": "estimatedRows", "type": "int64", "default": 0, "optional": true },
+        { "name": "fullTableScan", "type": "bool", "default": false, "optional": true },
+        { "name": "elapsedMs", "type": "int64", "default": 0, "optional": true },
+        { "name": "warnings", "type": "string[]", "optional": true }
+      ]
+    }
+  ],
+  "methods": [
+    {
+      "rpcMethod": "worker.list_databases",
+      "name": "WorkerListDatabasesContract",
+      "tsName": "workerListDatabasesContract",
+      "lane": "query",
+      "httpPath": "/api/v1/workbench/{assetId}/databases",
+      "requestType": "WorkerListDatabasesRequest",
+      "responseType": "WorkerListDatabasesResponse",
+      "doc": "Lists accessible databases for an active connection."
+    },
+    {
+      "rpcMethod": "worker.list_schemas",
+      "name": "WorkerListSchemasContract",
+      "tsName": "workerListSchemasContract",
+      "lane": "fast",
+      "httpPath": "/api/v1/workbench/{assetId}/schemas",
+      "requestType": "WorkerListSchemasRequest",
+      "responseType": "WorkerListSchemasResponse",
+      "doc": "Lists schemas inside the selected database."
+    },
+    {
+      "rpcMethod": "worker.list_tables",
+      "name": "WorkerListTablesContract",
+      "tsName": "workerListTablesContract",
+      "lane": "fast",
+      "httpPath": "/api/v1/workbench/{assetId}/tables",
+      "requestType": "WorkerListTablesRequest",
+      "responseType": "WorkerListTablesResponse",
+      "doc": "Lists tables and views within the selected database/schema scope."
+    },
+    {
+      "rpcMethod": "worker.table_columns",
+      "name": "WorkerTableColumnsContract",
+      "tsName": "workerTableColumnsContract",
+      "lane": "fast",
+      "httpPath": "/api/v1/workbench/{assetId}/table-columns",
+      "requestType": "WorkerTableColumnsRequest",
+      "responseType": "WorkerTableColumnsResponse",
+      "doc": "Returns normalized column metadata for a target table."
+    },
+    {
+      "rpcMethod": "worker.explain_query",
+      "name": "WorkerExplainQueryContract",
+      "tsName": "workerExplainQueryContract",
+      "lane": "query",
+      "httpPath": "/api/v1/workbench/{assetId}/explain-query",
+      "requestType": "WorkerExplainQueryRequest",
+      "responseType": "WorkerExplainQueryResponse",
+      "doc": "Runs a read-only EXPLAIN probe for a SQL statement."
+    }
+  ]
+}
