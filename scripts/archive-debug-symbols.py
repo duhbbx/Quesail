@@ -27,6 +27,7 @@ def archive_macos(bin_dir: Path, out_archive: Path, best_effort: bool) -> int:
         bin_dir / "libquesail_sql_optimizer.dylib",
         bin_dir / "libquesail_sql_lint.dylib",
         bin_dir / "libquesail_sql_lsp.dylib",
+        bin_dir / "libquesail_sql_c.dylib",
     ]
     existing: list[Path] = []
     seen_names: set[str] = set()
@@ -83,6 +84,7 @@ def archive_linux(build_dir: Path, out_archive: Path, best_effort: bool) -> int:
         build_dir / "libquesail_sql_optimizer.so",
         build_dir / "libquesail_sql_lint.so",
         build_dir / "libquesail_sql_lsp.so",
+        build_dir / "libquesail_sql_c.so",
     ]
     existing = [p for p in candidates if p.is_file()]
     if not existing:

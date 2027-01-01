@@ -171,12 +171,12 @@ quesail_add_core_test(quesail-cli-ci-commands-tests quesail-cli-ci-commands
 quesail_add_core_test(quesail-repo-lineage-impact-tests quesail-repo-lineage-impact
     SOURCES tests/repo_lineage_and_impact_test.cpp apps/tools/cli_ci_commands.cpp apps/tools/cli_governance_commands.cpp
     INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/apps/tools"
-    LIBS quesail_sql_lint
+    LIBS quesail_compare quesail_sql_lint
     TIMEOUT 60)
 quesail_add_core_test(quesail-governance-cli-mcp-tests quesail-governance-cli-mcp
     SOURCES tests/governance_cli_mcp_test.cpp apps/tools/cli_ci_commands.cpp apps/tools/cli_governance_commands.cpp
     INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/apps/tools"
-    LIBS quesail_sql_lint
+    LIBS quesail_compare quesail_sql_lint
     TIMEOUT 60)
 quesail_add_core_test(quesail-data-edit-coverage-tests quesail-data-edit-coverage
     SOURCES tests/data_edit_coverage_test.cpp
