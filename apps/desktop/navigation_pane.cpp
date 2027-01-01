@@ -664,8 +664,8 @@ class NavigationTree final : public quesail::ui::ObjectTree {
 
 class NavigationIconDelegate final : public quesail::ui::EnlargedItemIconDelegate {
   public:
-    explicit NavigationIconDelegate(QObject *parent = nullptr, quesail::ui::NavigationInlineCloseController *inlineClose = nullptr)
-        : quesail::ui::EnlargedItemIconDelegate(parent), inlineClose_(inlineClose) {}
+    explicit NavigationIconDelegate(QObject *parent = nullptr)
+        : quesail::ui::EnlargedItemIconDelegate(parent) {}
   protected:
     QRect artworkRect(const QRect& decoration) const override { return decoration; }
     int targetIconTextGap() const override { return 6; }
@@ -677,19 +677,13 @@ class NavigationIconDelegate final : public quesail::ui::EnlargedItemIconDelegat
             return;
         const auto count = index.data(NavigationCountRole).toString();
         const auto comment = index.data(NavigationCommentRole).toString();
-        const bool showCloseBtn = inlineClose_ && inlineClose_->shouldShowButton(option, index);
-        if (count.isEmpty() && comment.isEmpty() && !showCloseBtn) { EnlargedItemIconDelegate::paintItemContents(painter, style, option, index); return; }
-        const auto *view = qobject_cast<const QAbstractItemView *>(option.widget);
-        const QRect btnRect = showCloseBtn ? quesail::ui::inlineCloseButtonRect(view, option.rect, option.direction) : QRect{};
-        const QRect contentClip = showCloseBtn ? ((option.direction == Qt::RightToLeft) ? option.rect.adjusted(btnRect.width() + 8, 0, 0, 0) : option.rect.adjusted(0, 0, -(btnRect.width() + 8), 0)) : QRect{};
+        if (count.isEmpty() && comment.isEmpty()) { EnlargedItemIconDelegate::paintItemContents(painter, style, option, index); return; }
         auto name = option;
         const auto rawName = displayText(index.data(Qt::DisplayRole), option.locale);
         const auto node = index.data(CatalogRole).value<quesail::CatalogNode>();
         name.text = (quesail::currentUiLanguage() != quesail::UiLanguage::ZhCn && isTranslatableNavigationLabel(node)) ? quesail::trText(rawName) : rawName;
-        if (showCloseBtn) { painter->save(); painter->setClipRect(contentClip, Qt::IntersectClip); }
         EnlargedItemIconDelegate::paintItemContents(painter, style, name, index);
-        quesail::ui::paintNavigationItemAnnotations(painter, style, option, index, name.text, count, comment, contentClip);
-        if (showCloseBtn) { painter->restore(); quesail::ui::paintInlineCloseButton(painter, option, index, inlineClose_->isButtonHovered(index), inlineClose_->isButtonPressed(index)); }
+        quesail::ui::paintNavigationItemAnnotations(painter, style, option, index, name.text, count, comment, QRect{});
     }
 
     QIcon artworkForPainting(const QStyleOptionViewItem &option,
@@ -769,7 +763,6 @@ class NavigationIconDelegate final : public quesail::ui::EnlargedItemIconDelegat
   private:
     mutable QCache<qint64, QIcon> mutedIcons_;
     mutable QCache<QString, QIcon> databaseArtwork_;
-    quesail::ui::NavigationInlineCloseController *inlineClose_ = nullptr;
 };
 
 template <class Entry>
@@ -828,10 +821,7 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
 
     tree_->setObjectName("connectionTree");
     tree_->setHeaderHidden(true);
-    inlineCloseController_ = new quesail::ui::NavigationInlineCloseController(tree_, this);
-    connect(inlineCloseController_, &quesail::ui::NavigationInlineCloseController::closeConnectionRequested, this, &NavigationPane::closeConnectionRequested);
-    connect(inlineCloseController_, &quesail::ui::NavigationInlineCloseController::closeGroupRequested, this, &NavigationPane::closeGroupConnectionsRequested);
-    tree_->setItemDelegate(new NavigationIconDelegate(tree_, inlineCloseController_));
+    tree_->setItemDelegate(new NavigationIconDelegate(tree_));
     tree_->setIndentation(16);
     tree_->setUniformRowHeights(true);
     tree_->setExpandsOnDoubleClick(false);
@@ -1068,12 +1058,6 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
     collapse->setToolButtonStyle(Qt::ToolButtonIconOnly);
     collapse->setAccessibleName("收起");
     collapse->setToolTip("折叠全部导航节点");
-    closeAllConnectionsBtn_ = new quesail::ui::Button({}, "closeAllConnectionsButton", quesail::ui::QuickActionIcon::Disconnect, this);
-    closeAllConnectionsBtn_->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    closeAllConnectionsBtn_->setToolTip("关闭全部连接");
-    closeAllConnectionsBtn_->setEnabled(false);
-    connect(closeAllConnectionsBtn_, &QToolButton::clicked, this, &NavigationPane::closeAllConnectionsRequested);
-    navQuickBtns->addWidget(closeAllConnectionsBtn_);
     navQuickBtns->addWidget(collapse);
     searchRow->addLayout(navQuickBtns);
     layout->addLayout(searchRow);
@@ -2046,12 +2030,7 @@ QStringList NavigationPane::openConnectionIdsInGroup(const QString &groupId) con
 QStringList NavigationPane::openConnectionIds() const { return quesail::ui::collectAllOpenConnectionIds(tree_, [this](const QString &id) { return connectionOpen(id); }); }
 QString NavigationPane::connectionGroupName(const QString &groupId) const { for (const auto &g : groups_) if (g.id == groupId) return g.name; return {}; }
 int NavigationPane::refreshGroupConnectionCounts() {
-    const int total = quesail::ui::refreshAllGroupConnectionCounts(tree_, [this](const QString &id) { return connectionOpen(id); });
-    if (closeAllConnectionsBtn_) {
-        closeAllConnectionsBtn_->setEnabled(total > 0);
-        closeAllConnectionsBtn_->setToolTip(total > 0 ? quesail::trText(QStringLiteral("断开全部 %1 个活跃连接会话")).arg(total) : quesail::trText(QStringLiteral("断开全部会话")));
-    }
-    return total;
+    return quesail::ui::refreshAllGroupConnectionCounts(tree_, [this](const QString &id) { return connectionOpen(id); });
 }
 
 void NavigationPane::setSshConnected(const QString &id, bool connected) {

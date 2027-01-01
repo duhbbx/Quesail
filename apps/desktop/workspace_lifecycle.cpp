@@ -463,12 +463,6 @@ int MainWindow::disconnectProfilesUsingDriverPackage(quesail::DriverPackage pack
 }
 
 void MainWindow::installNavigationConnectionCloseWiring() {
-    connect(navigation_, &NavigationPane::closeConnectionRequested, this, [this](const QString &profileId) {
-        QTimer::singleShot(0, this, [this, profileId] {
-            if (auto *item = navigation_->connectionItem(profileId))
-                closeConnection(item);
-        });
-    });
     connect(navigation_, &NavigationPane::connectionExpanded, this, [this](const QString &profileId) {
         if (metadata_ && metadata_->isManuallyDisconnected(profileId)) {
             metadata_->clearManuallyDisconnected(profileId);

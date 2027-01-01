@@ -31,7 +31,6 @@ namespace ui {
 class ObjectTree;
 class TextInput;
 class Button;
-class NavigationInlineCloseController;
 } // namespace ui
 } // namespace quesail
 
@@ -204,7 +203,6 @@ class NavigationPane final : public QWidget {
     void sqlFilesDropped(const QString &profileId, const quesail::CatalogNode &node, const QStringList &files);
     void statusChanged(const QString &message);
     void newLocalDatabaseRequested();
-    void closeConnectionRequested(const QString &profileId);
     void closeGroupConnectionsRequested(const QString &groupId);
     void closeAllConnectionsRequested();
     void connectionExpanded(const QString &profileId);
@@ -222,8 +220,6 @@ class NavigationPane final : public QWidget {
     CredentialPrompt silentCredentialLoader_;
     std::function<bool(const QString &)> isManuallyDisconnected_;
     quesail::ui::ObjectTree *tree_;
-    quesail::ui::NavigationInlineCloseController *inlineCloseController_ = nullptr;
-    quesail::ui::Button *closeAllConnectionsBtn_ = nullptr;
     QFrame *searchBar_ = nullptr;
     quesail::ui::TextInput *search_;
     quesail::ui::Button *searchOptionsBtn_ = nullptr;

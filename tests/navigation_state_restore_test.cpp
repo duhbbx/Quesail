@@ -700,8 +700,8 @@ private slots:
         pane.rebuild();
 
         auto *tree = pane.findChild<QTreeWidget *>(QStringLiteral("connectionTree"));
-        auto *closeAllBtn = pane.findChild<QToolButton *>(QStringLiteral("closeAllConnectionsButton"));
-        QVERIFY(tree != nullptr && closeAllBtn != nullptr);
+        QVERIFY(tree != nullptr);
+        QVERIFY(pane.findChild<QToolButton *>(QStringLiteral("closeAllConnectionsButton")) == nullptr);
         auto *prodItem = tree->topLevelItem(0);
         auto *devItem = tree->topLevelItem(1);
         QVERIFY(prodItem != nullptr && devItem != nullptr);
@@ -709,7 +709,6 @@ private slots:
         QCOMPARE(prodItem->data(0, NavigationCountRole).toString(), QStringLiteral("(0/3)"));
         QCOMPARE(prodItem->data(0, GroupOpenCountRole).toInt(), 0);
         QCOMPARE(devItem->data(0, NavigationCountRole).toString(), QStringLiteral("(0/2)"));
-        QVERIFY(!closeAllBtn->isEnabled());
 
         // Group badge must stay visible even when showCounts is turned off.
         ObjectNavigationSettings navSettings;
@@ -723,7 +722,6 @@ private slots:
         QCOMPARE(prodItem->data(0, GroupOpenCountRole).toInt(), 1);
         QVERIFY(prodItem->toolTip(0).contains(QStringLiteral("1")));
         QVERIFY(prodItem->toolTip(0).contains(QStringLiteral("Prod A")));
-        QVERIFY(closeAllBtn->isEnabled());
         QCOMPARE(pane.openConnectionIdsInGroup(QStringLiteral("g-prod")), QStringList{QStringLiteral("p1")});
         QCOMPARE(pane.openConnectionIds(), QStringList{QStringLiteral("p1")});
 
@@ -766,18 +764,13 @@ private slots:
         QTest::qWait(20);
 
         auto *tree = pane.findChild<QTreeWidget *>(QStringLiteral("connectionTree"));
-        auto *closeAllBtn = pane.findChild<QToolButton *>(QStringLiteral("closeAllConnectionsButton"));
-        QVERIFY(tree != nullptr && closeAllBtn != nullptr);
+        QVERIFY(tree != nullptr);
+        QVERIFY(pane.findChild<QToolButton *>(QStringLiteral("closeAllConnectionsButton")) == nullptr);
         auto *groupItem = tree->topLevelItem(0);
         auto *connItem = groupItem->child(0);
         QVERIFY(groupItem != nullptr && connItem != nullptr);
 
-        const QModelIndex groupIdx = tree->model()->index(0, 0);
-        const QModelIndex connIdx = tree->model()->index(0, 0, groupIdx);
-
-        // Closed state: inline close disabled, menu actions disabled.
-        QVERIFY(!ui::itemSupportsInlineClose(groupIdx));
-        QVERIFY(!ui::itemSupportsInlineClose(connIdx));
+        // Closed state: context menu actions disabled.
         {
             QMenu menu;
             pane.appendGroupAction(menu, NodeAction::DisconnectGroup, groupItem);
@@ -788,12 +781,12 @@ private slots:
             QVERIFY(allAct != nullptr && !allAct->isEnabled());
         }
 
-        // Open connection: inline close active, menu actions enabled.
+        // Open connection: context menu actions enabled and emit expected signals.
         pane.setSshConnected(QStringLiteral("ssh-1"), true);
         pane.refreshConnectionStates({});
         QTest::qWait(20);
-        QVERIFY(ui::itemSupportsInlineClose(groupIdx));
-        QVERIFY(ui::itemSupportsInlineClose(connIdx));
+        QSignalSpy closeGrpSpy(&pane, &NavigationPane::closeGroupConnectionsRequested);
+        QSignalSpy closeAllSpy(&pane, &NavigationPane::closeAllConnectionsRequested);
         {
             QMenu menu;
             pane.appendGroupAction(menu, NodeAction::DisconnectGroup, groupItem);
@@ -802,33 +795,13 @@ private slots:
             auto *allAct = menu.findChild<QAction *>(QStringLiteral("contextCloseAllConnections"));
             QVERIFY(grpAct != nullptr && grpAct->isEnabled());
             QVERIFY(allAct != nullptr && allAct->isEnabled());
+            grpAct->trigger();
+            allAct->trigger();
         }
-
-        // Click inline close button on connection row -> emits closeConnectionRequested without collapsing group.
-        QSignalSpy closeConnSpy(&pane, &NavigationPane::closeConnectionRequested);
-        QSignalSpy closeGrpSpy(&pane, &NavigationPane::closeGroupConnectionsRequested);
-        QSignalSpy closeAllSpy(&pane, &NavigationPane::closeAllConnectionsRequested);
-
-        const QRect connRow = tree->visualRect(connIdx);
-        const QRect connBtn = ui::inlineCloseButtonRect(tree, connRow, tree->layoutDirection());
-        QTest::mouseMove(tree->viewport(), connBtn.center());
-        QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, connBtn.center());
-        QCOMPARE(closeConnSpy.count(), 1);
-        QCOMPARE(closeConnSpy.at(0).at(0).toString(), QStringLiteral("ssh-1"));
-        QVERIFY(groupItem->isExpanded());
-
-        // Click inline close button on group row -> emits closeGroupConnectionsRequested without toggling expansion.
-        const QRect groupRow = tree->visualRect(groupIdx);
-        const QRect groupBtn = ui::inlineCloseButtonRect(tree, groupRow, tree->layoutDirection());
-        QTest::mouseMove(tree->viewport(), groupBtn.center());
-        QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, groupBtn.center());
         QCOMPARE(closeGrpSpy.count(), 1);
         QCOMPARE(closeGrpSpy.at(0).at(0).toString(), QStringLiteral("g1"));
-        QVERIFY(groupItem->isExpanded());
-
-        // Click toolbar close-all button -> emits closeAllConnectionsRequested.
-        closeAllBtn->click();
         QCOMPARE(closeAllSpy.count(), 1);
+        QVERIFY(groupItem->isExpanded());
     }
 
     void compactNavQuickButtonsAndPersistentSearchOptionsMenu() {
@@ -845,18 +818,16 @@ private slots:
         pane.show();
         QTest::qWait(20);
 
-        auto *closeAllBtn = pane.findChild<QToolButton *>(QStringLiteral("closeAllConnectionsButton"));
+        QVERIFY(pane.findChild<QToolButton *>(QStringLiteral("closeAllConnectionsButton")) == nullptr);
         auto *collapseBtn = pane.findChild<QToolButton *>(QStringLiteral("collapseNavigation"));
         auto *optionsBtn = pane.findChild<QToolButton *>(QStringLiteral("navSearchOptions"));
         auto *optMenu = optionsBtn ? static_cast<ui::ToolbarMenu *>(optionsBtn->findChild<QMenu *>(QStringLiteral("navSearchOptionsMenu"))) : nullptr;
-        QVERIFY(closeAllBtn && collapseBtn && optionsBtn && optMenu);
+        QVERIFY(collapseBtn && optionsBtn && optMenu);
 
-        // Collapse button is icon-only with hover tooltip and sits tightly beside close-all.
+        // Collapse button is icon-only with hover tooltip.
         QVERIFY(collapseBtn->text().isEmpty());
         QCOMPARE(collapseBtn->toolButtonStyle(), Qt::ToolButtonIconOnly);
         QVERIFY(!collapseBtn->toolTip().isEmpty());
-        const int gap = collapseBtn->geometry().left() - closeAllBtn->geometry().right() - 1;
-        QVERIFY2(gap >= 0 && gap <= 4, qPrintable(QStringLiteral("expected tight gap <= 4px, got %1").arg(gap)));
 
         // Search options menu stays open across multiple selections and clears.
         QVERIFY(optMenu->stayOpenOnTrigger());
