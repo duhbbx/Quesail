@@ -40,11 +40,16 @@ QString effectiveSchema(const ConnectionProfile &profile, const QString &schema)
     return {};
 }
 
-ConnectionProfile scopedProfile(const ConnectionProfile &profile, const QString &schema) {
+ConnectionProfile scopedProfileWithDatabase(const ConnectionProfile &profile,
+                                            const QString &database,
+                                            const QString &schema) {
     ConnectionProfile scoped = profile;
-    const QString trimmed = schema.trimmed();
-    if (isMySqlFamily(scoped.driver) && !trimmed.isEmpty())
-        scoped.database = trimmed;
+    const QString dbTrimmed = database.trimmed();
+    const QString schemaTrimmed = schema.trimmed();
+    if (!dbTrimmed.isEmpty())
+        scoped.database = dbTrimmed;
+    else if (isMySqlFamily(scoped.driver) && !schemaTrimmed.isEmpty())
+        scoped.database = schemaTrimmed;
     scoped.advanced.initialSql.clear();
     return scoped;
 }
@@ -141,7 +146,7 @@ StepOutcome executeSingleAttempt(const AutomationStep &step,
             return out;
         }
 
-        const ConnectionProfile scoped = scopedProfile(src, step.sourceSchema);
+        const ConnectionProfile scoped = scopedProfileWithDatabase(src, step.sourceDatabase, step.sourceSchema);
         auto db = connectDatabase(scoped);
         const QString schemaTrimmed = step.sourceSchema.trimmed();
         if (!schemaTrimmed.isEmpty() && !isMySqlFamily(scoped.driver) &&
@@ -194,14 +199,16 @@ StepOutcome executeSingleAttempt(const AutomationStep &step,
         if (!resolveProfile(step.targetConnectionId, QStringLiteral("目标"), dst))
             return out;
 
-        const QString srcSchema = effectiveSchema(src, step.sourceSchema);
-        const QString dstSchema = effectiveSchema(dst, step.targetSchema);
+        const ConnectionProfile scopedSrc = scopedProfileWithDatabase(src, step.sourceDatabase, step.sourceSchema);
+        const ConnectionProfile scopedDst = scopedProfileWithDatabase(dst, step.targetDatabase, step.targetSchema);
+        const QString srcSchema = effectiveSchema(scopedSrc, step.sourceSchema);
+        const QString dstSchema = effectiveSchema(scopedDst, step.targetSchema);
         const auto hooks = compareRuntimeHooks();
         if (!hooks.compareSchemas) {
             out.error = trText(QStringLiteral("比对模块未初始化。"));
             return out;
         }
-        const SchemaCompareResult cmp = hooks.compareSchemas(src, srcSchema, dst, dstSchema, {}, cancel);
+        const SchemaCompareResult cmp = hooks.compareSchemas(scopedSrc, srcSchema, scopedDst, dstSchema, {}, cancel);
         if (cmp.cancelled || isCancelled(cancel)) {
             out.cancelled = true;
             out.error = QStringLiteral("结构比对已取消");
@@ -237,17 +244,20 @@ StepOutcome executeSingleAttempt(const AutomationStep &step,
             return out;
         }
 
+        const ConnectionProfile scopedSrc = scopedProfileWithDatabase(src, step.sourceDatabase, step.sourceSchema);
+        const ConnectionProfile scopedDst = scopedProfileWithDatabase(dst, step.targetDatabase, step.targetSchema);
+
         CatalogNode srcNode;
         srcNode.kind = QStringLiteral("table");
-        srcNode.database = src.database;
-        srcNode.schema = effectiveSchema(src, step.sourceSchema);
+        srcNode.database = scopedSrc.database;
+        srcNode.schema = effectiveSchema(scopedSrc, step.sourceSchema);
         srcNode.object = table;
         srcNode.name = table;
 
         CatalogNode dstNode;
         dstNode.kind = QStringLiteral("table");
-        dstNode.database = dst.database;
-        dstNode.schema = effectiveSchema(dst, step.targetSchema);
+        dstNode.database = scopedDst.database;
+        dstNode.schema = effectiveSchema(scopedDst, step.targetSchema);
         dstNode.object = table;
         dstNode.name = table;
 
@@ -256,7 +266,7 @@ StepOutcome executeSingleAttempt(const AutomationStep &step,
             out.error = trText(QStringLiteral("比对模块未初始化。"));
             return out;
         }
-        const DataCompareResult cmp = hooks.compareTableData(src, srcNode, dst, dstNode, {}, cancel);
+        const DataCompareResult cmp = hooks.compareTableData(scopedSrc, srcNode, scopedDst, dstNode, {}, cancel);
         if (cmp.cancelled || isCancelled(cancel)) {
             out.cancelled = true;
             out.error = QStringLiteral("数据比对已取消");
@@ -302,10 +312,12 @@ StepOutcome executeSingleAttempt(const AutomationStep &step,
             }
         }
 
+        const ConnectionProfile scopedSrc = scopedProfileWithDatabase(src, step.sourceDatabase, step.sourceSchema);
+        const ConnectionProfile scopedDst = scopedProfileWithDatabase(dst, step.targetDatabase, step.targetSchema);
         const DataTransferPlan plan = planDataTransfer(
-            src,
+            scopedSrc,
             step.sourceSchema,
-            dst,
+            scopedDst,
             step.targetSchema,
             filter,
             DataTransferMode::SchemaAndData,
@@ -317,7 +329,7 @@ StepOutcome executeSingleAttempt(const AutomationStep &step,
             return out;
         }
 
-        const DataTransferReport transfer = runDataTransfer(src, dst, plan, 500, cancel);
+        const DataTransferReport transfer = runDataTransfer(scopedSrc, scopedDst, plan, 500, cancel);
         if (transfer.cancelled || isCancelled(cancel)) {
             out.cancelled = true;
             out.error = QStringLiteral("数据迁移已取消");
@@ -361,7 +373,7 @@ StepOutcome executeSingleAttempt(const AutomationStep &step,
             sql = QStringLiteral("SELECT * FROM ") + qualified;
         }
 
-        const ConnectionProfile scoped = scopedProfile(src, step.sourceSchema);
+        const ConnectionProfile scoped = scopedProfileWithDatabase(src, step.sourceDatabase, step.sourceSchema);
         auto db = connectDatabase(scoped);
         const QueryLimits limits{kMaxExportRows, kMaxExportBytes, kMaxExportCellBytes, false};
         const QueryResult qr = db->execute(sql, limits, cancel);
@@ -411,13 +423,14 @@ StepOutcome executeSingleAttempt(const AutomationStep &step,
 } // namespace
 
 bool AutomationStep::operator==(const AutomationStep &other) const {
-    return std::tie(id, name, kind, connectionId, targetConnectionId, sourceSchema, targetSchema,
-                    tableName, sqlOrPath, exportPath, exportFormat, failOnDrift, maxRetries, enabled,
-                    runCondition, dependsOnStepId, retryDelayMs, webhookUrl) ==
+    return std::tie(id, name, kind, connectionId, targetConnectionId, sourceDatabase, targetDatabase,
+                    sourceSchema, targetSchema, tableName, sqlOrPath, exportPath, exportFormat, failOnDrift,
+                    maxRetries, enabled, runCondition, dependsOnStepId, retryDelayMs, webhookUrl) ==
            std::tie(other.id, other.name, other.kind, other.connectionId, other.targetConnectionId,
-                    other.sourceSchema, other.targetSchema, other.tableName, other.sqlOrPath,
-                    other.exportPath, other.exportFormat, other.failOnDrift, other.maxRetries, other.enabled,
-                    other.runCondition, other.dependsOnStepId, other.retryDelayMs, other.webhookUrl);
+                    other.sourceDatabase, other.targetDatabase, other.sourceSchema, other.targetSchema,
+                    other.tableName, other.sqlOrPath, other.exportPath, other.exportFormat, other.failOnDrift,
+                    other.maxRetries, other.enabled, other.runCondition, other.dependsOnStepId,
+                    other.retryDelayMs, other.webhookUrl);
 }
 
 bool AutomationPipeline::operator==(const AutomationPipeline &other) const {
@@ -511,6 +524,10 @@ QJsonObject serializeAutomationPipeline(const AutomationPipeline &pipeline) {
         sObj.insert(QStringLiteral("kind"), automationStepKindKey(step.kind));
         sObj.insert(QStringLiteral("connectionId"), step.connectionId);
         sObj.insert(QStringLiteral("targetConnectionId"), step.targetConnectionId);
+        if (!step.sourceDatabase.trimmed().isEmpty())
+            sObj.insert(QStringLiteral("sourceDatabase"), step.sourceDatabase);
+        if (!step.targetDatabase.trimmed().isEmpty())
+            sObj.insert(QStringLiteral("targetDatabase"), step.targetDatabase);
         sObj.insert(QStringLiteral("sourceSchema"), step.sourceSchema);
         sObj.insert(QStringLiteral("targetSchema"), step.targetSchema);
         sObj.insert(QStringLiteral("tableName"), step.tableName);
@@ -569,6 +586,8 @@ AutomationPipeline parseAutomationPipeline(const QJsonObject &obj) {
         step.kind = automationStepKindFromKey(sObj.value(QStringLiteral("kind")).toString());
         step.connectionId = sObj.value(QStringLiteral("connectionId")).toString();
         step.targetConnectionId = sObj.value(QStringLiteral("targetConnectionId")).toString();
+        step.sourceDatabase = sObj.value(QStringLiteral("sourceDatabase")).toString();
+        step.targetDatabase = sObj.value(QStringLiteral("targetDatabase")).toString();
         step.sourceSchema = sObj.value(QStringLiteral("sourceSchema")).toString();
         step.targetSchema = sObj.value(QStringLiteral("targetSchema")).toString();
         step.tableName = sObj.value(QStringLiteral("tableName")).toString();
@@ -677,6 +696,8 @@ AutomationRunReport runAutomationPipelineWithOptions(
         AutomationStep step = pipeline.steps[i];
         step.sqlOrPath = substitutePipelineVariables(step.sqlOrPath, runtimeVars);
         step.exportPath = substitutePipelineVariables(step.exportPath, runtimeVars);
+        step.sourceDatabase = substitutePipelineVariables(step.sourceDatabase, runtimeVars);
+        step.targetDatabase = substitutePipelineVariables(step.targetDatabase, runtimeVars);
         step.sourceSchema = substitutePipelineVariables(step.sourceSchema, runtimeVars);
         step.targetSchema = substitutePipelineVariables(step.targetSchema, runtimeVars);
         step.tableName = substitutePipelineVariables(step.tableName, runtimeVars);

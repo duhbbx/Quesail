@@ -177,6 +177,7 @@ set(quesail_desktop_editor_sources
     apps/desktop/sql_refactoring_preview_dialog.cpp
     apps/desktop/sql_text_view.cpp
     apps/desktop/sql_workspace_usages_dialog.cpp
+    apps/desktop/visual_query_builder_databases.cpp
     apps/desktop/visual_query_builder_pane.cpp
 )
 add_library(quesail_desktop_editor STATIC ${quesail_desktop_editor_sources})

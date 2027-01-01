@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "catalog_surface_spec.hpp"
 #include "database_clone_detail_dialog.hpp"
 #include "database_copy_dialog.hpp"
 #include "data_transfer_pane.hpp"
@@ -135,8 +136,14 @@ void MainWindow::openDatabaseCopyDialog(const QString &profileId, const quesail:
         openDataTransfer();
         if (auto *pane = qobject_cast<DataTransferPane *>(tabs_->currentWidget())) {
             pane->setPreferredTransferMode(toDataTransferMode(req.mode));
-            pane->setSourceSelection(req.source.id, req.sourceScopeName());
-            pane->setTargetSelection(req.target.id, req.targetScopeName());
+            const QString srcDb = !req.sourceDatabase.trimmed().isEmpty() ? req.sourceDatabase.trimmed() : req.source.database.trimmed();
+            const QString dstDb = !req.targetDatabase.trimmed().isEmpty() ? req.targetDatabase.trimmed() : req.target.database.trimmed();
+            const QString srcSchema = req.isSchemaScope ? req.sourceScopeName()
+                                                        : (quesail::scopeNamespaceSpec(req.source).hasSchema ? req.sourceSchema.trimmed() : req.sourceScopeName());
+            const QString dstSchema = req.isSchemaScope ? req.targetScopeName()
+                                                        : (quesail::scopeNamespaceSpec(req.target).hasSchema ? req.targetSchema.trimmed() : req.targetScopeName());
+            pane->setSourceSelection(req.source.id, srcSchema, srcDb);
+            pane->setTargetSelection(req.target.id, dstSchema, dstDb);
         }
         return;
     }

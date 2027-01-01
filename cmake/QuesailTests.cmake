@@ -271,6 +271,10 @@ quesail_add_desktop_test(quesail-data-transfer-database-scope-tests quesail-data
     SOURCES tests/data_transfer_database_scope_test.cpp
     PCH
     TIMEOUT 30)
+quesail_add_desktop_test(quesail-two-level-database-scope-tests quesail-two-level-database-scope
+    SOURCES tests/two_level_database_scope_test.cpp
+    PCH
+    TIMEOUT 30)
 quesail_add_desktop_test(quesail-status-label-tests quesail-status-label
     SOURCES tests/status_label_test.cpp
     PCH

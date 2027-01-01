@@ -56,6 +56,7 @@ private:
     void loadStepIntoEditor(int row);
     void saveEditorToStep();
     void updateEditorVisibilityForKind();
+    void fetchEndpointDatabasesAsync(bool isTarget);
     void chooseSqlFile();
     void chooseExportFile();
     void startRun();
@@ -101,6 +102,8 @@ private:
     quesail::ui::Select *stepKindSelect_ = nullptr;
     quesail::ui::Select *sourceConnSelect_ = nullptr;
     quesail::ui::Select *targetConnSelect_ = nullptr;
+    quesail::ui::Select *sourceDbInput_ = nullptr;
+    quesail::ui::Select *targetDbInput_ = nullptr;
     quesail::ui::TextInput *sourceSchemaInput_ = nullptr;
     quesail::ui::TextInput *targetSchemaInput_ = nullptr;
     quesail::ui::TextInput *tableNameInput_ = nullptr;
@@ -116,6 +119,9 @@ private:
     quesail::ui::NumberInput *maxRetriesInput_ = nullptr;
 
     QLabel *targetConnLabel_ = nullptr;
+    QLabel *sourceDbLabel_ = nullptr;
+    QLabel *targetDbLabel_ = nullptr;
+    QLabel *sourceSchemaLabel_ = nullptr;
     QLabel *targetSchemaLabel_ = nullptr;
     QLabel *tableNameLabel_ = nullptr;
     QLabel *sqlLabel_ = nullptr;
@@ -137,6 +143,8 @@ private:
     bool connectionsPopulatedOnce_ = false;
     int activeRow_ = -1;
     int stepCounter_ = 0;
+    quint64 sourceDbFetchGen_ = 0;
+    quint64 targetDbFetchGen_ = 0;
 
     quesail::Cancellation activeCancel_;
     std::thread workerThread_;

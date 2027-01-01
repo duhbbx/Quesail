@@ -51,6 +51,10 @@ protected:
 private:
     void buildUi();
     void populateTargetConnections();
+    bool targetUsesDatabaseSelector() const;
+    QString selectedTargetDatabase() const;
+    void syncTargetDatabaseControl(bool resetToDefault = false);
+    void fetchTargetDatabasesAsync();
     void applyThemeColors();
     void updatePlanBanner();
     void scheduleTargetExistenceCheck();
@@ -89,12 +93,15 @@ private:
     bool tablesLoaded_ = false;
     bool tablesLoading_ = false;
     bool updatingTableItems_ = false;
+    quint64 targetDbFetchGen_ = 0;
     Cancellation tablesCancel_;
     QStringList loadedTables_;
 
     // UI widgets
     QLabel *sourceLabel_ = nullptr;
     Select *targetConnSelect_ = nullptr;
+    QLabel *targetDbLabel_ = nullptr;
+    Select *targetDbSelect_ = nullptr;
     TextInput *targetNameInput_ = nullptr;
     QLabel *targetStatusLabel_ = nullptr;
     QWidget *conflictRow_ = nullptr;

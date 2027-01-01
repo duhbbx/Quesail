@@ -35,6 +35,8 @@ struct AutomationStep {
     AutomationStepKind kind = AutomationStepKind::RunSqlScript;
     QString connectionId;
     QString targetConnectionId;
+    QString sourceDatabase;
+    QString targetDatabase;
     QString sourceSchema;
     QString targetSchema;
     QString tableName;

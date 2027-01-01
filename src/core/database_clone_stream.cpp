@@ -327,7 +327,9 @@ DatabaseCloneReport executeCrossConnectionStreamClone(const DatabaseCloneRequest
     // Ensure target DB exists before scoping to target database for MySQL/PG/ClickHouse.
     ConnectionProfile targetBootstrap = request.target;
     if (fam == CloneFamily::Postgres && request.isSchemaScope && !request.targetDatabase.trimmed().isEmpty()) {
-        // Connect to postgres DB first if target DB may not exist yet.
+        // Connect to postgres DB first if target DB may not exist yet, then scope bootstrap to target DB.
+        targetBootstrap.database = request.targetDatabase.trimmed();
+        targetBootstrap.advanced.initialSql.clear();
         ConnectionProfile pgAdmin = request.target;
         pgAdmin.database = QStringLiteral("postgres");
         pgAdmin.advanced.initialSql.clear();

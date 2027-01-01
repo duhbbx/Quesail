@@ -2,8 +2,12 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "database_copy_dialog.hpp"
 
+#include "catalog_node_context.hpp"
+#include "catalog_surface_spec.hpp"
 #include "message_dialog.hpp"
+#include "quesail/credentials.hpp"
 #include "quesail/i18n.hpp"
+#include "scope_catalog_service.hpp"
 
 #include <QButtonGroup>
 #include <QEvent>
@@ -70,6 +74,7 @@ DatabaseCopyDialog::DatabaseCopyDialog(const QVector<ConnectionProfile> &profile
 
     buildUi();
     populateTargetConnections();
+    syncTargetDatabaseControl(true);
     updatePlanBanner();
     applyThemeColors();
     bindThemeRefresh(this, [this] { applyThemeColors(); });
@@ -136,7 +141,10 @@ void DatabaseCopyDialog::buildUi() {
     auto *srcIcon = new QLabel(srcRowWidget);
     if (srcProfile)
         srcIcon->setPixmap(connectionListIcon(srcProfile->driver).pixmap(16, 16));
-    sourceLabel_ = new QLabel(QStringLiteral("%1 · %2").arg(srcName, sourceScopeName_), srcRowWidget);
+    const QString srcDisplay = (isSchemaScope_ && !sourceNode_.database.trimmed().isEmpty())
+                                   ? QStringLiteral("%1 · %2.%3").arg(srcName, sourceNode_.database.trimmed(), sourceScopeName_)
+                                   : QStringLiteral("%1 · %2").arg(srcName, sourceScopeName_);
+    sourceLabel_ = new QLabel(srcDisplay, srcRowWidget);
     sourceLabel_->setProperty("i18nSkip", true);
     applyRelativeFont(sourceLabel_, 0, true);
     srcRowLayout->addWidget(srcIcon);
@@ -147,10 +155,32 @@ void DatabaseCopyDialog::buildUi() {
     targetConnSelect_->setObjectName(QStringLiteral("copyTargetConnection"));
     targetConnSelect_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     connect(targetConnSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] {
+        syncTargetDatabaseControl(true);
         updatePlanBanner();
         scheduleTargetExistenceCheck();
     });
     form->addRow(trText("目标连接"), targetConnSelect_);
+
+    targetDbLabel_ = new QLabel(trText("目标数据库"), this);
+    targetDbSelect_ = new Select(this);
+    targetDbSelect_->setObjectName(QStringLiteral("copyTargetDatabaseSelect"));
+    targetDbSelect_->setEditable(true);
+    targetDbSelect_->enableTextFilter();
+    targetDbSelect_->setSearchMode(Select::SearchMode::Always);
+    targetDbSelect_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    connect(targetDbSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] {
+        updatePlanBanner();
+        scheduleTargetExistenceCheck();
+    });
+    if (auto *dbEdit = targetDbSelect_->lineEdit()) {
+        connect(dbEdit, &QLineEdit::textChanged, this, [this] {
+            updatePlanBanner();
+            scheduleTargetExistenceCheck();
+        });
+    }
+    form->addRow(targetDbLabel_, targetDbSelect_);
+    targetDbLabel_->hide();
+    targetDbSelect_->hide();
 
     auto *nameWrap = new QWidget(this);
     nameWrap->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -467,6 +497,115 @@ void DatabaseCopyDialog::populateTargetConnections() {
         targetConnSelect_->setCurrentIndex(idx);
 }
 
+bool DatabaseCopyDialog::targetUsesDatabaseSelector() const {
+    if (!isSchemaScope_)
+        return false;
+    const auto *dst = findProfile(selectedTargetProfileId());
+    if (!dst)
+        return false;
+    const auto spec = quesail::scopeNamespaceSpec(*dst);
+    return spec.hasDatabase && spec.hasSchema;
+}
+
+QString DatabaseCopyDialog::selectedTargetDatabase() const {
+    if (targetUsesDatabaseSelector() && targetDbSelect_) {
+        const QString typed = targetDbSelect_->currentText().trimmed();
+        if (!typed.isEmpty())
+            return typed;
+        if (const auto *dst = findProfile(selectedTargetProfileId())) {
+            if (!dst->database.trimmed().isEmpty())
+                return dst->database.trimmed();
+        }
+        return sourceNode_.database.trimmed();
+    }
+    return isSchemaScope_ ? sourceNode_.database.trimmed() : selectedTargetName();
+}
+
+void DatabaseCopyDialog::syncTargetDatabaseControl(bool resetToDefault) {
+    if (!targetDbLabel_ || !targetDbSelect_)
+        return;
+    const bool show = targetUsesDatabaseSelector();
+    targetDbLabel_->setVisible(show);
+    targetDbSelect_->setVisible(show);
+    if (!show) {
+        QSignalBlocker blocker(targetDbSelect_);
+        targetDbSelect_->clear();
+        targetDbSelect_->setCurrentText({});
+        return;
+    }
+
+    const auto *dst = findProfile(selectedTargetProfileId());
+    const bool sameConn = dst && (dst->id == sourceProfileId_);
+    QString defaultDb;
+    if (resetToDefault) {
+        defaultDb = sameConn
+                        ? (!sourceNode_.database.trimmed().isEmpty() ? sourceNode_.database.trimmed()
+                                                                     : (dst ? dst->database.trimmed() : QString{}))
+                        : ((dst && !dst->database.trimmed().isEmpty()) ? dst->database.trimmed()
+                                                                       : sourceNode_.database.trimmed());
+    } else {
+        defaultDb = selectedTargetDatabase();
+    }
+
+    {
+        QSignalBlocker blocker(targetDbSelect_);
+        if (resetToDefault)
+            targetDbSelect_->clear();
+        const QIcon dbIcon = quesail::ui::objectIcon(QStringLiteral("database"));
+        if (!defaultDb.isEmpty() && findComboDataCaseInsensitive(targetDbSelect_, defaultDb) < 0)
+            targetDbSelect_->addItem(dbIcon, defaultDb, defaultDb);
+        if (dst && !dst->database.trimmed().isEmpty() &&
+            findComboDataCaseInsensitive(targetDbSelect_, dst->database.trimmed()) < 0) {
+            targetDbSelect_->addItem(dbIcon, dst->database.trimmed(), dst->database.trimmed());
+        }
+        if (!defaultDb.isEmpty()) {
+            const int idx = findComboDataCaseInsensitive(targetDbSelect_, defaultDb);
+            if (idx >= 0)
+                targetDbSelect_->setCurrentIndex(idx);
+            else
+                targetDbSelect_->setCurrentText(defaultDb);
+        }
+    }
+    fetchTargetDatabasesAsync();
+}
+
+void DatabaseCopyDialog::fetchTargetDatabasesAsync() {
+    if (!existCheckEnabled_ || !targetUsesDatabaseSelector())
+        return;
+    const auto *dst = findProfile(selectedTargetProfileId());
+    if (!dst)
+        return;
+    ConnectionProfile probe = *dst;
+    if (!quesail::tryPrepareSilentCredentials(probe))
+        return;
+    const quint64 gen = ++targetDbFetchGen_;
+    const QString profileId = probe.id;
+    QPointer<DatabaseCopyDialog> guard(this);
+    ScopeCatalogService::instance().fetchDatabases(
+        probe, true, this,
+        [guard, gen, profileId](const ScopeListResult &res) {
+            if (!guard || gen != guard->targetDbFetchGen_ ||
+                guard->selectedTargetProfileId() != profileId || !guard->targetDbSelect_) {
+                return;
+            }
+            if (!res.error.isEmpty() || res.items.isEmpty())
+                return;
+            const QString keepText = guard->targetDbSelect_->currentText().trimmed();
+            const QSignalBlocker blocker(guard->targetDbSelect_);
+            guard->targetDbSelect_->clear();
+            const QIcon dbIcon = quesail::ui::objectIcon(QStringLiteral("database"));
+            for (int i = 0; i < int(res.items.size()); ++i)
+                guard->targetDbSelect_->addItem(dbIcon, res.items.at(i), res.items.at(i));
+            if (!keepText.isEmpty()) {
+                const int idx = findComboDataCaseInsensitive(guard->targetDbSelect_, keepText);
+                if (idx >= 0)
+                    guard->targetDbSelect_->setCurrentIndex(idx);
+                else
+                    guard->targetDbSelect_->setCurrentText(keepText);
+            }
+        });
+}
+
 void DatabaseCopyDialog::applyThemeColors() {
     const auto spec = quesail::activeThemeSpec();
     const auto &c = spec.colors;
@@ -521,7 +660,7 @@ DatabaseCloneRequest DatabaseCopyDialog::buildCurrentRequest() const {
     req.isSchemaScope = isSchemaScope_;
     const QString dstName = selectedTargetName();
     if (isSchemaScope_) {
-        req.targetDatabase = sourceNode_.database;
+        req.targetDatabase = selectedTargetDatabase();
         req.targetSchema = dstName;
     } else {
         req.targetDatabase = dstName;
@@ -660,7 +799,7 @@ void DatabaseCopyDialog::runTargetExistenceCheck() {
     const auto token = existCancel_;
     const quint64 gen = ++existGen_;
     const ConnectionProfile profile = *dst;
-    const QString dbName = isSchemaScope_ ? sourceNode_.database : name;
+    const QString dbName = isSchemaScope_ ? selectedTargetDatabase() : name;
     const QString schName = isSchemaScope_ ? name : QString{};
     const bool isSchema = isSchemaScope_;
 

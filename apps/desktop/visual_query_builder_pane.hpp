@@ -35,9 +35,9 @@ public:
     ~VisualQueryBuilderPane() override;
 
     std::function<QVector<quesail::ConnectionProfile>()> connectionsProvider;
-    std::function<void(const QString &connectionId, const QString &schema, const QString &sql)> openInQueryRequested;
+    std::function<void(const QString &connectionId, const QString &database, const QString &schema, const QString &sql)> openInQueryRequested;
 
-    void setConnection(const quesail::ConnectionProfile &profile, const QString &schema = {});
+    void setConnection(const quesail::ConnectionProfile &profile, const QString &schema = {}, const QString &database = {});
     void refreshConnections();
     void setBusy(bool busy) override;
     QJsonObject sessionState() const override;
@@ -58,7 +58,13 @@ private:
     void setupUi();
     void applyPaneTheme();
     void onConnectionChanged();
+    void onDatabaseChanged();
     void onSchemaChanged();
+    bool usesDatabaseSelector() const;
+    QString selectedDatabase() const;
+    quesail::ConnectionProfile effectiveProfile() const;
+    void syncDatabaseControl(const QString &preferredDatabase = {});
+    void fetchDatabasesAsync();
     void startLoadSchemasAndTables(const quesail::ConnectionProfile &profile, const QString &preferredSchema);
     void startLoadTablesForSchema(const quesail::ConnectionProfile &profile, const QString &schema);
     void populateTablePalette();
@@ -88,7 +94,10 @@ private:
     void launchBackgroundTask(std::function<void(const quesail::Cancellation &)> work);
 
     quesail::ConnectionProfile currentProfile_;
+    QString currentDatabase_;
     QString currentSchema_;
+    QStringList discoveredDatabases_;
+    quint64 dbFetchGen_ = 0;
     QVector<quesail::ConnectionProfile> profiles_;
     QVector<quesail::CatalogNode> availableTables_;
     QHash<QString, quesail::TableDefinition> cachedDefinitions_;
@@ -110,6 +119,7 @@ private:
 
     // Toolbar controls
     quesail::ui::Select *connectionSelect_ = nullptr;
+    quesail::ui::Select *databaseSelect_ = nullptr;
     quesail::ui::Select *schemaSelect_ = nullptr;
     quesail::ui::Button *inferJoinsButton_ = nullptr;
     quesail::ui::Button *generateSqlButton_ = nullptr;

@@ -658,7 +658,13 @@ DatabaseClonePlan planDatabaseClone(const DatabaseCloneRequest &request) {
         return plan;
     }
 
-    if (plan.sameConnection) {
+    const bool crossDbSchemaOnSameConn =
+        plan.sameConnection && request.isSchemaScope &&
+        !request.sourceDatabase.trimmed().isEmpty() &&
+        !request.targetDatabase.trimmed().isEmpty() &&
+        request.sourceDatabase.trimmed().compare(request.targetDatabase.trimmed(), Qt::CaseInsensitive) != 0;
+
+    if (plan.sameConnection && !crossDbSchemaOnSameConn) {
         if (fam == clone_internal::CloneFamily::Cql) {
             plan.strategy = DatabaseCloneStrategy::SameConnectionNative;
             plan.strategyLabel = databaseCloneStrategyLabel(plan.strategy);

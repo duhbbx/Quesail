@@ -841,14 +841,18 @@ void VisualQueryBuilderPane::setupUi() {
     toolbarRow->setSpacing(6);
 
     connectionSelect_ = new quesail::ui::Select(toolbar);
-    connectionSelect_->setMinimumWidth(160);
-    connectionSelect_->enableTextFilter();
+    connectionSelect_->setMinimumWidth(160); connectionSelect_->enableTextFilter();
     connectionSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
     toolbarRow->addWidget(connectionSelect_);
 
+    databaseSelect_ = new quesail::ui::Select(toolbar);
+    databaseSelect_->setObjectName(QStringLiteral("vqDatabaseSelect"));
+    databaseSelect_->setMinimumWidth(130); databaseSelect_->enableTextFilter();
+    databaseSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
+    toolbarRow->addWidget(databaseSelect_); databaseSelect_->hide();
+
     schemaSelect_ = new quesail::ui::Select(toolbar);
-    schemaSelect_->setMinimumWidth(130);
-    schemaSelect_->enableTextFilter();
+    schemaSelect_->setMinimumWidth(130); schemaSelect_->enableTextFilter();
     schemaSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
     toolbarRow->addWidget(schemaSelect_);
 
@@ -1132,12 +1136,13 @@ void VisualQueryBuilderPane::setupUi() {
     mainSplitter->setStretchFactor(1, 4);
 
     // Signal wiring
-    connect(connectionSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged),
-            this, [this](int) { onConnectionChanged(); });
-    connect(schemaSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged),
-            this, [this](int) { onSchemaChanged(); });
+    connect(connectionSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { onConnectionChanged(); });
+    connect(databaseSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { onDatabaseChanged(); });
+    connect(schemaSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { onSchemaChanged(); });
     connect(&quesail::ui::ScopeCatalogService::instance(), &quesail::ui::ScopeCatalogService::profileAuthenticated, this, [this](const QString &pid) {
-        if (!pid.isEmpty() && pid == needsAuthProfileId_ && pid == currentProfile_.id) { needsAuthProfileId_.clear(); startLoadSchemasAndTables(currentProfile_, currentSchema_); }
+        if (pid.isEmpty() || pid != currentProfile_.id) return;
+        if (usesDatabaseSelector() && discoveredDatabases_.isEmpty()) fetchDatabasesAsync();
+        if (pid == needsAuthProfileId_) { needsAuthProfileId_.clear(); startLoadSchemasAndTables(effectiveProfile(), currentSchema_); }
     });
     connect(inferJoinsButton_, &QToolButton::clicked, this, &VisualQueryBuilderPane::inferJoins);
     connect(generateSqlButton_, &QToolButton::clicked, this, [this] {
@@ -1204,24 +1209,19 @@ void VisualQueryBuilderPane::refreshConnections() {
     updateActionStates();
 }
 
-void VisualQueryBuilderPane::setConnection(const quesail::ConnectionProfile &profile, const QString &schema) {
-    currentProfile_ = profile;
-    profileId = profile.id;
-    database = profile.database;
-    currentSchema_ = schema;
-    cachedDefinitions_.clear();
-    availableTables_.clear();
-    populateTablePalette();
-
-    refreshConnections();
+void VisualQueryBuilderPane::setConnection(const quesail::ConnectionProfile &profile, const QString &schema, const QString &db) {
+    currentProfile_ = profile; profileId = profile.id;
+    currentDatabase_ = !db.trimmed().isEmpty() ? db.trimmed() : profile.database.trimmed();
+    database = currentDatabase_; currentSchema_ = schema;
+    discoveredDatabases_.clear(); cachedDefinitions_.clear(); availableTables_.clear();
+    populateTablePalette(); refreshConnections();
     {
         const QSignalBlocker blocker(connectionSelect_);
         const int idx = connectionSelect_->findData(profile.id);
-        if (idx >= 0)
-            connectionSelect_->setCurrentIndex(idx);
+        if (idx >= 0) connectionSelect_->setCurrentIndex(idx);
     }
-    rebuildSqlPreview();
-    startLoadSchemasAndTables(profile, schema);
+    syncDatabaseControl(currentDatabase_); fetchDatabasesAsync();
+    rebuildSqlPreview(); startLoadSchemasAndTables(effectiveProfile(), schema);
 }
 
 void VisualQueryBuilderPane::onConnectionChanged() {
@@ -1247,13 +1247,12 @@ void VisualQueryBuilderPane::onSchemaChanged() {
     if (schema.isEmpty())
         return;
     currentSchema_ = schema;
-    startLoadTablesForSchema(currentProfile_, schema);
+    startLoadTablesForSchema(effectiveProfile(), schema);
 }
 
 void VisualQueryBuilderPane::cancelPendingLoads() {
     ++loadGeneration_;
-    if (activeCancel_)
-        activeCancel_->store(true);
+    if (activeCancel_) { activeCancel_->store(true); activeCancel_.reset(); }
 }
 
 void VisualQueryBuilderPane::launchBackgroundTask(std::function<void(const quesail::Cancellation &)> work) {
@@ -1290,7 +1289,7 @@ void VisualQueryBuilderPane::startLoadSchemasAndTables(const quesail::Connection
                                                        const QString &preferredSchema) {
     if (profile.id.isEmpty() && profile.database.isEmpty() && profile.host.isEmpty()) return;
     quesail::ConnectionProfile work = profile;
-    if (!quesail::tryPrepareSilentCredentials(work)) { needsAuthProfileId_ = profile.id; statusLabel_->setText(quesail::trText(QStringLiteral("连接需要验证后自动读取表列表"))); return; }
+    if (!quesail::tryPrepareSilentCredentials(work)) { cancelPendingLoads(); loading_ = false; needsAuthProfileId_ = profile.id; statusLabel_->setText(quesail::trText(QStringLiteral("连接需要验证后自动读取表列表"))); updateActionStates(); return; }
     needsAuthProfileId_.clear();
     statusLabel_->setText(QStringLiteral("正在加载 Schema 与表列表"));
     QPointer<VisualQueryBuilderPane> self(this);
@@ -1427,7 +1426,7 @@ void VisualQueryBuilderPane::startLoadSchemasAndTables(const quesail::Connection
 void VisualQueryBuilderPane::startLoadTablesForSchema(const quesail::ConnectionProfile &profile,
                                                       const QString &schema) {
     quesail::ConnectionProfile work = profile;
-    if (!quesail::tryPrepareSilentCredentials(work)) { needsAuthProfileId_ = profile.id; statusLabel_->setText(quesail::trText(QStringLiteral("连接需要验证后自动读取表列表"))); return; }
+    if (!quesail::tryPrepareSilentCredentials(work)) { cancelPendingLoads(); loading_ = false; needsAuthProfileId_ = profile.id; statusLabel_->setText(quesail::trText(QStringLiteral("连接需要验证后自动读取表列表"))); updateActionStates(); return; }
     needsAuthProfileId_.clear();
     statusLabel_->setText(quesail::trText(QStringLiteral("正在加载 %1 中的表")).arg(schema));
     QPointer<VisualQueryBuilderPane> self(this);
@@ -1524,16 +1523,14 @@ void VisualQueryBuilderPane::requestAddPaletteTable(const QString &tableName, co
         }
     }
     if (!found) {
-        targetNode.kind = QStringLiteral("table");
-        targetNode.name = tableName;
-        targetNode.object = tableName;
-        targetNode.schema = currentSchema_;
-        targetNode.database = currentProfile_.database;
+        const auto eff = effectiveProfile();
+        targetNode.kind = QStringLiteral("table"); targetNode.name = tableName; targetNode.object = tableName;
+        targetNode.schema = currentSchema_; targetNode.database = eff.database;
     }
 
     statusLabel_->setText(quesail::trText(QStringLiteral("正在读取表 %1 结构")).arg(tableName));
     QPointer<VisualQueryBuilderPane> self(this);
-    const auto profile = currentProfile_;
+    const auto profile = effectiveProfile();
 
     launchBackgroundTask([self, profile, targetNode, key, scenePos, hasExplicitPos](const quesail::Cancellation &cancel) {
         quesail::TableDefinition def;
@@ -1774,7 +1771,7 @@ void VisualQueryBuilderPane::runInQueryPage() {
     }
     const QString sql = quesail::buildVisualQuerySql(model_, currentDialect());
     if (openInQueryRequested) {
-        openInQueryRequested(currentProfile_.id, currentSchema_, sql);
+        openInQueryRequested(currentProfile_.id, effectiveProfile().database, currentSchema_, sql);
     } else {
         statusLabel_->setText(QStringLiteral("已生成可执行 SQL"));
     }
@@ -1887,6 +1884,7 @@ void VisualQueryBuilderPane::updateActionStates() {
     const bool disabled = externalBusy_ || loading_;
     const bool hasTables = !model_.tables.isEmpty();
     connectionSelect_->setEnabled(!disabled);
+    if (databaseSelect_) databaseSelect_->setEnabled(!disabled);
     schemaSelect_->setEnabled(!disabled);
     addTableButton_->setEnabled(!disabled && tablePalette_->count() > 0);
     inferJoinsButton_->setEnabled(!disabled && model_.tables.size() >= 2);
@@ -1953,14 +1951,10 @@ QJsonObject VisualQueryBuilderPane::sessionState() const {
 
     // Never persist passwords or connection secrets in session state.
     return QJsonObject{
-        {QStringLiteral("profileId"), currentProfile_.id},
-        {QStringLiteral("schema"), currentSchema_},
-        {QStringLiteral("distinct"), model_.distinct},
-        {QStringLiteral("limit"), model_.limit},
-        {QStringLiteral("tables"), tablesJson},
-        {QStringLiteral("joins"), joinsJson},
-        {QStringLiteral("columns"), columnsJson},
-        {QStringLiteral("filters"), filtersJson},
-        {QStringLiteral("orders"), ordersJson}
+        {QStringLiteral("profileId"), currentProfile_.id}, {QStringLiteral("database"), currentDatabase_},
+        {QStringLiteral("schema"), currentSchema_}, {QStringLiteral("distinct"), model_.distinct},
+        {QStringLiteral("limit"), model_.limit}, {QStringLiteral("tables"), tablesJson},
+        {QStringLiteral("joins"), joinsJson}, {QStringLiteral("columns"), columnsJson},
+        {QStringLiteral("filters"), filtersJson}, {QStringLiteral("orders"), ordersJson}
     };
 }

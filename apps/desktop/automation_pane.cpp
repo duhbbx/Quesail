@@ -1,9 +1,12 @@
 #include "automation_pane.hpp"
 #include "background_job.hpp"
+#include "catalog_surface_spec.hpp"
+#include "quesail/credentials.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "export_paths.hpp"
 #include "message_dialog.hpp"
+#include "scope_catalog_service.hpp"
 
 #include <QAbstractTableModel>
 #include <QApplication>
@@ -314,6 +317,20 @@ AutomationPane::AutomationPane(QWidget *parent) : WorkspacePane(parent) {
     targetConnSelect_ = new quesail::ui::Select(editorCard_);
     sourceConnSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
     targetConnSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
+    sourceDbInput_ = new quesail::ui::Select(editorCard_);
+    sourceDbInput_->setObjectName(QStringLiteral("automationSourceDb"));
+    sourceDbInput_->setEditable(true);
+    sourceDbInput_->enableTextFilter();
+    sourceDbInput_->setSearchMode(quesail::ui::Select::SearchMode::Always);
+    if (auto *le = sourceDbInput_->lineEdit())
+        le->setPlaceholderText(QStringLiteral("数据库"));
+    targetDbInput_ = new quesail::ui::Select(editorCard_);
+    targetDbInput_->setObjectName(QStringLiteral("automationTargetDb"));
+    targetDbInput_->setEditable(true);
+    targetDbInput_->enableTextFilter();
+    targetDbInput_->setSearchMode(quesail::ui::Select::SearchMode::Always);
+    if (auto *le = targetDbInput_->lineEdit())
+        le->setPlaceholderText(QStringLiteral("数据库"));
     sourceSchemaInput_ = new quesail::ui::TextInput(editorCard_);
     sourceSchemaInput_->setPlaceholderText(QStringLiteral("可选 Schema / 数据库"));
     targetSchemaInput_ = new quesail::ui::TextInput(editorCard_);
@@ -348,6 +365,9 @@ AutomationPane::AutomationPane(QWidget *parent) : WorkspacePane(parent) {
     exportFormatSelect_->addItem(QStringLiteral("NDJSON"), static_cast<int>(quesail::ResultExportFormat::Ndjson));
 
     targetConnLabel_ = new QLabel(QStringLiteral("目标连接"), editorCard_);
+    sourceDbLabel_ = new QLabel(QStringLiteral("源数据库"), editorCard_);
+    targetDbLabel_ = new QLabel(QStringLiteral("目标数据库"), editorCard_);
+    sourceSchemaLabel_ = new QLabel(QStringLiteral("源 Schema"), editorCard_);
     targetSchemaLabel_ = new QLabel(QStringLiteral("目标 Schema"), editorCard_);
     tableNameLabel_ = new QLabel(QStringLiteral("目标表名"), editorCard_);
     sqlLabel_ = new QLabel(QStringLiteral("SQL / 路径"), editorCard_);
@@ -381,15 +401,20 @@ AutomationPane::AutomationPane(QWidget *parent) : WorkspacePane(parent) {
     grid->addWidget(targetConnLabel_, 1, 2);
     grid->addWidget(targetConnSelect_, 1, 3);
 
-    grid->addWidget(new QLabel(QStringLiteral("源 Schema"), editorCard_), 2, 0);
-    grid->addWidget(sourceSchemaInput_, 2, 1);
-    grid->addWidget(targetSchemaLabel_, 2, 2);
-    grid->addWidget(targetSchemaInput_, 2, 3);
+    grid->addWidget(sourceDbLabel_, 2, 0);
+    grid->addWidget(sourceDbInput_, 2, 1);
+    grid->addWidget(targetDbLabel_, 2, 2);
+    grid->addWidget(targetDbInput_, 2, 3);
 
-    grid->addWidget(tableNameLabel_, 3, 0);
-    grid->addWidget(tableNameInput_, 3, 1);
-    grid->addWidget(new QLabel(QStringLiteral("失败重试次数"), editorCard_), 3, 2);
-    grid->addWidget(maxRetriesInput_, 3, 3);
+    grid->addWidget(sourceSchemaLabel_, 3, 0);
+    grid->addWidget(sourceSchemaInput_, 3, 1);
+    grid->addWidget(targetSchemaLabel_, 3, 2);
+    grid->addWidget(targetSchemaInput_, 3, 3);
+
+    grid->addWidget(tableNameLabel_, 4, 0);
+    grid->addWidget(tableNameInput_, 4, 1);
+    grid->addWidget(new QLabel(QStringLiteral("失败重试次数"), editorCard_), 4, 2);
+    grid->addWidget(maxRetriesInput_, 4, 3);
     grid->addWidget(new QLabel(QStringLiteral("执行条件"), editorCard_), 7, 0);
     grid->addWidget(runConditionSelect_, 7, 1);
     grid->addWidget(new QLabel(QStringLiteral("依赖步骤"), editorCard_), 7, 2);
@@ -402,17 +427,17 @@ AutomationPane::AutomationPane(QWidget *parent) : WorkspacePane(parent) {
     sqlHeaderCol->addWidget(sqlLabel_);
     sqlHeaderCol->addWidget(browseSqlButton_);
     sqlHeaderCol->addStretch();
-    grid->addLayout(sqlHeaderCol, 4, 0);
-    grid->addWidget(sqlInput_, 4, 1, 1, 3);
+    grid->addLayout(sqlHeaderCol, 5, 0);
+    grid->addWidget(sqlInput_, 5, 1, 1, 3);
 
     auto *exportRow = new QHBoxLayout();
     exportRow->setSpacing(6);
     exportRow->addWidget(exportPathInput_, 1);
     exportRow->addWidget(browseExportButton_);
-    grid->addWidget(exportPathLabel_, 5, 0);
-    grid->addLayout(exportRow, 5, 1);
-    grid->addWidget(exportFormatLabel_, 5, 2);
-    grid->addWidget(exportFormatSelect_, 5, 3);
+    grid->addWidget(exportPathLabel_, 6, 0);
+    grid->addLayout(exportRow, 6, 1);
+    grid->addWidget(exportFormatLabel_, 6, 2);
+    grid->addWidget(exportFormatSelect_, 6, 3);
 
     grid->setColumnStretch(1, 1);
     grid->setColumnStretch(3, 1);
@@ -501,8 +526,20 @@ AutomationPane::AutomationPane(QWidget *parent) : WorkspacePane(parent) {
         saveEditorToStep();
         updateEditorVisibilityForKind();
     });
-    connect(sourceConnSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, bindEditorUpdate);
-    connect(targetConnSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, bindEditorUpdate);
+    connect(sourceConnSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] {
+        saveEditorToStep();
+        updateEditorVisibilityForKind();
+        fetchEndpointDatabasesAsync(false);
+    });
+    connect(targetConnSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] {
+        saveEditorToStep();
+        updateEditorVisibilityForKind();
+        fetchEndpointDatabasesAsync(true);
+    });
+    connect(sourceDbInput_, &QComboBox::editTextChanged, this, bindEditorUpdate);
+    connect(targetDbInput_, &QComboBox::editTextChanged, this, bindEditorUpdate);
+    connect(sourceDbInput_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, bindEditorUpdate);
+    connect(targetDbInput_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, bindEditorUpdate);
     connect(sourceSchemaInput_, &QLineEdit::textChanged, this, bindEditorUpdate);
     connect(targetSchemaInput_, &QLineEdit::textChanged, this, bindEditorUpdate);
     connect(tableNameInput_, &QLineEdit::textChanged, this, bindEditorUpdate);
@@ -745,6 +782,8 @@ void AutomationPane::loadStepIntoEditor(int row) {
     QSignalBlocker b3(stepKindSelect_);
     QSignalBlocker b4(sourceConnSelect_);
     QSignalBlocker b5(targetConnSelect_);
+    QSignalBlocker b5a(sourceDbInput_);
+    QSignalBlocker b5b(targetDbInput_);
     QSignalBlocker b6(sourceSchemaInput_);
     QSignalBlocker b7(targetSchemaInput_);
     QSignalBlocker b8(tableNameInput_);
@@ -770,6 +809,10 @@ void AutomationPane::loadStepIntoEditor(int row) {
     if (!hasRow) {
         stepEnabledCheck_->setChecked(false);
         stepNameInput_->clear();
+        sourceDbInput_->clear();
+        sourceDbInput_->setCurrentText({});
+        targetDbInput_->clear();
+        targetDbInput_->setCurrentText({});
         sourceSchemaInput_->clear();
         targetSchemaInput_->clear();
         tableNameInput_->clear();
@@ -794,6 +837,14 @@ void AutomationPane::loadStepIntoEditor(int row) {
     populateConnectionCombo(sourceConnSelect_, step.connectionId);
     populateConnectionCombo(targetConnSelect_, step.targetConnectionId);
 
+    sourceDbInput_->clear();
+    if (!step.sourceDatabase.isEmpty())
+        sourceDbInput_->addItem(step.sourceDatabase, step.sourceDatabase);
+    sourceDbInput_->setCurrentText(step.sourceDatabase);
+    targetDbInput_->clear();
+    if (!step.targetDatabase.isEmpty())
+        targetDbInput_->addItem(step.targetDatabase, step.targetDatabase);
+    targetDbInput_->setCurrentText(step.targetDatabase);
     sourceSchemaInput_->setText(step.sourceSchema);
     targetSchemaInput_->setText(step.targetSchema);
     tableNameInput_->setText(step.tableName);
@@ -815,6 +866,8 @@ void AutomationPane::loadStepIntoEditor(int row) {
 
     loadingEditor_ = false;
     updateEditorVisibilityForKind();
+    fetchEndpointDatabasesAsync(false);
+    fetchEndpointDatabasesAsync(true);
 }
 
 void AutomationPane::saveEditorToStep() {
@@ -829,6 +882,8 @@ void AutomationPane::saveEditorToStep() {
         step.connectionId = sourceConnSelect_->currentData().toString();
     if (targetConnSelect_->currentIndex() >= 0)
         step.targetConnectionId = targetConnSelect_->currentData().toString();
+    step.sourceDatabase = sourceDbInput_->currentText().trimmed();
+    step.targetDatabase = targetDbInput_->currentText().trimmed();
     step.sourceSchema = sourceSchemaInput_->text();
     step.targetSchema = targetSchemaInput_->text();
     step.tableName = tableNameInput_->text();
@@ -865,9 +920,35 @@ void AutomationPane::updateEditorVisibilityForKind() {
     if (webhookUrlLabel_) webhookUrlLabel_->setVisible(needsWebhook);
     if (webhookUrlInput_) webhookUrlInput_->setVisible(needsWebhook);
 
+    const auto conns = fetchConnections();
+    auto findSpec = [&conns](const QString &id) -> quesail::ScopeNamespaceSpec {
+        for (const auto &c : conns) {
+            if (c.id == id)
+                return quesail::scopeNamespaceSpec(c);
+        }
+        return {};
+    };
+    const auto srcSpec = findSpec(sourceConnSelect_->currentData().toString());
+    const auto dstSpec = findSpec(targetConnSelect_->currentData().toString());
+    const bool srcTwoLevel = srcSpec.hasDatabase && srcSpec.hasSchema;
+    const bool dstTwoLevel = dstSpec.hasDatabase && dstSpec.hasSchema;
+    const bool srcDbOnly = srcSpec.hasDatabase && !srcSpec.hasSchema;
+    const bool dstDbOnly = dstSpec.hasDatabase && !dstSpec.hasSchema;
+    const bool showSrcDb = !needsWebhook && (srcTwoLevel || !sourceDbInput_->currentText().trimmed().isEmpty());
+    const bool showDstDb = needsTarget && (dstTwoLevel || !targetDbInput_->currentText().trimmed().isEmpty());
+
+    sourceDbLabel_->setVisible(showSrcDb);
+    sourceDbInput_->setVisible(showSrcDb);
+    sourceSchemaLabel_->setVisible(!needsWebhook);
+    sourceSchemaLabel_->setText(srcDbOnly ? QStringLiteral("源数据库") : QStringLiteral("源 Schema"));
+    sourceSchemaInput_->setVisible(!needsWebhook);
+
     targetConnLabel_->setVisible(needsTarget);
     targetConnSelect_->setVisible(needsTarget);
+    targetDbLabel_->setVisible(showDstDb);
+    targetDbInput_->setVisible(showDstDb);
     targetSchemaLabel_->setVisible(needsTarget);
+    targetSchemaLabel_->setText(dstDbOnly ? QStringLiteral("目标数据库") : QStringLiteral("目标 Schema"));
     targetSchemaInput_->setVisible(needsTarget);
 
     tableNameLabel_->setVisible(needsTable);
@@ -884,6 +965,56 @@ void AutomationPane::updateEditorVisibilityForKind() {
     exportFormatSelect_->setVisible(needsExport);
 
     failOnDriftCheck_->setVisible(needsDrift);
+}
+
+void AutomationPane::fetchEndpointDatabasesAsync(bool isTarget) {
+    quesail::ui::Select *connSelect = isTarget ? targetConnSelect_ : sourceConnSelect_;
+    quesail::ui::Select *dbInput = isTarget ? targetDbInput_ : sourceDbInput_;
+    if (!connSelect || !dbInput)
+        return;
+    const QString profileId = connSelect->currentData().toString();
+    if (profileId.isEmpty())
+        return;
+    const auto conns = fetchConnections();
+    quesail::ConnectionProfile probe;
+    bool found = false;
+    for (const auto &c : conns) {
+        if (c.id == profileId) {
+            probe = c;
+            found = true;
+            break;
+        }
+    }
+    if (!found)
+        return;
+    const auto spec = quesail::scopeNamespaceSpec(probe);
+    if (!(spec.hasDatabase && spec.hasSchema))
+        return;
+    if (!quesail::tryPrepareSilentCredentials(probe))
+        return;
+    quint64 &genRef = isTarget ? targetDbFetchGen_ : sourceDbFetchGen_;
+    const quint64 gen = ++genRef;
+    QPointer<AutomationPane> self(this);
+    quesail::ui::ScopeCatalogService::instance().fetchDatabases(
+        probe, true, this,
+        [self, isTarget, gen, profileId](const quesail::ui::ScopeListResult &res) {
+            if (!self)
+                return;
+            const quint64 curGen = isTarget ? self->targetDbFetchGen_ : self->sourceDbFetchGen_;
+            quesail::ui::Select *curConn = isTarget ? self->targetConnSelect_ : self->sourceConnSelect_;
+            quesail::ui::Select *curDb = isTarget ? self->targetDbInput_ : self->sourceDbInput_;
+            if (gen != curGen || !curConn || !curDb || curConn->currentData().toString() != profileId)
+                return;
+            if (!res.error.isEmpty() || res.items.isEmpty())
+                return;
+            const QString keepText = curDb->currentText();
+            const QSignalBlocker blocker(curDb);
+            curDb->clear();
+            const QIcon dbIcon = quesail::ui::objectIcon(QStringLiteral("database"));
+            for (int i = 0; i < int(res.items.size()); ++i)
+                curDb->addItem(dbIcon, res.items.at(i), res.items.at(i));
+            curDb->setCurrentText(keepText);
+        });
 }
 
 void AutomationPane::chooseSqlFile() {

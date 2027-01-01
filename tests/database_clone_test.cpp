@@ -171,8 +171,9 @@ void DatabaseCloneTest::planValidationAndRouting() {
         QVERIFY(plan.valid);
         QCOMPARE(plan.strategy, DatabaseCloneStrategy::SameConnectionPgTemplate);
 
-        // Schema-level uses SameConnectionNative
+        // Schema-level within the same database uses SameConnectionNative
         req.isSchemaScope = true;
+        req.targetDatabase = req.sourceDatabase;
         req.sourceSchema = QStringLiteral("s1");
         req.targetSchema = QStringLiteral("s2");
         const auto schemaPlan = planDatabaseClone(req);

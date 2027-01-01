@@ -444,15 +444,12 @@ void MainWindow::openVisualQueryBuilder() {
     }
     auto *pane = new VisualQueryBuilderPane;
     pane->connectionsProvider = [this] { return profiles_; };
-    pane->openInQueryRequested = [this](const QString &connId, const QString &schema, const QString &sql) {
-        QString db;
-        for (const auto &p : std::as_const(profiles_)) {
-            if (p.id == connId) {
-                db = p.database;
-                break;
-            }
+    pane->openInQueryRequested = [this](const QString &connId, const QString &db, const QString &schema, const QString &sql) {
+        QString resolvedDb = db.trimmed();
+        if (resolvedDb.isEmpty()) {
+            for (const auto &p : std::as_const(profiles_)) { if (p.id == connId) { resolvedDb = p.database; break; } }
         }
-        newQuery(sql, connId, db, quesail::WorkspaceTabKind::Query, schema);
+        newQuery(sql, connId, resolvedDb, quesail::WorkspaceTabKind::Query, schema);
     };
     pane->refreshConnections();
     const int index = addTranslatedWorkspaceTab(pane, QStringLiteral("可视化查询构建"));
