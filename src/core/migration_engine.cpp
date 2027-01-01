@@ -1,5 +1,6 @@
 #include "migration_engine_internal.hpp"
 #include "migration_procedural_lower.hpp"
+#include "value_normalize.hpp"
 #include "quesail/er_model.hpp"
 
 namespace quesail {
@@ -85,24 +86,7 @@ QString formatSqlLiteralValue(const QVariant &value, DatabaseKind driver) {
 }
 
 QVariant normalizeValueForTarget(const QVariant &value, const TableColumn &targetCol, DatabaseKind targetKind) {
-    if (!value.isValid() || value.isNull())
-        return {};
-    if (value.userType() == QMetaType::QDateTime)
-        return value.toDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
-    if (value.userType() == QMetaType::QDate)
-        return value.toDate().toString(QStringLiteral("yyyy-MM-dd"));
-    if (value.userType() == QMetaType::QTime)
-        return value.toTime().toString(QStringLiteral("HH:mm:ss"));
-
-    const QString upperType = targetCol.type.trimmed().toUpper();
-    if (value.userType() == QMetaType::Bool) {
-        if (isPostgresFamily(targetKind) || targetKind == K::DuckDb)
-            return value.toBool() ? QStringLiteral("true") : QStringLiteral("false");
-        if (upperType == QLatin1String("TEXT") || upperType.startsWith(QLatin1String("VARCHAR")))
-            return value.toBool() ? QStringLiteral("1") : QStringLiteral("0");
-        return value.toBool() ? 1 : 0;
-    }
-    return value;
+    return transfer_detail::normalizeValueForTargetColumn(value, targetCol, targetKind);
 }
 
 bool supportsMultiRowInsert(DatabaseKind kind) {

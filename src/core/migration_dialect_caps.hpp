@@ -64,6 +64,16 @@ QString normalizeSourceTableDdlDefaultsForTarget(const QString &ddl,
                                                   DatabaseKind sourceKind,
                                                   DatabaseKind targetKind);
 
+enum class UniqueNullSemantics {
+    Unknown,
+    AllDistinct,
+    CompositePartialNullCollides,
+    SingleNullOnly
+};
+
+UniqueNullSemantics uniqueNullSemanticsFor(DatabaseKind kind);
+bool hasCompatibleUniqueNullSemantics(DatabaseKind sourceKind, DatabaseKind targetKind, int keyColumnCount);
+
 QString normalizeConvertedTableDdlForTarget(const QString &ddl,
                                             DatabaseKind sourceKind,
                                             DatabaseKind targetKind);

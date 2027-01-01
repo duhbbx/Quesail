@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "migration_dialect_caps.hpp"
+#include "value_normalize.hpp"
+#include "quesail/data_edit.hpp"
+#include "quesail/database.hpp"
 #include "quesail/database_types.hpp"
 #include "quesail/migration_engine.hpp"
+#include "quesail/migration_ir.hpp"
 #include "quesail/table_design.hpp"
 
 #include <QtTest>
@@ -284,6 +288,257 @@ private slots:
                      qPrintable(split.baseTableSql));
             QVERIFY2(split.primaryKeySql.contains(QStringLiteral("PRIMARY KEY (\"id\")")),
                      qPrintable(split.primaryKeySql));
+        }
+    }
+
+    void normalizeValuesForStrictJdbcTargets() {
+        auto col = [](const QString &type) {
+            quesail::TableColumn c;
+            c.name = QStringLiteral("c");
+            c.type = type;
+            return c;
+        };
+
+        // MySQL string integers -> typed qint64 for openGauss/PG JDBC
+        for (const QString &intType : {QStringLiteral("SMALLINT"), QStringLiteral("INTEGER"),
+                                       QStringLiteral("BIGINT"), QStringLiteral("BIGSERIAL")}) {
+            const auto v0 = quesail::transfer_detail::normalizeValueForTargetColumn(
+                QStringLiteral("0"), col(intType), K::OpenGauss);
+            QCOMPARE(v0.userType(), int(QMetaType::LongLong));
+            QCOMPARE(v0.toLongLong(), 0LL);
+
+            const auto v1 = quesail::transfer_detail::normalizeValueForTargetColumn(
+                QStringLiteral("4298"), col(intType), K::OpenGauss);
+            QCOMPARE(v1.userType(), int(QMetaType::LongLong));
+            QCOMPARE(v1.toLongLong(), 4298LL);
+
+            const auto vn = quesail::transfer_detail::normalizeValueForTargetColumn(
+                QStringLiteral("-5"), col(intType), K::PostgreSQL);
+            QCOMPARE(vn.userType(), int(QMetaType::LongLong));
+            QCOMPARE(vn.toLongLong(), -5LL);
+        }
+
+        // MySQL string / byte / bool -> native QMetaType::Bool for BOOLEAN target
+        for (const K targetKind : {K::OpenGauss, K::PostgreSQL}) {
+            for (const QVariant &truthy : {QVariant(QStringLiteral("1")), QVariant(QStringLiteral("true")),
+                                           QVariant(QByteArray(1, '\1')), QVariant(true)}) {
+                const auto v = quesail::transfer_detail::normalizeValueForTargetColumn(
+                    truthy, col(QStringLiteral("BOOLEAN")), targetKind);
+                QCOMPARE(v.userType(), int(QMetaType::Bool));
+                QCOMPARE(v.toBool(), true);
+            }
+            for (const QVariant &falsy : {QVariant(QStringLiteral("0")), QVariant(QStringLiteral("false")),
+                                          QVariant(QByteArray(1, '\0')), QVariant(false)}) {
+                const auto v = quesail::transfer_detail::normalizeValueForTargetColumn(
+                    falsy, col(QStringLiteral("BOOLEAN")), targetKind);
+                QCOMPARE(v.userType(), int(QMetaType::Bool));
+                QCOMPARE(v.toBool(), false);
+            }
+        }
+
+        // Bool -> numeric stand-in & text
+        for (const QString &numType : {QStringLiteral("SMALLINT"), QStringLiteral("TINYINT(1)"),
+                                       QStringLiteral("BIT"), QStringLiteral("NUMBER(1)")}) {
+            const auto vt = quesail::transfer_detail::normalizeValueForTargetColumn(
+                QVariant(true), col(numType), K::MySQL);
+            QCOMPARE(vt.userType(), int(QMetaType::LongLong));
+            QCOMPARE(vt.toLongLong(), 1LL);
+
+            const auto vf = quesail::transfer_detail::normalizeValueForTargetColumn(
+                QVariant(false), col(numType), K::Oracle);
+            QCOMPARE(vf.userType(), int(QMetaType::LongLong));
+            QCOMPARE(vf.toLongLong(), 0LL);
+        }
+        const auto boolText = quesail::transfer_detail::normalizeValueForTargetColumn(
+            QVariant(true), col(QStringLiteral("VARCHAR(8)")), K::OpenGauss);
+        QCOMPARE(boolText.userType(), int(QMetaType::QString));
+        QCOMPARE(boolText.toString(), QStringLiteral("1"));
+
+        // Float coerced, exact NUMERIC/DECIMAL preserved as string, VARCHAR untouched
+        const auto flt = quesail::transfer_detail::normalizeValueForTargetColumn(
+            QStringLiteral("3.14"), col(QStringLiteral("DOUBLE PRECISION")), K::OpenGauss);
+        QCOMPARE(flt.userType(), int(QMetaType::Double));
+        QVERIFY(qAbs(flt.toDouble() - 3.14) < 1e-9);
+
+        const auto dec = quesail::transfer_detail::normalizeValueForTargetColumn(
+            QStringLiteral("0.00"), col(QStringLiteral("NUMERIC(10,2)")), K::OpenGauss);
+        QCOMPARE(dec.userType(), int(QMetaType::QString));
+        QCOMPARE(dec.toString(), QStringLiteral("0.00"));
+
+        const auto txt = quesail::transfer_detail::normalizeValueForTargetColumn(
+            QStringLiteral("PENDING"), col(QStringLiteral("VARCHAR(16)")), K::OpenGauss);
+        QCOMPARE(txt.userType(), int(QMetaType::QString));
+        QCOMPARE(txt.toString(), QStringLiteral("PENDING"));
+    }
+
+    void nullableUniqueIndexCrossDialectSemantics() {
+        auto makeCol = [](const QString &name, bool nullable) {
+            quesail::TableColumn c;
+            c.name = name;
+            c.type = QStringLiteral("BIGINT");
+            c.nullable = nullable;
+            return c;
+        };
+        auto makeUk = [](const QString &name, const QString &expr) {
+            quesail::TableObject o;
+            o.kind = quesail::TableObjectKind::Index;
+            o.name = name;
+            o.method = QStringLiteral("BTREE");
+            o.unique = true;
+            o.enabled = true;
+            o.expression = expr;
+            return o;
+        };
+
+        const QVector<quesail::TableColumn> couponUserCols = {
+            makeCol(QStringLiteral("coupon_id"), false),
+            makeCol(QStringLiteral("user_id"), false),
+            makeCol(QStringLiteral("deleted"), true),
+        };
+        const quesail::TableObject ukCouponUser =
+            makeUk(QStringLiteral("uk_coupon_user"), QStringLiteral("`coupon_id`, `user_id`, `deleted`"));
+
+        const QVector<quesail::TableColumn> uidCols = {makeCol(QStringLiteral("uid"), true)};
+        const quesail::TableObject ukUid = makeUk(QStringLiteral("uk_uid"), QStringLiteral("`uid`"));
+
+        const QVector<quesail::TableColumn> pendingCols = {makeCol(QStringLiteral("pending_session"), true)};
+        const quesail::TableObject ukPending =
+            makeUk(QStringLiteral("uk_pending_session"), QStringLiteral("`pending_session`"));
+
+        const QList<K> compatibleTargets = {
+            K::OpenGauss, K::PostgreSQL, K::MogDb, K::GaussDb,
+            K::Vastbase, K::GBase8c, K::Kingbase, K::SQLite,
+        };
+        for (const K target : compatibleTargets) {
+            const auto d1 = quesail::evaluateIndexMigration(ukCouponUser, K::MySQL, target, couponUserCols);
+            QCOMPARE(d1.disposition, quesail::ConversionDisposition::Equivalent);
+            QCOMPARE(d1.conversionStatus, quesail::DdlConversionStatus::AutoSuccess);
+
+            const auto d2 = quesail::evaluateIndexMigration(ukUid, K::MySQL, target, uidCols);
+            QCOMPARE(d2.disposition, quesail::ConversionDisposition::Equivalent);
+            QCOMPARE(d2.conversionStatus, quesail::DdlConversionStatus::AutoSuccess);
+
+            const auto d3 = quesail::evaluateIndexMigration(ukPending, K::MySQL, target, pendingCols);
+            QCOMPARE(d3.disposition, quesail::ConversionDisposition::Equivalent);
+            QCOMPARE(d3.conversionStatus, quesail::DdlConversionStatus::AutoSuccess);
+        }
+
+        // SQLServer and Db2 allow at most one NULL -> stay ManualRequired
+        for (const K strictTarget : {K::SQLServer, K::Db2}) {
+            const auto dSingle = quesail::evaluateIndexMigration(ukUid, K::MySQL, strictTarget, uidCols);
+            QCOMPARE(dSingle.disposition, quesail::ConversionDisposition::ManualRequired);
+            const auto dComp = quesail::evaluateIndexMigration(ukCouponUser, K::MySQL, strictTarget, couponUserCols);
+            QCOMPARE(dComp.disposition, quesail::ConversionDisposition::ManualRequired);
+        }
+
+        // Oracle and Dameng: single-column nullable UNIQUE is Equivalent, composite partial NULL stays ManualRequired
+        for (const K oraTarget : {K::Oracle, K::Dameng}) {
+            const auto dSingle = quesail::evaluateIndexMigration(ukUid, K::MySQL, oraTarget, uidCols);
+            QCOMPARE(dSingle.disposition, quesail::ConversionDisposition::Equivalent);
+            const auto dComp = quesail::evaluateIndexMigration(ukCouponUser, K::MySQL, oraTarget, couponUserCols);
+            QCOMPARE(dComp.disposition, quesail::ConversionDisposition::ManualRequired);
+        }
+    }
+
+    void strictJdbcTypedParameterBinding() {
+        auto col = [](const QString &type) {
+            quesail::TableColumn c;
+            c.name = QStringLiteral("c");
+            c.type = type;
+            return c;
+        };
+
+        const QList<K> strictTargets = {
+            K::OpenGauss, K::Kingbase, K::Db2, K::H2, K::HsqlDb, K::Derby,
+        };
+        for (const K k : strictTargets) {
+            // NUMERIC / DECIMAL
+            {
+                QVector<QVariant> args;
+                QCOMPARE(quesail::bindDataColumn(args, QStringLiteral("123.45"), k, col(QStringLiteral("NUMERIC(10,2)"))),
+                         QStringLiteral("?"));
+                QCOMPARE(args.last().userType(), qMetaTypeId<quesail::JdbcTypedParameter>());
+                const auto p = args.last().value<quesail::JdbcTypedParameter>();
+                QCOMPARE(p.type, 2);
+                QCOMPARE(p.value.toString(), QStringLiteral("123.45"));
+            }
+            // DATE (plain & datetime string)
+            for (const QString &inDate : {QStringLiteral("2026-12-27"), QStringLiteral("2026-12-27 13:06:20")}) {
+                QVector<QVariant> args;
+                QCOMPARE(quesail::bindDataColumn(args, inDate, k, col(QStringLiteral("DATE"))), QStringLiteral("?"));
+                QCOMPARE(args.last().userType(), qMetaTypeId<quesail::JdbcTypedParameter>());
+                const auto p = args.last().value<quesail::JdbcTypedParameter>();
+                QCOMPARE(p.type, 91);
+                QCOMPARE(p.value.toString(), QStringLiteral("2026-12-27"));
+            }
+            // TIME
+            {
+                QVector<QVariant> args;
+                QCOMPARE(quesail::bindDataColumn(args, QStringLiteral("13:06:20"), k, col(QStringLiteral("TIME"))),
+                         QStringLiteral("?"));
+                QCOMPARE(args.last().userType(), qMetaTypeId<quesail::JdbcTypedParameter>());
+                const auto p = args.last().value<quesail::JdbcTypedParameter>();
+                QCOMPARE(p.type, 92);
+                QCOMPARE(p.value.toString(), QStringLiteral("13:06:20"));
+            }
+            // TIMESTAMP
+            {
+                QVector<QVariant> args;
+                QCOMPARE(quesail::bindDataColumn(args, QStringLiteral("2026-12-27 13:06:20"), k, col(QStringLiteral("TIMESTAMP"))),
+                         QStringLiteral("?"));
+                const auto p1 = args.last().value<quesail::JdbcTypedParameter>();
+                QCOMPARE(p1.type, 93);
+                QCOMPARE(p1.value.toString(), QStringLiteral("2026-12-27 13:06:20"));
+
+                args.clear();
+                QCOMPARE(quesail::bindDataColumn(args, QStringLiteral("2026-12-27T13:06:20.123"), k, col(QStringLiteral("TIMESTAMP"))),
+                         QStringLiteral("?"));
+                const auto p2 = args.last().value<quesail::JdbcTypedParameter>();
+                QCOMPARE(p2.type, 93);
+                QCOMPARE(p2.value.toString(), QStringLiteral("2026-12-27 13:06:20.123"));
+            }
+            // Timezone-offset TIMESTAMP WITH TIME ZONE stays plain QString
+            {
+                QVector<QVariant> args;
+                quesail::bindDataColumn(args, QStringLiteral("2026-12-27 13:06:20+08:00"), k,
+                                        col(QStringLiteral("TIMESTAMP WITH TIME ZONE")));
+                QCOMPARE(args.last().userType(), int(QMetaType::QString));
+            }
+            // Invalid zero date stays plain QString
+            {
+                QVector<QVariant> args;
+                quesail::bindDataColumn(args, QStringLiteral("0000-00-00"), k, col(QStringLiteral("DATE")));
+                QCOMPARE(args.last().userType(), int(QMetaType::QString));
+            }
+            // NULL values keep JdbcTypedParameter with null value
+            {
+                QVector<QVariant> args;
+                quesail::bindDataColumn(args, QVariant{}, k, col(QStringLiteral("NUMERIC(10,2)")));
+                QCOMPARE(args.last().value<quesail::JdbcTypedParameter>().type, 2);
+                QVERIFY(args.last().value<quesail::JdbcTypedParameter>().value.isNull());
+
+                quesail::bindDataColumn(args, QVariant{}, k, col(QStringLiteral("DATE")));
+                QCOMPARE(args.last().value<quesail::JdbcTypedParameter>().type, 91);
+                QVERIFY(args.last().value<quesail::JdbcTypedParameter>().value.isNull());
+
+                quesail::bindDataColumn(args, QVariant{}, k, col(QStringLiteral("TIMESTAMP")));
+                QCOMPARE(args.last().value<quesail::JdbcTypedParameter>().type, 93);
+                QVERIFY(args.last().value<quesail::JdbcTypedParameter>().value.isNull());
+            }
+        }
+
+        // PG-JDBC JSONB / JSON / UUID use explicit CAST(? AS ...)
+        const QList<K> pgJdbcTargets = {
+            K::OpenGauss, K::MogDb, K::GaussDb, K::Kingbase, K::UxDb,
+        };
+        for (const K k : pgJdbcTargets) {
+            for (const QString &typeName : {QStringLiteral("JSONB"), QStringLiteral("JSON"), QStringLiteral("UUID")}) {
+                QVector<QVariant> args;
+                const QString expected = QStringLiteral("CAST(? AS %1)").arg(typeName);
+                QCOMPARE(quesail::bindDataColumn(args, QStringLiteral("{}"), k, col(typeName)), expected);
+                QCOMPARE(quesail::bindDataColumn(args, QVariant{}, k, col(typeName)),
+                         QStringLiteral("CAST(? AS %1)").arg(typeName));
+            }
         }
     }
 };

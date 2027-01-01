@@ -1062,7 +1062,7 @@ private:
             << qint32(limits.maxCellBytes) << qint32(readTimeout_) << quint32(parameters.size());
         if (operation==Operation::Page) out<<qint32(offset);
         for (const auto& param : parameters) {
-            if (!writeParameter(out, data, param, genericJdbc_ || informixJdbc_))
+            if (!writeParameter(out, data, param, true))
                 fail("JDBC 参数超过大小上限");
         }
         QueryResult result;

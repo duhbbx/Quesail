@@ -1975,7 +1975,7 @@ IndexMigrationDecision evaluateIndexMigration(const TableObject &index,
                 if (errorOut) *errorOut = QStringLiteral("前缀索引长度需核验目标库支持情况");
                 return false;
             }
-            if (out.ir.unique && column->nullable && !sameDialect) {
+            if (out.ir.unique && column->nullable && !sameDialect && !migration_caps::hasCompatibleUniqueNullSemantics(sourceKind, targetKind, int(out.ir.keyColumns.size()))) {
                 if (errorOut) *errorOut = QStringLiteral("可空唯一索引键需要核验目标库对 NULL 的判重规则");
                 return false;
             }

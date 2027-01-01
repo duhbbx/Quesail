@@ -291,6 +291,120 @@ QString bindTypedColumn(QVector<QVariant> &args, const QVariant &value, Database
             return marker;
         }
     }
+    if (usesPostgresJdbcBindings(k) || k == K::Db2 || isH2Family(k) ||
+        k == K::HsqlDb || k == K::Derby) {
+        static const QRegularExpression parenSpec(QStringLiteral(R"(\([^)]*\))"));
+        QString fullType = column.type;
+        fullType.remove(parenSpec);
+        fullType = fullType.simplified().toUpper();
+        const QString base = fullType.section(QLatin1Char(' '), 0, 0);
+        if (usesPostgresJdbcBindings(k) &&
+            (base == QLatin1String("JSONB") || base == QLatin1String("JSON") || base == QLatin1String("UUID"))) {
+            return QStringLiteral("CAST(%1 AS %2)").arg(marker, base);
+        }
+        if (value.userType() != qMetaTypeId<JdbcTypedParameter>()) {
+            if (base == QLatin1String("NUMERIC") || base == QLatin1String("DECIMAL")) {
+                if (isNullValue(value)) {
+                    args.last() = QVariant::fromValue(JdbcTypedParameter{2, QVariant{}});
+                    return marker;
+                }
+                if (value.userType() == QMetaType::QString) {
+                    const QString num = value.toString().trimmed();
+                    static const QRegularExpression decRx(QStringLiteral(R"(^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$)"));
+                    if (decRx.match(num).hasMatch()) {
+                        args.last() = QVariant::fromValue(JdbcTypedParameter{2, num});
+                        return marker;
+                    }
+                }
+            } else if (fullType == QLatin1String("DATE")) {
+                if (isNullValue(value)) {
+                    args.last() = QVariant::fromValue(JdbcTypedParameter{91, QVariant{}});
+                    return marker;
+                }
+                QString dateStr;
+                if (value.userType() == QMetaType::QDate) {
+                    dateStr = value.toDate().toString(Qt::ISODate);
+                } else if (value.userType() == QMetaType::QDateTime) {
+                    dateStr = value.toDateTime().date().toString(Qt::ISODate);
+                } else if (value.userType() == QMetaType::QString) {
+                    dateStr = value.toString().trimmed();
+                    static const QRegularExpression dtHeadRx(
+                        QStringLiteral(R"(^(\d{4}-\d{2}-\d{2})(?:[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?$)"));
+                    const auto dm = dtHeadRx.match(dateStr);
+                    if (dm.hasMatch())
+                        dateStr = dm.captured(1);
+                    else
+                        dateStr.clear();
+                }
+                static const QRegularExpression isoDateRx(QStringLiteral(R"(^(\d{4})-(\d{2})-(\d{2})$)"));
+                const auto im = isoDateRx.match(dateStr);
+                if (im.hasMatch()) {
+                    const int y = im.captured(1).toInt();
+                    const int m = im.captured(2).toInt();
+                    const int d = im.captured(3).toInt();
+                    if (y > 0 && QDate(y, m, d).isValid()) {
+                        args.last() = QVariant::fromValue(JdbcTypedParameter{91, dateStr});
+                        return marker;
+                    }
+                }
+            } else if (fullType == QLatin1String("TIME") || fullType == QLatin1String("TIME WITHOUT TIME ZONE")) {
+                if (isNullValue(value)) {
+                    args.last() = QVariant::fromValue(JdbcTypedParameter{92, QVariant{}});
+                    return marker;
+                }
+                QString timeStr;
+                if (value.userType() == QMetaType::QTime) {
+                    const QTime t = value.toTime();
+                    timeStr = t.msec() == 0
+                        ? t.toString(QStringLiteral("HH:mm:ss"))
+                        : t.toString(QStringLiteral("HH:mm:ss.zzz"));
+                } else if (value.userType() == QMetaType::QString) {
+                    timeStr = value.toString().trimmed();
+                }
+                static const QRegularExpression isoTimeRx(QStringLiteral(R"(^\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?$)"));
+                if (isoTimeRx.match(timeStr).hasMatch()) {
+                    args.last() = QVariant::fromValue(JdbcTypedParameter{92, timeStr});
+                    return marker;
+                }
+            } else if (fullType == QLatin1String("TIMESTAMP") ||
+                       fullType == QLatin1String("TIMESTAMP WITHOUT TIME ZONE")) {
+                if (isNullValue(value)) {
+                    args.last() = QVariant::fromValue(JdbcTypedParameter{93, QVariant{}});
+                    return marker;
+                }
+                QString tsStr;
+                if (value.userType() == QMetaType::QDateTime) {
+                    const QDateTime dt = value.toDateTime();
+                    tsStr = dt.time().msec() == 0
+                        ? dt.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))
+                        : dt.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
+                } else if (value.userType() == QMetaType::QDate) {
+                    tsStr = value.toDate().toString(Qt::ISODate) + QStringLiteral(" 00:00:00");
+                } else if (value.userType() == QMetaType::QString) {
+                    tsStr = value.toString().trimmed();
+                    tsStr.replace(QLatin1Char('T'), QLatin1Char(' '));
+                    static const QRegularExpression dateOnlyRx(QStringLiteral(R"(^\d{4}-\d{2}-\d{2}$)"));
+                    static const QRegularExpression hourMinRx(QStringLiteral(R"(^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$)"));
+                    if (dateOnlyRx.match(tsStr).hasMatch())
+                        tsStr += QStringLiteral(" 00:00:00");
+                    else if (hourMinRx.match(tsStr).hasMatch())
+                        tsStr += QStringLiteral(":00");
+                }
+                static const QRegularExpression isoTsRx(
+                    QStringLiteral(R"(^(\d{4})-(\d{2})-(\d{2}) \d{2}:\d{2}:\d{2}(?:\.\d{1,9})?$)"));
+                const auto tm = isoTsRx.match(tsStr);
+                if (tm.hasMatch()) {
+                    const int y = tm.captured(1).toInt();
+                    const int m = tm.captured(2).toInt();
+                    const int d = tm.captured(3).toInt();
+                    if (y > 0 && QDate(y, m, d).isValid()) {
+                        args.last() = QVariant::fromValue(JdbcTypedParameter{93, tsStr});
+                        return marker;
+                    }
+                }
+            }
+        }
+    }
     if (k == K::Ignite2)
         return ignite2BoundValue(marker, args.last(), column);
     if (k == K::Ignite3)

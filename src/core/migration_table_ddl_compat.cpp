@@ -331,4 +331,41 @@ QString normalizeConvertedTableDdlForTarget(const QString &ddl,
     return applyEdits(tv.bytes, std::move(edits));
 }
 
+UniqueNullSemantics uniqueNullSemanticsFor(DatabaseKind kind) {
+    if (kind == K::Unknown)
+        return UniqueNullSemantics::Unknown;
+    if (kind == K::SQLServer || kind == K::Db2 || kind == K::Informix)
+        return UniqueNullSemantics::SingleNullOnly;
+    if (usesOracleSql(kind) || kind == K::Dameng || kind == K::YashanDb)
+        return UniqueNullSemantics::CompositePartialNullCollides;
+    if (isMySqlFamily(kind) || usesPostgresCompatibleSql(kind) || usesPostgresCatalogDdl(kind) ||
+        isDistributedPostgres(kind) || usesGaussCatalog(kind) || kind == K::Kingbase ||
+        kind == K::UxDb || kind == K::SQLite || usesRemoteSqliteDialect(kind) ||
+        kind == K::DuckDb || kind == K::Firebird || isH2Family(kind) || kind == K::SapHana) {
+        return UniqueNullSemantics::AllDistinct;
+    }
+    return UniqueNullSemantics::Unknown;
+}
+
+bool hasCompatibleUniqueNullSemantics(DatabaseKind sourceKind, DatabaseKind targetKind, int keyColumnCount) {
+    if (sourceKind == K::Unknown || targetKind == K::Unknown)
+        return false;
+    if (sourceKind == targetKind)
+        return true;
+    const UniqueNullSemantics src = uniqueNullSemanticsFor(sourceKind);
+    const UniqueNullSemantics dst = uniqueNullSemanticsFor(targetKind);
+    if (src == UniqueNullSemantics::Unknown || dst == UniqueNullSemantics::Unknown)
+        return false;
+    if (src == dst)
+        return true;
+    if (keyColumnCount == 1) {
+        const bool srcOk = (src == UniqueNullSemantics::AllDistinct ||
+                            src == UniqueNullSemantics::CompositePartialNullCollides);
+        const bool dstOk = (dst == UniqueNullSemantics::AllDistinct ||
+                            dst == UniqueNullSemantics::CompositePartialNullCollides);
+        return srcOk && dstOk;
+    }
+    return false;
+}
+
 } // namespace quesail::migration_caps
