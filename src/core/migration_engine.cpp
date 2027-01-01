@@ -978,14 +978,25 @@ MigrationTaskPlan planMigrationTask(const ConnectionProfile &source, const QStri
                         srcDefStorage = readTableDefinition(*srcDb, scopedSrc, tp.sourceTable, cancel, true);
                     }
                     srcDefPtr = &srcDefStorage;
-                    if (!srcDefStorage.rawSql.trimmed().isEmpty())
+                    if (!srcDefStorage.rawSql.trimmed().isEmpty()) {
                         obj.sourceDdl = srcDefStorage.rawSql.trimmed();
-                    else
-                        obj.sourceDdl = createTableSql(scopedSrc, srcDefStorage);
+                    } else {
+                        try {
+                            obj.sourceDdl = createTableSql(scopedSrc, srcDefStorage);
+                        } catch (const std::exception &) {
+                        }
+                    }
+                    if (obj.sourceDdl.isEmpty() && isMySqlFamily(source.driver) && srcDb) {
+                        const QueryResult showRes = srcDb->execute(
+                            QStringLiteral("SHOW CREATE TABLE %1").arg(tableQualifiedName(scopedSrc, tp.sourceTable)),
+                            {2, 4 * 1024 * 1024, 1048576}, cancel);
+                        if (showRes.error.isEmpty() && !showRes.rows.isEmpty() && showRes.rows.front().size() > 1)
+                            obj.sourceDdl = showRes.rows.front().value(1).toString().trimmed();
+                    }
                 }
             } catch (const std::exception &) {
             }
-            if (obj.sourceDdl.isEmpty())
+            if (obj.sourceDdl.isEmpty() && source.driver == target.driver)
                 obj.sourceDdl = tp.createTableDdl;
 
             // Ensure targetColumnName defaults cleanly and target node/FK references point to targetSchema/database.

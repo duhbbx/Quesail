@@ -123,8 +123,8 @@ QString columnSql(const TableColumn& c,K k,bool attributes=true,const QString& d
     const ColumnTypeDimensionSpec dimSpec = columnTypeDimensionSpec(k, normType);
     if (dimSpec.isKnownBuiltin && dimSpec.allowsLength && !dimSpec.allowsScale && !extractColumnTypeDimensions(normType).scale.isEmpty())
         fail(quesail::trText(QString("字段 %1 的类型只接受一个长度参数，不能指定小数位。")).arg(c.name));
-    const QString effectiveType = (k == K::Dameng && !damengVarcharUnit.isEmpty())
-        ? applyDamengVarcharUnitPreference(normType, damengVarcharUnit) : normType;
+    const QString effectiveType = (c.autoIncrement && c.generatedExpression.isEmpty() && usesSerialAutoIncrement(k))
+        ? design::serialAutoIncrementType(normType) : ((k == K::Dameng && !damengVarcharUnit.isEmpty()) ? applyDamengVarcharUnitPreference(normType, damengVarcharUnit) : normType);
     auto out=tableDdlIdentifier(c.name,k)+" "+effectiveType;
     if((usesHiveFieldDdl(k) || usesSparkObjectDialect(k) || k==K::Impala) && (c.autoIncrement || !c.generatedExpression.isEmpty() || !c.collation.isEmpty()))
         fail("此存储引擎的通用表设计不支持标识、生成列或列排序规则。");
@@ -162,9 +162,9 @@ QString columnSql(const TableColumn& c,K k,bool attributes=true,const QString& d
         else if(k==K::Firebird)out+=" COMPUTED BY ("+c.generatedExpression+")"; else if(isH2Family(k) || k==K::HsqlDb || k==K::Derby || k==K::Db2)out+=" GENERATED ALWAYS AS ("+c.generatedExpression+")";
         else out+=" GENERATED ALWAYS AS ("+c.generatedExpression+") "+(c.generation=="VIRTUAL" && k!=K::PostgreSQL?"VIRTUAL":"STORED");
     }else {
-        if(c.autoIncrement && k!=K::SQLite) {
+        if(c.autoIncrement && k!=K::SQLite && !usesSerialAutoIncrement(k)) {
             if(mysql(k)) out+=" AUTO_INCREMENT";
-            else if(k==K::SQLServer) out+=" IDENTITY(1,1)";
+            else if(k==K::SQLServer || k==K::Redshift) out+=" IDENTITY(1,1)";
             else if(k==K::Dameng) out+=c.attributes.startsWith("IDENTITY(") ? " "+c.attributes : " IDENTITY";
             else if(k==K::Snowflake) out+=" AUTOINCREMENT";
             else out+=" GENERATED "+QString(c.generation=="ALWAYS"?"ALWAYS":"BY DEFAULT")+" AS IDENTITY";

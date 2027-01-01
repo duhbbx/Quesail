@@ -208,6 +208,9 @@ constexpr bool usesGaussJdbc(DatabaseKind kind) {
 constexpr bool usesGaussCatalog(DatabaseKind kind) {
     return usesGaussJdbc(kind) || usesGaussWireCatalog(kind);
 }
+constexpr bool usesSerialAutoIncrement(DatabaseKind kind) {
+    return usesGaussCatalog(kind);
+}
 constexpr bool hasGaussDatabaseNode(DatabaseKind kind) {
     return kind == DatabaseKind::MogDb || kind == DatabaseKind::GaussDb;
 }

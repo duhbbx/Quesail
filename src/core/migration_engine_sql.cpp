@@ -2648,8 +2648,8 @@ QString buildPartitionDegradedTableDdl(const QString &baseTableDdl,
                                                QRegularExpression::CaseInsensitiveOption).match(attrs);
             dm.hasMatch() && !col.autoIncrement) {
             QStringList defWarn;
-            col.defaultExpression = renderDefaultExprFromIr(
-                parseDefaultExprToIr(dm.captured(1).trimmed(), sourceKind), targetKind, col.name, &defWarn);
+            col.defaultExpression = dm.captured(1).trimmed();
+            migration_caps::reconcileColumnTypeAndDefaultForTarget(col, sourceKind, targetKind, col.name, defWarn);
             for (const QString &w : defWarn)
                 addUniqueNote(notes, w);
         }
@@ -2954,11 +2954,8 @@ QString convertObjectDdlWithContext(const QString &sourceDdl, MigrationObjectKin
             }
         }
 
-        compilerSucceeded = convertThroughCompilerIr(trimmed);
-        if (!compilerSucceeded)
-            compilerSucceeded = convertThroughCompilerIr(trimmed, false, true);
-        if (!compilerSucceeded)
-            compilerSucceeded = convertThroughCompilerIr(trimmed, false, true, sql::compiler::ConversionMode::Portable);
+        const QString compilerInput = (kind == MigrationObjectKind::Table) ? migration_caps::normalizeSourceTableDdlDefaultsForTarget(trimmed, sourceKind, targetKind) : trimmed;
+        compilerSucceeded = convertThroughCompilerIr(compilerInput) || convertThroughCompilerIr(compilerInput, false, true) || convertThroughCompilerIr(compilerInput, false, true, sql::compiler::ConversionMode::Portable);
         if (kind == MigrationObjectKind::Table) {
             QString baseTableDdl;
             QString detectedPartClause;
@@ -3061,7 +3058,7 @@ QString convertObjectDdlWithContext(const QString &sourceDdl, MigrationObjectKin
     }
 
     if (compilerSucceeded && hasExecutableSqlTokens(candidate, targetKind))
-        return candidate;
+        return (kind == MigrationObjectKind::Table) ? migration_caps::normalizeConvertedTableDdlForTarget(candidate, sourceKind, targetKind) : candidate;
 
     if (compilerFailure.isEmpty())
         addUniqueNote(notes, QStringLiteral("源对象无法完整表示为迁移 IR，请核验目标 DDL 后再执行"));

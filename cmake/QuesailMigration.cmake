@@ -8,6 +8,7 @@ set(quesail_migration_sources
     src/core/migration_agent.cpp
     src/core/migration_assessment.cpp
     src/core/migration_dialect_caps.cpp
+    src/core/migration_table_ddl_compat.cpp
     src/core/migration_procedural_lower.cpp
     src/core/migration_sequence_emulation.cpp
     src/core/migration_procedural_control.cpp

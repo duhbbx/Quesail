@@ -23,6 +23,7 @@ enum class ParamModeStyle {
 
 struct MigrationDialectCapabilities {
     bool supportsNativeSequences = false;
+    bool usesSerialForAutoIncrement = false;
     bool requiresInlineKeyForAutoIncrement = false;
     bool inlineConstraintsOnly = false;
     bool dateTypeCarriesTimeComponent = false;
@@ -58,6 +59,14 @@ void reconcileColumnTypeAndDefaultForTarget(TableColumn &col,
                                             DatabaseKind targetKind,
                                             const QString &qualifiedColName,
                                             QStringList &warnings);
+
+QString normalizeSourceTableDdlDefaultsForTarget(const QString &ddl,
+                                                  DatabaseKind sourceKind,
+                                                  DatabaseKind targetKind);
+
+QString normalizeConvertedTableDdlForTarget(const QString &ddl,
+                                            DatabaseKind sourceKind,
+                                            DatabaseKind targetKind);
 
 bool splitTableShouldKeepPrimaryKeyInline(const TableDefinition &workDef, DatabaseKind targetKind);
 void ensureInlineAutoIncrementKeySql(QString &baseTableSql,

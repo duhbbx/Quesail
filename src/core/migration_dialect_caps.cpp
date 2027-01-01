@@ -226,6 +226,91 @@ QString baseTypeName(const QString &typeSql) {
     return t.toUpper();
 }
 
+bool isBinaryColumnType(const QString &base) {
+    return base == QLatin1String("BYTEA") || base == QLatin1String("BLOB") ||
+           base == QLatin1String("LONGBLOB") || base == QLatin1String("MEDIUMBLOB") ||
+           base == QLatin1String("TINYBLOB") || base == QLatin1String("BINARY") ||
+           base == QLatin1String("VARBINARY") || base == QLatin1String("RAW") ||
+           base == QLatin1String("IMAGE");
+}
+
+bool isBooleanColumnType(const QString &base) {
+    return base == QLatin1String("BOOLEAN") || base == QLatin1String("BOOL");
+}
+
+bool isNumericBooleanStandInType(const QString &base) {
+    return base == QLatin1String("BIT") || base == QLatin1String("TINYINT") ||
+           base == QLatin1String("SMALLINT") || base == QLatin1String("MEDIUMINT") ||
+           base == QLatin1String("INT") || base == QLatin1String("INTEGER") ||
+           base == QLatin1String("INT2") || base == QLatin1String("INT4") ||
+           base == QLatin1String("BIGINT") || base == QLatin1String("INT8") ||
+           base == QLatin1String("NUMBER") || base == QLatin1String("NUMERIC") ||
+           base == QLatin1String("DECIMAL") || base == QLatin1String("BYTEINT");
+}
+
+QString formatDefaultStringLiteral(QString value, DatabaseKind targetKind) {
+    value.replace(QLatin1Char('\''), QStringLiteral("''"));
+    if (targetKind == K::SQLServer) {
+        for (int i = 0; i < int(value.size()); ++i) {
+            if (value[i].unicode() >= 0x80)
+                return QStringLiteral("N'%1'").arg(value);
+        }
+    }
+    return QStringLiteral("'%1'").arg(value);
+}
+
+bool tryDecodeMySqlHexDefault(const QString &raw, const QString &targetBase,
+                              DatabaseKind targetKind, QString &outSql) {
+    static const QRegularExpression hexRx(QStringLiteral("^0[xX]([0-9a-fA-F]+)$"));
+    const auto m = hexRx.match(raw.trimmed());
+    if (!m.hasMatch())
+        return false;
+    const QString hex = m.captured(1);
+    if (hex.size() < 2 || (hex.size() % 2) != 0)
+        return false;
+    const QByteArray bytes = QByteArray::fromHex(hex.toLatin1());
+    if (isBinaryColumnType(targetBase)) {
+        if (isPostgresFamily(targetKind))
+            outSql = QStringLiteral("'\\x%1'::bytea").arg(hex.toLower());
+        else if (usesOracleStyleDdl(targetKind))
+            outSql = QStringLiteral("HEXTORAW('%1')").arg(hex.toUpper());
+        else if (targetKind == K::SQLServer)
+            outSql = QStringLiteral("0x%1").arg(hex.toUpper());
+        else
+            outSql = QStringLiteral("X'%1'").arg(hex.toUpper());
+        return true;
+    }
+    if (isBooleanColumnType(targetBase)) {
+        if (bytes.size() == 1 && (bytes.at(0) == 0 || bytes.at(0) == 1)) {
+            outSql = (bytes.at(0) == 0) ? QStringLiteral("FALSE") : QStringLiteral("TRUE");
+            return true;
+        }
+        if (!bytes.contains('\0')) {
+            const QString s = QString::fromUtf8(bytes);
+            if (s.toUtf8() == bytes) {
+                const QString norm = s.trimmed().toLower();
+                if (norm == QLatin1String("0") || norm == QLatin1String("false")) {
+                    outSql = QStringLiteral("FALSE");
+                    return true;
+                }
+                if (norm == QLatin1String("1") || norm == QLatin1String("true")) {
+                    outSql = QStringLiteral("TRUE");
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    if (!bytes.contains('\0')) {
+        const QString decoded = QString::fromUtf8(bytes);
+        if (decoded.toUtf8() == bytes) {
+            outSql = formatDefaultStringLiteral(decoded, targetKind);
+            return true;
+        }
+    }
+    return false;
+}
+
 bool isTimestampLikeArg(const TokView &tv, size_t start, size_t end) {
     while (start + 1 < end && tv.isSymbol(start, "(") && tv.skipParen(start) == end - 1) {
         ++start;
@@ -615,6 +700,7 @@ QString appendTriggerSuffixToHeaderName(const QString &header, const QString &su
 MigrationDialectCapabilities capabilitiesFor(DatabaseKind kind) {
     MigrationDialectCapabilities caps;
     caps.supportsNativeSequences = supportsSequences(kind) && kind != K::OceanBase;
+    caps.usesSerialForAutoIncrement = usesSerialAutoIncrement(kind);
     caps.requiresInlineKeyForAutoIncrement = isMySqlFamily(kind) || isSqliteFamily(kind);
     caps.inlineConstraintsOnly = isSqliteFamily(kind) || kind == K::DuckDb;
     caps.dateTypeCarriesTimeComponent = usesOracleSql(kind) || kind == K::Dameng || kind == K::YashanDb;
@@ -690,6 +776,14 @@ void reconcileColumnTypeAndDefaultForTarget(TableColumn &col,
     if (rawDef.isEmpty() || col.autoIncrement)
         return;
 
+    if (sourceKind != targetKind && isMySqlFamily(sourceKind) && !isMySqlFamily(targetKind)) {
+        QString decodedSql;
+        if (tryDecodeMySqlHexDefault(rawDef, baseTypeName(col.type), targetKind, decodedSql)) {
+            col.defaultExpression = decodedSql;
+            return;
+        }
+    }
+
     const auto srcCaps = capabilitiesFor(sourceKind);
     const auto dstCaps = capabilitiesFor(targetKind);
 
@@ -725,6 +819,27 @@ void reconcileColumnTypeAndDefaultForTarget(TableColumn &col,
     if (rendered.isEmpty()) {
         col.defaultExpression.clear();
         return;
+    }
+
+    if (sourceKind != targetKind) {
+        const QString targetBase = baseTypeName(col.type);
+        const QString upper = rendered.trimmed().toUpper();
+        if (isBooleanColumnType(targetBase)) {
+            if (upper == QLatin1String("0") || upper == QLatin1String("'0'") ||
+                upper == QLatin1String("B'0'") || upper == QLatin1String("FALSE") ||
+                upper == QLatin1String("'FALSE'")) {
+                rendered = QStringLiteral("FALSE");
+            } else if (upper == QLatin1String("1") || upper == QLatin1String("'1'") ||
+                       upper == QLatin1String("B'1'") || upper == QLatin1String("TRUE") ||
+                       upper == QLatin1String("'TRUE'")) {
+                rendered = QStringLiteral("TRUE");
+            }
+        } else if (isNumericBooleanStandInType(targetBase)) {
+            if (upper == QLatin1String("FALSE"))
+                rendered = QStringLiteral("0");
+            else if (upper == QLatin1String("TRUE"))
+                rendered = QStringLiteral("1");
+        }
     }
 
     const bool needsParens = dstCaps.requiresParensForFunctionDefaults &&

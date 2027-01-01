@@ -24,6 +24,34 @@ inline QString tableDdlIdentifier(const QString& name, K kind) {
 inline QString tableDdlName(const ConnectionProfile& profile, const CatalogNode& node) {
     return tableQualifiedName(profile, node);
 }
+inline QString serialAutoIncrementType(const QString& type) {
+    const QString trimmed = type.trimmed();
+    const int paren = trimmed.indexOf(QLatin1Char('('));
+    const QString head = (paren >= 0 ? trimmed.left(paren) : trimmed).trimmed();
+    const int sp = head.indexOf(QLatin1Char(' '));
+    const QString base = (sp >= 0 ? head.left(sp) : head).trimmed().toUpper();
+    if (base == QLatin1String("BIGINT") || base == QLatin1String("INT8") ||
+        base == QLatin1String("BIGSERIAL") || base == QLatin1String("SERIAL8"))
+        return QStringLiteral("BIGSERIAL");
+    if (base == QLatin1String("SMALLINT") || base == QLatin1String("INT2") ||
+        base == QLatin1String("SMALLSERIAL") || base == QLatin1String("SERIAL2"))
+        return QStringLiteral("SMALLSERIAL");
+    if (base == QLatin1String("NUMERIC") || base == QLatin1String("DECIMAL") ||
+        base == QLatin1String("NUMBER")) {
+        if (paren >= 0) {
+            const int end = trimmed.indexOf(QLatin1Char(')'), paren + 1);
+            if (end > paren + 1) {
+                const QString firstArg = trimmed.mid(paren + 1, end - paren - 1).section(QLatin1Char(','), 0, 0).trimmed();
+                bool ok = false;
+                const int precision = firstArg.toInt(&ok);
+                if (ok && precision <= 9)
+                    return QStringLiteral("SERIAL");
+            }
+        }
+        return QStringLiteral("BIGSERIAL");
+    }
+    return QStringLiteral("SERIAL");
+}
 inline QString lit(QString s,K k){if(mysql(k))return s.isEmpty()?"''":"CONVERT(0x"+QString::fromLatin1(s.toUtf8().toHex())+" USING utf8mb4)";if(usesPostgresCompatibleSql(k))s.replace("\\","\\\\");s.replace("'","''");return (usesPostgresCompatibleSql(k)?"E'":k==K::SQLServer?"N'":"'")+s+"'";}
 inline QString ddlLiteral(QString s,K k){if(mysql(k)){s.replace("'","''");return "'"+s+"'";}return lit(s,k);}
 struct Token {QString text;sql::TokenKind kind;int begin,end;};

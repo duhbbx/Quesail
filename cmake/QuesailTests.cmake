@@ -117,6 +117,11 @@ quesail_add_core_test(quesail-rpc-contracts-tests quesail-rpc-contracts SOURCES 
 quesail_add_core_test(quesail-engine-tests quesail-engine SOURCES tests/quesail_engine_test.cpp TIMEOUT 30)
 quesail_add_core_test(quesail-dba-module-tests quesail-dba-module SOURCES tests/dba_module_boundary_test.cpp LIBS quesail_dba TIMEOUT 30)
 quesail_add_core_test(quesail-migration-module-tests quesail-migration-module SOURCES tests/migration_module_boundary_test.cpp INCLUDES src/core LIBS quesail_migration TIMEOUT 30)
+quesail_add_core_test(quesail-migration-ddl-compat-tests quesail-migration-ddl-compat
+    SOURCES tests/migration_ddl_compat_test.cpp
+    INCLUDES src/core
+    LIBS quesail_migration
+    TIMEOUT 30)
 quesail_add_core_test(quesail-ai-module-tests quesail-ai-module SOURCES tests/ai_module_boundary_test.cpp LIBS quesail_ai TIMEOUT 30)
 quesail_add_core_test(quesail-datagen-module-tests quesail-datagen-module SOURCES tests/datagen_module_boundary_test.cpp LIBS quesail_datagen TIMEOUT 30)
 quesail_add_core_test(quesail-compare-module-tests quesail-compare-module SOURCES tests/compare_module_boundary_test.cpp LIBS quesail_compare TIMEOUT 30)
