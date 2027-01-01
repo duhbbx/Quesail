@@ -55,12 +55,15 @@ public:
   void setSubmitWithCascade(std::function<bool(bool cascade)> submit);
   void setSqlBuilder(std::function<QString(bool cascade)> builder);
   bool isCascade() const { return cascade_; }
+  bool allowDropBoundUser() const { return boundUserDropMode_; }
   void finish(const quesail::NamespaceResult&);
 
 private:
   void setApplying(bool);
   void refreshCascadeAvailability();
   void applyCascadeMode(bool cascade);
+  void enterBoundUserDropMode(const QString &ownerUser);
+  void applyTargetBlocker(const QString &blocker);
   QString buildWarningText(bool cascade) const;
   QString buildCommandTitle(bool cascade) const;
   std::function<bool()> submit_;
@@ -70,6 +73,9 @@ private:
   quesail::NamespaceKind kind_ = quesail::NamespaceKind::Schema;
   bool cascade_ = false;
   bool cascadeSupported_ = false;
+  bool boundUserDropMode_ = false;
+  QString boundOwnerUser_;
+  QString targetBlocker_;
   QString initialSql_;
   std::optional<quesail::ConnectionProfile> impactProfile_;
   bool applying_ = false;

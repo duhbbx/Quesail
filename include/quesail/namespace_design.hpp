@@ -35,7 +35,21 @@ struct NamespaceOptions {
     QString keyspaceDatacenter;
     std::optional<KeyspaceSettings> keyspace;
 };
-struct NamespaceResult { QString error; bool applied=false, cancelled=false, partial=false; };
+struct NamespaceResult {
+    QString error;
+    bool applied=false, cancelled=false, partial=false;
+    bool requiresUserDrop=false;
+    QString boundOwnerUser;
+};
+struct NamespaceDropTargetInfo {
+    bool checked=false;
+    bool isUserBoundDefaultSchema=false;
+    bool isCurrentSessionUser=false;
+    QString ownerUser;
+    QString blocker;
+    QString error;
+};
+class Database;
 bool supportsNamespace(DatabaseKind,NamespaceKind);
 bool isSystemKeyspace(const QString& name);
 // These engines support explicit schemas within the current connection.
@@ -48,6 +62,14 @@ KeyspaceSettings readKeyspaceSettings(Database&, const QString& name, const Canc
 std::optional<QString> editableKeyspaceReplication(const KeyspaceSettings&);
 bool supportsNamespaceDrop(DatabaseKind,NamespaceKind);
 bool supportsNamespaceRename(DatabaseKind,NamespaceKind);
+bool supportsUserBoundDefaultSchema(DatabaseKind kind);
+QString dropBoundUserSql(const ConnectionProfile& profile, const QString& username, bool cascade=false);
+NamespaceDropTargetInfo inspectNamespaceDropTarget(Database& db, const ConnectionProfile& profile,
+                                                   NamespaceKind kind, const QString& name,
+                                                   const Cancellation& cancel);
+NamespaceDropTargetInfo inspectNamespaceDropTarget(const ConnectionProfile& profile,
+                                                   NamespaceKind kind, const QString& name,
+                                                   const Cancellation& cancel);
 // SQL preview only; credentials are always redacted.
 QString namespaceSql(const ConnectionProfile&,const NamespaceDraft&);
 QString dropNamespaceSql(const ConnectionProfile&,NamespaceKind,const QString& name,bool cascade=false);
@@ -55,7 +77,12 @@ NamespaceOptions loadNamespaceOptions(const ConnectionProfile&,NamespaceKind,con
                                       const QString& keyspace = {});
 // Independent connection: never commits a query tab's transaction.
 NamespaceResult createNamespace(const ConnectionProfile&,const NamespaceDraft&,const Cancellation&);
-NamespaceResult dropNamespace(const ConnectionProfile&,NamespaceKind,const QString& name,const Cancellation&,bool cascade=false,const QString& expectedIdentity={});
+NamespaceResult dropNamespaceWithDatabase(Database& db, const ConnectionProfile&, NamespaceKind,
+                                          const QString& name, const Cancellation&,
+                                          bool cascade=false, const QString& expectedIdentity={},
+                                          bool allowDropBoundUser=false);
+NamespaceResult dropNamespace(const ConnectionProfile&,NamespaceKind,const QString& name,const Cancellation&,
+                              bool cascade=false,const QString& expectedIdentity={},bool allowDropBoundUser=false);
 
 struct DefaultCharsetCollation {
     QString charset;

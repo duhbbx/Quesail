@@ -204,7 +204,7 @@ class MainWindow final : public QMainWindow {
         quesail::NamespaceKind kind;
         QString name, request;
         bool started = false;
-        bool cascade = false;
+        bool cascade = false, allowDropBoundUser = false;
         QString expectedIdentity;
         QPointer<NamespaceDropDialog> dialog;
     };

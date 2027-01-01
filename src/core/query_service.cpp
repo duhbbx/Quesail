@@ -1561,14 +1561,14 @@ bool QueryService::changeDb2Mqt(const ConnectionProfile& profile, const CatalogN
 }
 
 bool QueryService::dropNamespace(const ConnectionProfile& p,NamespaceKind kind,const QString& name,
-                                 QString id,bool cascade,const QString& expectedIdentity) {
+                                 QString id,bool cascade,const QString& expectedIdentity,bool allowDropBoundUser) {
     if(busy())return false;
     invalidateMetadata(p.id,isCqlFamily(p.driver) ? QString{} : kind==NamespaceKind::Database?name:p.database);
     busy_=true;
     cancellation_=cancellation();
     auto token=cancellation_;
-    QMetaObject::invokeMethod(worker_,[this,p,kind,name,id,token,cascade,expectedIdentity]{
-        auto result=quesail::dropNamespace(p,kind,name,token,cascade,expectedIdentity);
+    QMetaObject::invokeMethod(worker_,[this,p,kind,name,id,token,cascade,expectedIdentity,allowDropBoundUser]{
+        auto result=quesail::dropNamespace(p,kind,name,token,cascade,expectedIdentity,allowDropBoundUser);
         QMetaObject::invokeMethod(this,[this,id,result]{busy_=false;emit namespaceCompleted(id,result);},Qt::QueuedConnection);
     },Qt::QueuedConnection);
     return true;

@@ -198,6 +198,7 @@ set(quesail_core_sources
     src/core/mysql_event_design.cpp
     src/core/mysql_trigger_design.cpp
     src/core/namespace_design.cpp
+    src/core/namespace_drop_policy.cpp
     src/core/namespace_qualifier_rewrite.cpp
     src/core/namespace_rename.cpp
     src/core/namespace_rename_preflight.cpp

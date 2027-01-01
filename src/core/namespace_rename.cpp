@@ -955,22 +955,22 @@ NamespaceRenameReport executeCloneVerifyDropRename(const NamespaceRenameRequest 
                 recordStep(report, trText("清理原库"), report.oldName, true, true, 0, trText("无法删除原 SQLite 文件"));
             }
         } else {
-            bool blockDamengUserDrop = false;
-            if (request.profile.driver == DatabaseKind::Dameng && isSchema) {
+            bool blockBoundUserDrop = false;
+            if (isSchema && supportsUserBoundDefaultSchema(request.profile.driver) &&
+                request.profile.driver != DatabaseKind::Oracle) {
                 try {
                     auto adminDb = connectDatabase(adminProfileForNamespace(request.profile, request.kind, report.oldName));
-                    const auto ownerRes = adminDb->execute(
-                        QStringLiteral("SELECT USERNAME FROM SYS.ALL_USERS WHERE USERNAME = %1")
-                            .arg(escapeLiteral(report.oldName)), renameMetaLimits(), task.cancel);
-                    if (ownerRes.error.isEmpty() && !ownerRes.rows.isEmpty()) {
-                        blockDamengUserDrop = true;
+                    const auto targetInfo = inspectNamespaceDropTarget(
+                        *adminDb, request.profile, request.kind, report.oldName, task.cancel);
+                    if (targetInfo.checked && targetInfo.isUserBoundDefaultSchema) {
+                        blockBoundUserDrop = true;
                         recordStep(report, trText("安全保护"), report.oldName, true, true, 0,
-                                   trText("该 Schema 与达梦用户同名，克隆后请勿勾选自动删除原 Schema。"));
+                                   trText("该 Schema 是数据库用户同名的默认 Schema，克隆后请勿勾选自动删除原 Schema。"));
                     }
                 } catch (...) {
                 }
             }
-            if (!blockDamengUserDrop) {
+            if (!blockBoundUserDrop) {
                 QString expectedId;
                 if (isPgFamily(request.profile.driver) && !isSchema) {
                     try {

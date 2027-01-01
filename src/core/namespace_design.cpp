@@ -541,11 +541,133 @@ static QString neo4jWaitError(const QueryResult& result) {
             return quesail::trText(QStringLiteral("Neo4j 数据库操作未在所有服务器完成。%1")).arg(row.value(message).toString());
     return {};
 }
-NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kind,const QString& name,
-                              const Cancellation& cancel,bool cascade,const QString& expectedIdentity) {
+NamespaceResult dropNamespaceWithDatabase(Database& dbRef, const ConnectionProfile& profile, NamespaceKind kind,
+                                          const QString& name, const Cancellation& cancel, bool cascade,
+                                          const QString& expectedIdentity, bool allowDropBoundUser) {
     NamespaceResult result;
     try {
-        const auto sql=dropNamespaceSql(profile,kind,name,cascade);
+        const auto sql = dropNamespaceSql(profile, kind, name, cascade);
+        if (cancel->load()) { result.cancelled = true; return result; }
+        Database* db = &dbRef;
+        const auto administration = profile;
+        if (isInterSystems(profile.driver) && kind==NamespaceKind::Schema)
+            require(interSystemsSupportsSchemaDdl(db->serverVersion()),"显式 Schema DDL 需要 IRIS 2022.3 或更新版本。");
+        if (isStreamingSql(administration.driver)) {
+            const auto sql=administration.driver==DatabaseKind::Materialize ?
+                (kind==NamespaceKind::Database ? "SELECT id FROM mz_catalog.mz_databases WHERE name=$1" :
+                    "SELECT s.id FROM mz_catalog.mz_schemas s JOIN mz_catalog.mz_databases d ON d.id=s.database_id"
+                    " WHERE d.name=current_database() AND s.name=$1") :
+                (kind==NamespaceKind::Database ? "SELECT id::text FROM rw_catalog.rw_databases WHERE name=$1" :
+                    "SELECT id::text FROM rw_catalog.rw_schemas WHERE name=$1");
+            const auto identity=db->executeBound(sql,
+                {name},{2,8192,1024},cancel);
+            if (identity.cancelled || cancel->load()) {result.cancelled=true;return result;}
+            require(identity.error.isEmpty(),identity.error);
+            require(!identity.truncated && !identity.cellTruncated && identity.rows.size()==1 &&
+                (expectedIdentity.isEmpty() || identity.rows.front().value(0).toString()==expectedIdentity),
+                "命名空间身份已变化，请刷新目录。");
+        }
+        if (administration.driver==DatabaseKind::Kyuubi)
+            require(kyuubiSparkSession(*db,administration,cancel),"当前 Kyuubi 后端不支持 Spark Schema。");
+        if(cancel->load()){result.cancelled=true;return result;}
+        if (usesPostgresDatabaseCatalogJdbc(profile.driver) || profile.driver==DatabaseKind::HighGo || usesGaussWireCatalog(profile.driver) ||
+            usesPostgresCoordinator(profile.driver) || profile.driver==DatabaseKind::Doltgres ||
+            profile.driver==DatabaseKind::CustomPostgres) {
+            const auto current = requirePostgresJdbcDatabase(*db,kind==NamespaceKind::Schema ? profile.database : QString{},cancel,profile.driver);
+            if (kind==NamespaceKind::Database) {
+                require(current!=name,"请从另一数据库连接执行删除。");
+                if (profile.driver==DatabaseKind::CustomPostgres && cascade) {
+                    const auto version=db->execute("SELECT current_setting('server_version_num')::int",{1,4096,1024},cancel);
+                    require(version.error.isEmpty(),version.error);
+                    if (version.cancelled || cancel->load()) {result.cancelled=true;return result;}
+                    require(!version.truncated && !version.cellTruncated && version.rows.size()==1 &&
+                        version.rows.front().value(0).toInt()>=130000,
+                        "使用 FORCE 删除数据库需要 PostgreSQL 13 或以上的相应能力。");
+                }
+                const auto identity=db->executeBound(
+                    "SELECT oid::text FROM " + PostgresCatalogNames(profile.driver).object("database") +
+                    (usesPostgresJdbcBindings(profile.driver) ? " WHERE datname=?" : " WHERE datname=$1") + " AND NOT datistemplate",
+                    {name},{2,8192,1024},cancel);
+                require(identity.error.isEmpty(),identity.error);
+                if (identity.cancelled || cancel->load()) {result.cancelled=true;return result;}
+                require(!identity.truncated && !identity.cellTruncated && identity.rows.size()==1 &&
+                    !expectedIdentity.isEmpty() && identity.rows.front().value(0).toString()==expectedIdentity,
+                    "数据库已变化，请刷新目录并重新确认删除。");
+            }
+        }
+        if (profile.driver==DatabaseKind::DatabricksSql) {
+            const bool catalog=kind==NamespaceKind::Database;
+            const CatalogNode selected{catalog ? "database" : "schema",name,
+                catalog ? name : profile.database,catalog ? QString{} : name,{},{},{},true,{},{}};
+            readDatabricksObject(*db,administration,selected,cancel);
+        }
+        if (profile.driver==DatabaseKind::Snowflake) {
+            CatalogNode parent;
+            if (kind==NamespaceKind::Schema) {
+                parent.kind="database";
+                parent.database=profile.database;
+            }
+            const auto catalog=loadSnowflakeCatalog(*db,administration,parent,cancel);
+            if (catalog.cancelled || cancel->load()) { result.cancelled=true; return result; }
+            require(catalog.error.isEmpty(),catalog.error);
+            const auto found=std::find_if(catalog.nodes.cbegin(),catalog.nodes.cend(),[&](const auto& node) {
+                return node.name==name && !expectedIdentity.isEmpty() && node.key==expectedIdentity;
+            });
+            require(found!=catalog.nodes.cend(),"命名空间已变化，请刷新目录并重新确认删除。");
+            require(found->detail.compare("IMPORTED DATABASE",Qt::CaseInsensitive)!=0,
+                    "共享数据库请通过 Snowflake 的共享管理操作。");
+        }
+        if (isMongoFamily(profile.driver)) {
+            const auto listed = db->execute(mongoDatabaseLookupCommand(name), {2, 8192, 4096}, cancel);
+            if (listed.cancelled || cancel->load()) { result.cancelled = true; return result; }
+            require(listed.error.isEmpty(), listed.error);
+            require(!listed.truncated && !listed.cellTruncated && listed.rows.size() == 1 &&
+                QJsonDocument::fromJson(listed.rows.front().value(0).toString().toUtf8()).object().value("name").toString() == name,
+                "无法确认目标数据库，请刷新目录后重试。");
+        }
+        if (profile.driver==DatabaseKind::Neo4j) {
+            const auto selected=db->execute("SHOW DATABASE "+neo4jIdentifier(name)+" YIELD name,type,databaseID",
+                                            {64,65536,2048},cancel);
+            require(selected.error.isEmpty(),selected.error);
+            if (selected.cancelled || cancel->load()) { result.cancelled=true;return result; }
+            require(!selected.rows.isEmpty() && !selected.truncated && !selected.cellTruncated &&
+                std::all_of(selected.rows.cbegin(),selected.rows.cend(),[&](const auto& row) {
+                    return row.value(0).toString()==name && row.value(1).toString()=="standard" &&
+                        (expectedIdentity.isEmpty() || row.value(2).toString()==expectedIdentity);
+                }),"数据库已变化或不是标准用户库，请刷新后重新确认删除。");
+        }
+        QString effectiveSql = sql;
+        if (kind == NamespaceKind::Schema && supportsUserBoundDefaultSchema(profile.driver)) {
+            const auto targetInfo = inspectNamespaceDropTarget(*db, profile, kind, name, cancel);
+            if (cancel->load()) { result.cancelled = true; return result; }
+            require(targetInfo.error.isEmpty(), targetInfo.error);
+            require(targetInfo.blocker.isEmpty(), targetInfo.blocker);
+            if (targetInfo.isUserBoundDefaultSchema) {
+                const QString ownerUser = targetInfo.ownerUser.isEmpty() ? name : targetInfo.ownerUser;
+                if (profile.driver != DatabaseKind::Oracle && !allowDropBoundUser) {
+                    result.requiresUserDrop = true;
+                    result.boundOwnerUser = ownerUser;
+                    result.error = quesail::trText(
+                        QStringLiteral("「%1」是数据库用户「%2」的同名默认 Schema，当前数据库不允许单独执行 DROP SCHEMA，请确认改用 DROP USER 删除该用户及其默认 Schema。"))
+                        .arg(name, ownerUser);
+                    return result;
+                }
+                effectiveSql = dropBoundUserSql(profile, ownerUser, cascade);
+            }
+        }
+        const auto executed=db->execute(effectiveSql,{},cancel);
+        result.error=profile.driver==DatabaseKind::Neo4j ? neo4jWaitError(executed) : executed.error;
+        result.cancelled=executed.cancelled;
+        result.applied=result.error.isEmpty() && !result.cancelled;
+    } catch(const std::exception& e){result.error=QString::fromUtf8(e.what());}
+    return result;
+}
+NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kind,const QString& name,
+                              const Cancellation& cancel,bool cascade,const QString& expectedIdentity,
+                              bool allowDropBoundUser) {
+    NamespaceResult result;
+    try {
+        dropNamespaceSql(profile,kind,name,cascade);
         if(cancel->load()){result.cancelled=true;return result;}
         if (profile.driver == DatabaseKind::Firebird) {
             if (profile.firebirdEmbedded) {
@@ -674,104 +796,7 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
                 administration.database = name=="default" ? "system" : "default";
         }
         auto db=connectDatabase(administration);
-        if (isInterSystems(profile.driver) && kind==NamespaceKind::Schema)
-            require(interSystemsSupportsSchemaDdl(db->serverVersion()),"显式 Schema DDL 需要 IRIS 2022.3 或更新版本。");
-        if (isStreamingSql(administration.driver)) {
-            const auto sql=administration.driver==DatabaseKind::Materialize ?
-                (kind==NamespaceKind::Database ? "SELECT id FROM mz_catalog.mz_databases WHERE name=$1" :
-                    "SELECT s.id FROM mz_catalog.mz_schemas s JOIN mz_catalog.mz_databases d ON d.id=s.database_id"
-                    " WHERE d.name=current_database() AND s.name=$1") :
-                (kind==NamespaceKind::Database ? "SELECT id::text FROM rw_catalog.rw_databases WHERE name=$1" :
-                    "SELECT id::text FROM rw_catalog.rw_schemas WHERE name=$1");
-            const auto identity=db->executeBound(sql,
-                {name},{2,8192,1024},cancel);
-            if (identity.cancelled || cancel->load()) {result.cancelled=true;return result;}
-            require(identity.error.isEmpty(),identity.error);
-            require(!identity.truncated && !identity.cellTruncated && identity.rows.size()==1 &&
-                (expectedIdentity.isEmpty() || identity.rows.front().value(0).toString()==expectedIdentity),
-                "命名空间身份已变化，请刷新目录。");
-        }
-        if (administration.driver==DatabaseKind::Kyuubi)
-            require(kyuubiSparkSession(*db,administration,cancel),"当前 Kyuubi 后端不支持 Spark Schema。");
-        if(cancel->load()){result.cancelled=true;return result;}
-        if (usesPostgresDatabaseCatalogJdbc(profile.driver) || profile.driver==DatabaseKind::HighGo || usesGaussWireCatalog(profile.driver) ||
-            usesPostgresCoordinator(profile.driver) || profile.driver==DatabaseKind::Doltgres ||
-            profile.driver==DatabaseKind::CustomPostgres) {
-            const auto current = requirePostgresJdbcDatabase(*db,kind==NamespaceKind::Schema ? profile.database : QString{},cancel,profile.driver);
-            if (kind==NamespaceKind::Database) {
-                require(current!=name,"请从另一数据库连接执行删除。");
-                if (profile.driver==DatabaseKind::CustomPostgres && cascade) {
-                    const auto version=db->execute("SELECT current_setting('server_version_num')::int",{1,4096,1024},cancel);
-                    require(version.error.isEmpty(),version.error);
-                    if (version.cancelled || cancel->load()) {result.cancelled=true;return result;}
-                    require(!version.truncated && !version.cellTruncated && version.rows.size()==1 &&
-                        version.rows.front().value(0).toInt()>=130000,
-                        "使用 FORCE 删除数据库需要 PostgreSQL 13 或以上的相应能力。");
-                }
-                const auto identity=db->executeBound(
-                    "SELECT oid::text FROM " + PostgresCatalogNames(profile.driver).object("database") +
-                    (usesPostgresJdbcBindings(profile.driver) ? " WHERE datname=?" : " WHERE datname=$1") + " AND NOT datistemplate",
-                    {name},{2,8192,1024},cancel);
-                require(identity.error.isEmpty(),identity.error);
-                if (identity.cancelled || cancel->load()) {result.cancelled=true;return result;}
-                require(!identity.truncated && !identity.cellTruncated && identity.rows.size()==1 &&
-                    !expectedIdentity.isEmpty() && identity.rows.front().value(0).toString()==expectedIdentity,
-                    "数据库已变化，请刷新目录并重新确认删除。");
-            }
-        }
-        if (profile.driver==DatabaseKind::DatabricksSql) {
-            const bool catalog=kind==NamespaceKind::Database;
-            const CatalogNode selected{catalog ? "database" : "schema",name,
-                catalog ? name : profile.database,catalog ? QString{} : name,{},{},{},true,{},{}};
-            readDatabricksObject(*db,administration,selected,cancel);
-        }
-        if (profile.driver==DatabaseKind::Snowflake) {
-            CatalogNode parent;
-            if (kind==NamespaceKind::Schema) {
-                parent.kind="database";
-                parent.database=profile.database;
-            }
-            const auto catalog=loadSnowflakeCatalog(*db,administration,parent,cancel);
-            if (catalog.cancelled || cancel->load()) { result.cancelled=true; return result; }
-            require(catalog.error.isEmpty(),catalog.error);
-            const auto found=std::find_if(catalog.nodes.cbegin(),catalog.nodes.cend(),[&](const auto& node) {
-                return node.name==name && !expectedIdentity.isEmpty() && node.key==expectedIdentity;
-            });
-            require(found!=catalog.nodes.cend(),"命名空间已变化，请刷新目录并重新确认删除。");
-            require(found->detail.compare("IMPORTED DATABASE",Qt::CaseInsensitive)!=0,
-                    "共享数据库请通过 Snowflake 的共享管理操作。");
-        }
-        if (isMongoFamily(profile.driver)) {
-            const auto listed = db->execute(mongoDatabaseLookupCommand(name), {2, 8192, 4096}, cancel);
-            if (listed.cancelled || cancel->load()) { result.cancelled = true; return result; }
-            require(listed.error.isEmpty(), listed.error);
-            require(!listed.truncated && !listed.cellTruncated && listed.rows.size() == 1 &&
-                QJsonDocument::fromJson(listed.rows.front().value(0).toString().toUtf8()).object().value("name").toString() == name,
-                "无法确认目标数据库，请刷新目录后重试。");
-        }
-        if (profile.driver==DatabaseKind::Neo4j) {
-            const auto selected=db->execute("SHOW DATABASE "+neo4jIdentifier(name)+" YIELD name,type,databaseID",
-                                            {64,65536,2048},cancel);
-            require(selected.error.isEmpty(),selected.error);
-            if (selected.cancelled || cancel->load()) { result.cancelled=true;return result; }
-            require(!selected.rows.isEmpty() && !selected.truncated && !selected.cellTruncated &&
-                std::all_of(selected.rows.cbegin(),selected.rows.cend(),[&](const auto& row) {
-                    return row.value(0).toString()==name && row.value(1).toString()=="standard" &&
-                        (expectedIdentity.isEmpty() || row.value(2).toString()==expectedIdentity);
-                }),"数据库已变化或不是标准用户库，请刷新后重新确认删除。");
-        }
-        if (profile.driver == DatabaseKind::Dameng && kind == NamespaceKind::Schema) {
-            const auto owner = db->executeBound("SELECT USERNAME FROM SYS.ALL_USERS WHERE USERNAME=?", {name},
-                {2, 8192, 512}, cancel);
-            if (owner.cancelled || cancel->load()) { result.cancelled = true; return result; }
-            require(owner.error.isEmpty(), owner.error);
-            require(!owner.truncated && !owner.cellTruncated && owner.rows.isEmpty(),
-                "与数据库用户同名的默认 Schema 需要通过用户管理处理。");
-        }
-        const auto executed=db->execute(sql,{},cancel);
-        result.error=profile.driver==DatabaseKind::Neo4j ? neo4jWaitError(executed) : executed.error;
-        result.cancelled=executed.cancelled;
-        result.applied=result.error.isEmpty() && !result.cancelled;
+        return dropNamespaceWithDatabase(*db, administration, kind, name, cancel, cascade, expectedIdentity, allowDropBoundUser);
     } catch(const std::exception& e){result.error=QString::fromUtf8(e.what());}
     return result;
 }

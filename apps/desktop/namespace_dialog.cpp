@@ -1,4 +1,5 @@
 #include "namespace_dialog.hpp"
+#include "database_job.hpp"
 #include "drop_impact_panel.hpp"
 #include "database_action_form.hpp"
 #include "export_paths.hpp"
@@ -611,8 +612,9 @@ NamespaceDropDialog::NamespaceDropDialog(quesail::DatabaseKind driver,
   drop->setEnabled(!requireNameConfirm_);
   connect(confirmation_, &QLineEdit::textChanged, this, [this, drop, feedback, name](const QString &value) {
     const bool match = !requireNameConfirm_ || value == name;
-    drop->setEnabled(match);
-    feedback->setText(value.isEmpty() || match ? QString{} : QString("名称不匹配"));
+    drop->setEnabled(targetBlocker_.isEmpty() && match);
+    if (!targetBlocker_.isEmpty()) feedback->setText(targetBlocker_);
+    else feedback->setText(value.isEmpty() || match ? QString{} : QString("名称不匹配"));
   });
   connect(cascadeCheck_, &QCheckBox::toggled, this, [this](bool checked) {
     if (applying_) return;
@@ -643,6 +645,22 @@ NamespaceDropDialog::NamespaceDropDialog(quesail::DatabaseKind driver,
   layout->addLayout(footer);
   refreshCascadeAvailability();
   if (impactPanel_) impactPanel_->startAnalysis();
+  if (!database && impactProfile_ && canCheckDependencies && quesail::supportsUserBoundDefaultSchema(driver_)) {
+    auto tok = quesail::cancellation();
+    runDatabaseJob(
+        this,
+        [p = *impactProfile_, kind = kind_, name = name_, tok] {
+          return quesail::inspectNamespaceDropTarget(p, kind, name, tok);
+        },
+        [this](std::optional<quesail::NamespaceDropTargetInfo> info, const QString &) {
+          if (!info) return;
+          if (!info->blocker.isEmpty()) {
+            applyTargetBlocker(info->blocker);
+          } else if (info->isUserBoundDefaultSchema && driver_ != quesail::DatabaseKind::Oracle) {
+            enterBoundUserDropMode(info->ownerUser.isEmpty() ? name_ : info->ownerUser);
+          }
+        });
+  }
   if (requireNameConfirm_) confirmation_->setFocus();
   else cancel_->setFocus();
 }
@@ -651,7 +669,7 @@ QString NamespaceDropDialog::buildCommandTitle(bool cascade) const {
   const bool database = kind_ == quesail::NamespaceKind::Database;
   const bool keyspace = quesail::isCqlFamily(driver_);
   const auto object = keyspace ? QStringLiteral("键空间") : database ? QStringLiteral("数据库")
-                      : driver_ == quesail::DatabaseKind::Oracle
+                      : (driver_ == quesail::DatabaseKind::Oracle || boundUserDropMode_)
                           ? QStringLiteral("用户 / Schema") : QStringLiteral("Schema");
   const bool force = database && cascade && driver_ == quesail::DatabaseKind::CustomPostgres;
   return quesail::trText((force ? QStringLiteral("强制删除") : cascade ? QStringLiteral("级联删除") : QStringLiteral("删除")) + object);
@@ -661,6 +679,12 @@ QString NamespaceDropDialog::buildWarningText(bool cascade) const {
   const bool database = kind_ == quesail::NamespaceKind::Database;
   const bool keyspace = quesail::isCqlFamily(driver_);
   const bool force = database && cascade && driver_ == quesail::DatabaseKind::CustomPostgres;
+  if (boundUserDropMode_ && driver_ != quesail::DatabaseKind::Oracle) {
+    const QString owner = boundOwnerUser_.isEmpty() ? name_ : boundOwnerUser_;
+    return quesail::trText(
+               QStringLiteral("「%1」是数据库用户「%2」的同名默认 Schema，当前数据库不允许单独执行 DROP SCHEMA。继续执行将运行 DROP USER，同时删除该用户账号、权限及其默认 Schema 下的对象。"))
+        .arg(name_, owner);
+  }
   return quesail::trText(
       keyspace ? QStringLiteral("将永久删除此键空间及其中的表、视图以及数据。本地标签和草稿会保留。")
       : quesail::isMongoFamily(driver_) ? QStringLiteral("将永久删除此数据库及其中的集合、索引和数据。目标数据库会话会关闭，本地标签和草稿会保留。")
@@ -713,7 +737,9 @@ void NamespaceDropDialog::applyCascadeMode(bool cascade) {
   if (warningLabel_) warningLabel_->setText(buildWarningText(cascade_));
   QString nextSql = initialSql_;
   try {
-    if (sqlBuilder_) nextSql = sqlBuilder_(cascade_);
+    if (boundUserDropMode_ && impactProfile_)
+      nextSql = quesail::dropBoundUserSql(*impactProfile_, boundOwnerUser_.isEmpty() ? name_ : boundOwnerUser_, cascade_);
+    else if (sqlBuilder_) nextSql = sqlBuilder_(cascade_);
     else if (impactProfile_) nextSql = quesail::dropNamespaceSql(*impactProfile_, kind_, name_, cascade_);
   } catch (const std::exception &e) {
     feedback_->setText(QString::fromUtf8(e.what()));
@@ -740,17 +766,38 @@ void NamespaceDropDialog::setSubmitWithCascade(std::function<bool(bool cascade)>
   submitWithCascade_ = std::move(submit);
 }
 
+void NamespaceDropDialog::enterBoundUserDropMode(const QString &ownerUser) {
+  boundUserDropMode_ = true;
+  boundOwnerUser_ = ownerUser.isEmpty() ? name_ : ownerUser;
+  applyCascadeMode(cascade_);
+  if (feedback_ && targetBlocker_.isEmpty())
+    feedback_->setText(quesail::trText(QStringLiteral("已识别为同名用户默认 Schema，执行语句已切换为 DROP USER。")));
+}
+
+void NamespaceDropDialog::applyTargetBlocker(const QString &blocker) {
+  targetBlocker_ = blocker;
+  if (warningLabel_) warningLabel_->setText(blocker);
+  if (feedback_) feedback_->setText(blocker);
+  if (drop_) drop_->setEnabled(false);
+}
+
 void NamespaceDropDialog::setApplying(bool value) {
   applying_ = value;
   confirmation_->setEnabled(!value);
   cancel_->setEnabled(!value);
-  drop_->setEnabled(!value && (!requireNameConfirm_ || confirmation_->text() == name_));
+  drop_->setEnabled(!value && targetBlocker_.isEmpty() && (!requireNameConfirm_ || confirmation_->text() == name_));
   if (cascadeCheck_) cascadeCheck_->setEnabled(!value);
   if (switchToCascadeBtn_) switchToCascadeBtn_->setEnabled(!value);
 }
 
 void NamespaceDropDialog::done(int result) {
-  if (applying_) return;
+  if (applying_ || !targetBlocker_.isEmpty()) {
+    if (result != QDialog::Accepted && !applying_) {
+      if (impactPanel_) impactPanel_->cancel();
+      Dialog::done(result);
+    }
+    return;
+  }
   if (result != QDialog::Accepted) {
     if (impactPanel_) impactPanel_->cancel();
     Dialog::done(result);
@@ -780,6 +827,13 @@ void NamespaceDropDialog::finish(const quesail::NamespaceResult& result) {
   }
   if (result.cancelled) {
     feedback_->setText("删除已停止，请刷新目录核对结果");
+    return;
+  }
+  if (result.requiresUserDrop && !boundUserDropMode_) {
+    enterBoundUserDropMode(result.boundOwnerUser);
+    if (confirmation_) confirmation_->clear();
+    if (feedback_)
+      feedback_->setText(quesail::trText(QStringLiteral("已切换为 DROP USER 预览，请核对上方提示与 SQL 后再次输入名称确认执行。")));
     return;
   }
   feedback_->setText(result.error);

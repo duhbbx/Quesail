@@ -185,6 +185,9 @@ quesail_add_core_test(quesail-data-edit-coverage-tests quesail-data-edit-coverag
 quesail_add_core_test(quesail-bulk-table-clear-policy-tests quesail-bulk-table-clear-policy
     SOURCES tests/bulk_table_clear_policy_test.cpp
     TIMEOUT 60)
+quesail_add_core_test(quesail-namespace-drop-policy-tests quesail-namespace-drop-policy
+    SOURCES tests/namespace_drop_policy_test.cpp
+    TIMEOUT 60)
 quesail_add_core_test(quesail-top20-live-regression-tests quesail-top20-live-regression
     SOURCES tests/top20_live_regression_test.cpp
     LIBS ${QUESAIL_QT}::Network

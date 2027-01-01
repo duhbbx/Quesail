@@ -858,7 +858,7 @@ void MainWindow::dropNamespaceDialog(QTreeWidgetItem *item, bool cascade) {
             target.driver != quesail::DatabaseKind::DuckDb && !node.database.isEmpty())
             target.database = node.database;
         namespaceDeletion_ = NamespaceDeletion{target, kind, name, QUuid::createUuid().toString(),
-                                               false, useCascade, node.key, &dialog};
+                                               false, useCascade, dialog.allowDropBoundUser(), node.key, &dialog};
         if (database) querySessions_->disconnectDatabase(id, name);
         startPendingNamespaceDrop();
         return true;
@@ -870,7 +870,7 @@ void MainWindow::startPendingNamespaceDrop() {
         return;
     auto &deletion = *namespaceDeletion_;
     if (service_.dropNamespace(deletion.profile, deletion.kind, deletion.name,
-                               deletion.request, deletion.cascade, deletion.expectedIdentity)) {
+                               deletion.request, deletion.cascade, deletion.expectedIdentity, deletion.allowDropBoundUser)) {
         deletion.started = true;
         refreshWorkspaceActivity();
         status_->setText(quesail::trText(QString("正在删除 %1…")).arg(deletion.name));
