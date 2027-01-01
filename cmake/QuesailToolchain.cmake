@@ -33,6 +33,25 @@ option(QUESAIL_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviori
 option(QUESAIL_ENABLE_TSAN "Enable ThreadSanitizer (mutually exclusive with ASan/UBSan)" OFF)
 option(QUESAIL_ENABLE_COVERAGE "Enable source-based code coverage instrumentation (Clang llvm-cov / GCC gcov)" OFF)
 option(QUESAIL_SEPARATE_DEBUG_SYMBOLS "Emit debug symbols in Release builds for split symbol archiving" OFF)
+option(QUESAIL_ENABLE_HARDENING "Enable C++ standard library bounds hardening" ON)
+set(QUESAIL_STACK_FRAME_WARNING_BYTES "0" CACHE STRING "Warn on C/C++ functions with stack frame larger than N bytes (0 disables; auto-defaults to 32768 under sanitizers)")
+
+if(QUESAIL_ENABLE_HARDENING AND NOT MSVC)
+    if(APPLE AND CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL "16.0")
+        add_compile_definitions($<$<COMPILE_LANGUAGE:CXX,OBJCXX>:_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST>)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
+           (QUESAIL_ENABLE_SANITIZERS OR QUESAIL_ENABLE_TSAN OR CMAKE_BUILD_TYPE STREQUAL "Debug"))
+        add_compile_definitions($<$<COMPILE_LANGUAGE:CXX>:_GLIBCXX_ASSERTIONS>)
+    endif()
+endif()
+
+set(_quesail_frame_warn "${QUESAIL_STACK_FRAME_WARNING_BYTES}")
+if(_quesail_frame_warn STREQUAL "0" AND (QUESAIL_ENABLE_SANITIZERS OR QUESAIL_ENABLE_TSAN))
+    set(_quesail_frame_warn "32768")
+endif()
+if(_quesail_frame_warn GREATER 0 AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-Wframe-larger-than=${_quesail_frame_warn}>)
+endif()
 
 if(QUESAIL_ENABLE_SANITIZERS AND QUESAIL_ENABLE_TSAN)
     message(FATAL_ERROR "QUESAIL_ENABLE_SANITIZERS and QUESAIL_ENABLE_TSAN cannot be enabled together")

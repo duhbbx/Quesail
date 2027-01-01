@@ -269,6 +269,19 @@ if [[ "$target_arch" == "arm64" || "$target_arch" == "x86_64" ]]; then
     fi
   done < <(find "$stage_dir/Contents/Frameworks" "$stage_dir/Contents/PlugIns" -type f -print0)
 fi
+if [[ "${QUESAIL_ARCHIVE_LOCAL_DSYM:-1}" == 1 ]] && command -v dsymutil >/dev/null 2>&1; then
+  dsym_root="${QUESAIL_LOCAL_DSYM_DIR:-$HOME/Library/Caches/quesail-dsyms}"
+  dsym_dir="$dsym_root/$version"
+  mkdir -p "$dsym_dir"
+  touch "$dsym_root/.metadata_never_index"
+  for dsym_target in "$stage_dir/Contents/MacOS/quesail" "$stage_dir/Contents/MacOS/quesail-cli" \
+                     "$stage_dir/Contents/Frameworks"/libquesail_*.dylib; do
+    if [[ -f "$dsym_target" ]]; then
+      dsymutil "$dsym_target" -o "$dsym_dir/$(basename "$dsym_target").dSYM" || true
+    fi
+  done
+  echo "Archived local macOS dSYM bundles under $dsym_dir"
+fi
 for strip_target in "$stage_dir/Contents/MacOS/quesail" "$stage_dir/Contents/MacOS/quesail-cli" \
                     "$stage_dir/Contents/Frameworks"/libquesail_*.dylib; do
   if [[ -f "$strip_target" ]]; then

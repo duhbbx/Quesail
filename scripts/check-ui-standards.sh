@@ -129,6 +129,9 @@ run_check "[26/26] Checking SQL dialect compatibility & folded-driver hygiene...
 run_check "[27/27] Checking global event-bus re-entrancy & auth notification hygiene..." \
   python3 scripts/check-event-bus-reentrancy.py
 
+run_check "[28/28] Checking Qt lambda context & modal exec lifetime hygiene..." \
+  python3 scripts/check-qt-lifetime.py "${DIFF_ARGS[@]}"
+
 echo ""
 echo "=== UI / i18n / Theme Standards Summary ==="
 for line in "${SUMMARY_LINES[@]}"; do

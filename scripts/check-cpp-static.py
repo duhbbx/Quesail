@@ -142,7 +142,13 @@ def run_cppcheck(diff_files: list[str], xml_report: str | None, max_files: int) 
     return 0
 
 
-def run_clang_tidy(diff_files: list[str], build_dir: str, max_files: int) -> int:
+def run_clang_tidy(
+    diff_files: list[str],
+    build_dir: str,
+    max_files: int,
+    strict_optional: bool = False,
+    report_lines: list[str] | None = None,
+) -> int:
     tidy_bin = shutil.which("clang-tidy")
     if not tidy_bin:
         print("clang-tidy not found on PATH.", file=sys.stderr)
@@ -159,38 +165,126 @@ def run_clang_tidy(diff_files: list[str], build_dir: str, max_files: int) -> int
         print("No changed C/C++ implementation files to inspect with clang-tidy.")
         return 0
 
-    print(f"Running clang-tidy on {len(targets)} changed file(s)...")
+    extra_args: list[str] = []
+    if strict_optional:
+        extra_args.append(
+            "--checks=-*,bugprone-unchecked-optional-access,bugprone-use-after-move,clang-analyzer-core.NullDereference"
+        )
+
+    print(f"Running clang-tidy on {len(targets)} file(s)...")
     rc = 0
     for path in targets:
-        proc = subprocess.run([tidy_bin, "-p", str(compdb), path], cwd=ROOT, check=False)
+        proc = subprocess.run(
+            [tidy_bin, "-p", str(compdb), *extra_args, path],
+            cwd=ROOT,
+            capture_output=report_lines is not None,
+            text=report_lines is not None,
+            check=False,
+        )
+        if report_lines is not None:
+            combined = (proc.stdout or "") + (proc.stderr or "")
+            if combined.strip():
+                print(combined, end="" if combined.endswith("\n") else "\n")
+                report_lines.append(f"=== clang-tidy: {path} ===\n{combined}")
+        if proc.returncode != 0:
+            rc = proc.returncode
+    return rc
+
+
+def run_clazy(
+    diff_files: list[str],
+    build_dir: str,
+    max_files: int,
+    report_lines: list[str] | None = None,
+) -> int:
+    clazy_bin = shutil.which("clazy-standalone")
+    if not clazy_bin:
+        print("clazy-standalone not found on PATH.", file=sys.stderr)
+        return 1
+    compdb = pathlib.Path(build_dir)
+    if not compdb.is_absolute():
+        compdb = ROOT / compdb
+    if not (compdb / "compile_commands.json").is_file():
+        print(f"compile_commands.json not found in {compdb}; configure CMake with CMAKE_EXPORT_COMPILE_COMMANDS=ON.", file=sys.stderr)
+        return 1
+
+    qt_targets = [p for p in diff_files if p.startswith("apps/desktop/") and p.endswith(".cpp")][:max_files]
+    if not qt_targets:
+        print("No changed apps/desktop/*.cpp files to inspect with clazy-standalone.")
+        return 0
+
+    print(f"Running clazy-standalone on {len(qt_targets)} desktop file(s)...")
+    checks = "level0,lambda-in-connect,connect-by-name,incorrect-emit,qstring-arg"
+    rc = 0
+    for path in qt_targets:
+        proc = subprocess.run(
+            [clazy_bin, f"-checks={checks}", "-p", str(compdb), path],
+            cwd=ROOT,
+            capture_output=report_lines is not None,
+            text=report_lines is not None,
+            check=False,
+        )
+        if report_lines is not None:
+            combined = (proc.stdout or "") + (proc.stderr or "")
+            if combined.strip():
+                print(combined, end="" if combined.endswith("\n") else "\n")
+                report_lines.append(f"=== clazy: {path} ===\n{combined}")
         if proc.returncode != 0:
             rc = proc.returncode
     return rc
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run C++ static analysis (cppcheck / clang-tidy).")
+    parser = argparse.ArgumentParser(description="Run C++ static analysis (cppcheck / clang-tidy / clazy).")
     parser.add_argument("--diff", default="HEAD~1", help="Diff base ref for changed C/C++ files (default HEAD~1).")
     parser.add_argument("--cppcheck", action="store_true", help="Run cppcheck checks.")
     parser.add_argument("--clang-tidy", action="store_true", help="Run clang-tidy on changed files.")
+    parser.add_argument("--strict-optional", action="store_true", help="Enable strict std::optional / use-after-move / null-deref checks for clang-tidy.")
+    parser.add_argument("--clazy", action="store_true", help="Run clazy-standalone Qt checks on changed apps/desktop/*.cpp files.")
+    parser.add_argument("--files", nargs="*", default=[], help="Explicit fallback files when --diff has no changes.")
     parser.add_argument("--build-dir", default="build", help="CMake build directory with compile_commands.json.")
     parser.add_argument("--xml-report", default="", help="Optional XML output path for advisory cppcheck report.")
+    parser.add_argument("--report", default="", help="Optional combined text report output for clang-tidy / clazy.")
     parser.add_argument("--max-files", type=int, default=30, help="Maximum changed files per run (default 30).")
     args = parser.parse_args()
 
-    if not args.cppcheck and not args.clang_tidy:
-        parser.error("Specify at least one of --cppcheck or --clang-tidy")
+    if not args.cppcheck and not args.clang_tidy and not args.clazy:
+        parser.error("Specify at least one of --cppcheck, --clang-tidy, or --clazy")
 
     diff_files = changed_cpp_sources(args.diff)
+    if not diff_files and args.files:
+        diff_files = [normalize_path(p) for p in args.files if (ROOT / normalize_path(p)).is_file()]
+    elif not diff_files and (args.clang_tidy or args.clazy):
+        fallback = [
+            "apps/desktop/connection_controller.cpp",
+            "apps/desktop/scope_catalog_service.cpp",
+            "apps/desktop/dictionary_wizard.cpp",
+        ]
+        diff_files = [p for p in fallback if (ROOT / p).is_file()]
+
+    report_lines: list[str] | None = [] if args.report else None
+    overall_rc = 0
     if args.cppcheck:
         rc = run_cppcheck(diff_files, args.xml_report or None, max(1, args.max_files))
         if rc != 0:
-            return rc
+            overall_rc = rc
     if args.clang_tidy:
-        rc = run_clang_tidy(diff_files, args.build_dir, max(1, args.max_files))
+        rc = run_clang_tidy(diff_files, args.build_dir, max(1, args.max_files), args.strict_optional, report_lines)
         if rc != 0:
-            return rc
-    return 0
+            overall_rc = rc
+    if args.clazy:
+        rc = run_clazy(diff_files, args.build_dir, max(1, args.max_files), report_lines)
+        if rc != 0:
+            overall_rc = rc
+
+    if args.report:
+        out_path = pathlib.Path(args.report)
+        if not out_path.is_absolute():
+            out_path = ROOT / out_path
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text("\n".join(report_lines or []) + "\n", encoding="utf-8")
+
+    return overall_rc
 
 
 if __name__ == "__main__":

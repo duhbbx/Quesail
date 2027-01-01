@@ -165,3 +165,72 @@ jobs:
           ! ldd build/quesail-cli | grep -q "not found"
           QT_QPA_PLATFORM=offscreen ./build/quesail --version
           ./build/quesail-cli --version
+
+  tsan-concurrency:
+    name: ThreadSanitizer Concurrency Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-tsan-ubuntu24-${{ github.sha }}
+          restore-keys: |
+            ccache-tsan-ubuntu24-
+      - name: Install Qt6 & build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build python3 pkg-config ccache lld \
+            qt6-base-dev qt6-qpa-plugins qt6-5compat-dev qt6-websockets-dev \
+            libsqlite3-dev libssl-dev libpq-dev default-libmysqlclient-dev \
+            libhiredis-dev libssh2-1-dev unixodbc-dev
+      - name: Configure, build and run TSan concurrency suite
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_MAXSIZE: 2G
+          CCACHE_COMPRESS: '1'
+          QT_QPA_PLATFORM: offscreen
+          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+        run: |
+          cmake -S . -B build-tsan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DQUESAIL_BUNDLE_HIREDIS=ON -DQUESAIL_ENABLE_TSAN=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=lld"
+          cmake --build build-tsan --parallel "$(nproc)" \
+            --target quesail-session-reconnect-tests quesail-background-task-persistence-tests quesail-metadata-extras-tests quesail-multi-query-tests quesail-fault-injection-tests
+          ctest --test-dir build-tsan --output-on-failure \
+            -R "^(quesail-session-reconnect|quesail-background-task-persistence|quesail-metadata-extras|quesail-multi-query|quesail-fault-injection)$"
+
+  clazy-and-clang-tidy:
+    name: Clazy Qt & Strict Optional clang-tidy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Install Qt6, clang-tidy & clazy
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang clang-tidy clazy cmake ninja-build python3 pkg-config lld \
+            qt6-base-dev qt6-qpa-plugins qt6-5compat-dev qt6-websockets-dev \
+            libsqlite3-dev libssl-dev libpq-dev default-libmysqlclient-dev \
+            libhiredis-dev libssh2-1-dev unixodbc-dev
+      - name: Configure compile_commands.json
+        run: |
+          cmake -S . -B build-static -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DQUESAIL_ENABLE_PCH=OFF \
+            -DQUESAIL_BUNDLE_HIREDIS=ON
+      - name: Run Clazy & strict-optional clang-tidy
+        run: |
+          python3 scripts/check-cpp-static.py --diff HEAD~1 \
+            --clang-tidy --strict-optional --clazy \
+            --build-dir build-static --report static-qt-report.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: clazy-clang-tidy-report
+          path: static-qt-report.txt
