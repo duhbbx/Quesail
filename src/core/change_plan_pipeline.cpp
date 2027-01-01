@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/change_plan.hpp"
+#include "change_plan_rules.hpp"
 
 #include "quesail/database.hpp"
 #include "quesail/database_sql.hpp"
@@ -205,78 +206,6 @@ void mergeImpactReport(SemanticImpactReport &dst,
         else if (e.entity.kind == EntityKind::Routine || e.entity.kind == EntityKind::Trigger)
             ++dst.routineCount;
         dst.affected.append(e);
-    }
-}
-
-void buildRollbackSkeleton(const QStringList &statements, ChangePlan &plan) {
-    static const QRegularExpression createTableRe(
-        QStringLiteral("^\\s*CREATE\\s+(?:TEMP(?:ORARY)?\\s+)?TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?([A-Za-z0-9_.\"`\\[\\]]+)"),
-        QRegularExpression::CaseInsensitiveOption);
-    static const QRegularExpression createIndexRe(
-        QStringLiteral("^\\s*CREATE\\s+(?:UNIQUE\\s+)?INDEX\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?([A-Za-z0-9_.\"`\\[\\]]+)"),
-        QRegularExpression::CaseInsensitiveOption);
-    static const QRegularExpression createViewRe(
-        QStringLiteral("^\\s*CREATE\\s+(?:OR\\s+REPLACE\\s+)?(?:TEMP(?:ORARY)?\\s+)?(?:MATERIALIZED\\s+)?VIEW\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?([A-Za-z0-9_.\"`\\[\\]]+)"),
-        QRegularExpression::CaseInsensitiveOption);
-    static const QRegularExpression alterAddColRe(
-        QStringLiteral("^\\s*ALTER\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?([A-Za-z0-9_.\"`\\[\\]]+)\\s+ADD\\s+(?:COLUMN\\s+)?(?:IF\\s+NOT\\s+EXISTS\\s+)?([A-Za-z0-9_\"`\\[\\]]+)"),
-        QRegularExpression::CaseInsensitiveOption);
-
-    QStringList rollbackLines;
-    bool hasIrreversible = false;
-    bool hasDml = false;
-    bool hasMutatingOrDdl = false;
-
-    for (int i = 0; i < int(statements.size()); ++i) {
-        const QString &stmt = statements.at(i);
-        const QString kw = leadingKeyword(stmt);
-        if (kw == QLatin1String("DROP") || kw == QLatin1String("TRUNCATE")) {
-            hasIrreversible = true;
-            hasMutatingOrDdl = true;
-            continue;
-        }
-        if (isDmlKeyword(kw)) {
-            hasDml = true;
-            hasMutatingOrDdl = true;
-            continue;
-        }
-        if (kw == QLatin1String("CREATE")) {
-            hasMutatingOrDdl = true;
-            if (const auto m = createTableRe.match(stmt); m.hasMatch()) {
-                rollbackLines.append(QStringLiteral("DROP TABLE IF EXISTS %1;").arg(m.captured(1)));
-            } else if (const auto m = createIndexRe.match(stmt); m.hasMatch()) {
-                rollbackLines.append(QStringLiteral("DROP INDEX IF EXISTS %1;").arg(m.captured(1)));
-            } else if (const auto m = createViewRe.match(stmt); m.hasMatch()) {
-                rollbackLines.append(QStringLiteral("DROP VIEW IF EXISTS %1;").arg(m.captured(1)));
-            }
-            continue;
-        }
-        if (kw == QLatin1String("ALTER")) {
-            hasMutatingOrDdl = true;
-            if (const auto m = alterAddColRe.match(stmt); m.hasMatch()) {
-                rollbackLines.append(QStringLiteral("ALTER TABLE %1 DROP COLUMN %2;").arg(m.captured(1), m.captured(2)));
-            } else {
-                hasIrreversible = true;
-            }
-        }
-    }
-
-    if (hasIrreversible) {
-        plan.rollbackReversible = false;
-        plan.rollbackSql = rollbackLines.join(QLatin1Char('\n'));
-        plan.rollbackNote = QStringLiteral("Contains irreversible DDL statement(s); capture a backup or snapshot before applying.");
-    } else if (!rollbackLines.isEmpty()) {
-        plan.rollbackReversible = true;
-        plan.rollbackSql = rollbackLines.join(QLatin1Char('\n'));
-        plan.rollbackNote = hasDml
-                                ? QStringLiteral("Wrap DML in an explicit transaction and apply generated DDL rollback statements if needed.")
-                                : QStringLiteral("Deterministic rollback SQL generated.");
-    } else if (hasDml) {
-        plan.rollbackReversible = true;
-        plan.rollbackNote = QStringLiteral("Wrap DML in an explicit transaction (BEGIN ... ROLLBACK/COMMIT) to revert before commit.");
-    } else if (!hasMutatingOrDdl) {
-        plan.rollbackReversible = true;
-        plan.rollbackNote = QStringLiteral("Read-only statement; no rollback required.");
     }
 }
 
@@ -593,6 +522,9 @@ ChangePlan verifyChangePlan(const ChangePlanRequest &request) {
         }
     }
 
+    // Stage 2.75: Static dialect lock-risk analysis.
+    assessStaticLockRisks(request.driver, request.isProduction, statementTexts, plan);
+
     // Stage 3: Risk classification & unified CapabilityCatalog policy gate.
     const AgentSqlRiskAssessment risk = assessAgentSqlWriteRisk(request.driver, plan.sql);
     if (risk.level == AgentSqlWriteRisk::HighRiskWrite ||
@@ -634,8 +566,8 @@ ChangePlan verifyChangePlan(const ChangePlanRequest &request) {
     else
         plan.verdict = ChangePlanVerdict::Ready;
 
-    // Stage 4: Deterministic rollback skeleton.
-    buildRollbackSkeleton(statementTexts, plan);
+    // Stage 4: Dialect-aware deterministic rollback skeleton (reverse LIFO order).
+    buildDialectRollbackSkeleton(request.driver, statementTexts, plan);
     return plan;
 }
 

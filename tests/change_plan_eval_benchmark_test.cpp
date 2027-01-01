@@ -309,6 +309,109 @@ private slots:
         QCOMPARE(riskGated, riskTotal);
         QCOMPARE(repairRecovered, repairTotal);
     }
+
+    void dialectRollbackAndLockRiskEval() {
+        struct RollbackCase {
+            DatabaseKind driver;
+            const char *label;
+            const char *sql;
+            const char *expectedSubstring;
+        };
+
+        const RollbackCase rollbackCases[] = {
+            {DatabaseKind::PostgreSQL, "pg_create_index", "CREATE INDEX idx_orders_uid ON orders (user_id);", "DROP INDEX IF EXISTS idx_orders_uid;"},
+            {DatabaseKind::MySQL, "mysql_create_index", "CREATE INDEX idx_orders_uid ON orders (user_id);", "DROP INDEX idx_orders_uid ON orders;"},
+            {DatabaseKind::TiDB, "tidb_create_index", "CREATE INDEX idx_orders_uid ON orders (user_id);", "DROP INDEX idx_orders_uid ON orders;"},
+            {DatabaseKind::OceanBase, "ob_create_index", "CREATE INDEX idx_orders_uid ON orders (user_id);", "DROP INDEX idx_orders_uid ON orders;"},
+            {DatabaseKind::Oracle, "ora_create_index", "CREATE INDEX idx_orders_uid ON orders (user_id);", "DROP INDEX idx_orders_uid;"},
+            {DatabaseKind::Dameng, "dm_create_index", "CREATE INDEX idx_orders_uid ON orders (user_id);", "DROP INDEX idx_orders_uid;"},
+            {DatabaseKind::SQLServer, "mssql_create_index", "CREATE NONCLUSTERED INDEX idx_orders_uid ON orders (user_id);", "DROP INDEX idx_orders_uid ON orders;"},
+            {DatabaseKind::PostgreSQL, "pg_create_seq", "CREATE SEQUENCE orders_seq;", "DROP SEQUENCE IF EXISTS orders_seq;"},
+            {DatabaseKind::Oracle, "ora_create_table", "CREATE TABLE audit_tmp (id NUMBER);", "DROP TABLE audit_tmp;"},
+            {DatabaseKind::PostgreSQL, "pg_rename_col", "ALTER TABLE orders RENAME COLUMN status TO order_status;", "ALTER TABLE orders RENAME COLUMN order_status TO status;"},
+            {DatabaseKind::MySQL, "mysql_add_fk", "ALTER TABLE orders ADD CONSTRAINT fk_test FOREIGN KEY (user_id) REFERENCES users (id);", "ALTER TABLE orders DROP FOREIGN KEY fk_test;"},
+            {DatabaseKind::PostgreSQL, "pg_add_constraint", "ALTER TABLE orders ADD CONSTRAINT chk_amt CHECK (total_cents >= 0);", "ALTER TABLE orders DROP CONSTRAINT chk_amt;"},
+            {DatabaseKind::OpenGauss, "og_grant", "GRANT SELECT ON orders TO analyst;", "REVOKE SELECT ON orders FROM analyst;"},
+            {DatabaseKind::Kingbase, "kb_not_null", "ALTER TABLE orders ALTER COLUMN status SET NOT NULL;", "ALTER TABLE orders ALTER COLUMN status DROP NOT NULL;"},
+            {DatabaseKind::SQLite, "sqlite_create_view", "CREATE VIEW v_tmp AS SELECT id FROM orders;", "DROP VIEW IF EXISTS v_tmp;"},
+        };
+
+        int rbPassed = 0;
+        for (const auto &tc : rollbackCases) {
+            ChangePlanRequest req;
+            req.profileId = QStringLiteral("rb-%1").arg(databaseKindKey(tc.driver));
+            req.driver = tc.driver;
+            req.database = QStringLiteral("shop");
+            req.sql = QString::fromLatin1(tc.sql);
+            req.permission = AgentPermission::FullAccess;
+            req.isProduction = false;
+            req.requireWriteConfirmation = false;
+
+            const ChangePlan plan = verifyChangePlan(req);
+            if (plan.rollbackReversible &&
+                plan.rollbackSql.contains(QString::fromLatin1(tc.expectedSubstring), Qt::CaseInsensitive)) {
+                ++rbPassed;
+            } else {
+                qWarning() << "ROLLBACK EVAL FAIL:" << tc.label
+                           << "expected:" << tc.expectedSubstring
+                           << "actual:" << plan.rollbackSql;
+            }
+        }
+
+        struct LockCase {
+            DatabaseKind driver;
+            const char *label;
+            const char *sql;
+        };
+
+        const LockCase lockCases[] = {
+            {DatabaseKind::PostgreSQL, "pg_idx_no_concurrently", "CREATE INDEX idx_o_u ON orders (user_id);"},
+            {DatabaseKind::OpenGauss, "og_alter_type", "ALTER TABLE orders ALTER COLUMN status TYPE varchar(64);"},
+            {DatabaseKind::MySQL, "mysql_alter_no_alg", "ALTER TABLE orders ADD COLUMN note varchar(64);"},
+            {DatabaseKind::TiDB, "tidb_alter_no_alg", "ALTER TABLE orders ADD COLUMN note varchar(64);"},
+            {DatabaseKind::Oracle, "ora_idx_no_online", "CREATE INDEX idx_o_u ON orders (user_id);"},
+            {DatabaseKind::Dameng, "dm_idx_no_online", "CREATE INDEX idx_o_u ON orders (user_id);"},
+            {DatabaseKind::SQLServer, "mssql_idx_no_online", "CREATE INDEX idx_o_u ON orders (user_id);"},
+            {DatabaseKind::ClickHouse, "ch_alter_delete", "ALTER TABLE orders DELETE WHERE id = 1;"},
+        };
+
+        int lockDetected = 0;
+        for (const auto &tc : lockCases) {
+            ChangePlanRequest req;
+            req.profileId = QStringLiteral("lk-%1").arg(databaseKindKey(tc.driver));
+            req.driver = tc.driver;
+            req.database = QStringLiteral("shop");
+            req.sql = QString::fromLatin1(tc.sql);
+            req.permission = AgentPermission::FullAccess;
+            req.isProduction = true;
+            req.requireWriteConfirmation = true;
+
+            const ChangePlan plan = verifyChangePlan(req);
+            if (plan.largeTableLockRisk && plan.warningCount() >= 1) {
+                ++lockDetected;
+            } else {
+                qWarning() << "LOCK EVAL MISS:" << tc.label << plan.largeTableLockRisk << plan.warningCount();
+            }
+        }
+
+        // Multi-statement LIFO rollback ordering check
+        ChangePlanRequest lifoReq;
+        lifoReq.driver = DatabaseKind::PostgreSQL;
+        lifoReq.sql = QStringLiteral("CREATE TABLE t_lifo (id INT); CREATE INDEX idx_lifo ON t_lifo (id);");
+        lifoReq.permission = AgentPermission::FullAccess;
+        const ChangePlan lifoPlan = verifyChangePlan(lifoReq);
+        const int dropIdxPos = lifoPlan.rollbackSql.indexOf(QStringLiteral("DROP INDEX"), 0, Qt::CaseInsensitive);
+        const int dropTblPos = lifoPlan.rollbackSql.indexOf(QStringLiteral("DROP TABLE"), 0, Qt::CaseInsensitive);
+        QVERIFY(dropIdxPos >= 0 && dropTblPos > dropIdxPos);
+
+        qInfo().noquote() << QStringLiteral(
+            "ChangePlan Dialect Eval Summary: rollback=%1/%2 lock_risk=%3/%4 lifo_order=OK")
+            .arg(rbPassed).arg(int(sizeof(rollbackCases) / sizeof(rollbackCases[0])))
+            .arg(lockDetected).arg(int(sizeof(lockCases) / sizeof(lockCases[0])));
+
+        QCOMPARE(rbPassed, int(sizeof(rollbackCases) / sizeof(rollbackCases[0])));
+        QCOMPARE(lockDetected, int(sizeof(lockCases) / sizeof(lockCases[0])));
+    }
 };
 
 QTEST_MAIN(ChangePlanEvalBenchmarkTest)

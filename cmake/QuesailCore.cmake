@@ -264,6 +264,7 @@ set(quesail_core_sources
     src/core/session_reconnect.cpp
     src/core/capability_catalog.cpp
     src/core/change_plan_pipeline.cpp
+    src/core/change_plan_rules.cpp
     src/core/change_plan_audit.cpp
     src/core/rpc_contract_adapters.cpp
     src/core/quesail_engine.cpp
