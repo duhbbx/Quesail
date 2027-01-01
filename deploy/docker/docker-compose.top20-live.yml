@@ -154,7 +154,7 @@ services:
   # Profile: extended
   # ---------------------------------------------------------------------------
   sqlserver:
-    image: mcr.microsoft.com/mssql/server:2022-latest
+    image: ${QUESAIL_LIVE_SQLSERVER_IMAGE:-mcr.microsoft.com/mssql/server:2022-latest}
     profiles: ["extended", "enterprise", "all"]
     environment:
       ACCEPT_EULA: "Y"
@@ -241,7 +241,7 @@ services:
       start_period: 15s
 
   doris:
-    image: apache/doris:doris-all-in-one-2.1.7
+    image: ${QUESAIL_LIVE_DORIS_IMAGE:-apache/doris:doris-all-in-one-2.1.7}
     profiles: ["olap", "all"]
     environment:
       FE_SERVERS: fe1:127.0.0.1:9010
@@ -279,6 +279,8 @@ services:
     profiles: ["oracle", "all"]
     environment:
       ORACLE_PASSWORD: ${QUESAIL_LIVE_ORACLE_PASSWORD:-Quesail_CI_Only_1!}
+      APP_USER: ${QUESAIL_LIVE_ORACLE_USER:-quesail}
+      APP_USER_PASSWORD: ${QUESAIL_LIVE_ORACLE_PASSWORD:-Quesail_CI_Only_1!}
     ports:
       - "127.0.0.1:${QUESAIL_LIVE_ORACLE_PORT:-15211}:1521"
     healthcheck:
@@ -297,7 +299,7 @@ services:
     ports:
       - "127.0.0.1:${QUESAIL_LIVE_OB_PORT:-28811}:2881"
     healthcheck:
-      test: ["CMD-SHELL", "obclient -h 127.0.0.1 -P 2881 -u root -p\"$$OB_ROOT_PASSWORD\" -e 'SELECT 1' >/dev/null 2>&1"]
+      test: ["CMD-SHELL", "obclient -h 127.0.0.1 -P 2881 -u root@test -p\"${QUESAIL_LIVE_OB_PASSWORD:-}\" -e 'SELECT 1' >/dev/null 2>&1"]
       interval: 15s
       timeout: 5s
       retries: 40

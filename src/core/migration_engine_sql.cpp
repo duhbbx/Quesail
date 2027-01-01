@@ -3272,6 +3272,7 @@ TableSplitDdl buildSplitTableDdl(const ConnectionProfile &target, const TableDef
                 keptInline.push_back(obj);
         }
         baseDef.objects = std::move(keptInline);
+        if (k == K::ClickHouse) for (auto &col : baseDef.columns) if (col.primaryKey > 0) col.nullable = false;
         try {
             split.baseTableSql = createTableSql(target, baseDef).trimmed();
         } catch (const std::exception &) {

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #pragma once
 
+#include "top10_golden_live_extended.hpp"
 #include "top10_golden_live_report.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/data_compare.hpp"
@@ -24,6 +25,7 @@
 #include <QFileInfo>
 #include <QScopeGuard>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QUuid>
 #include <sqlite3.h>
 
@@ -160,20 +162,28 @@ inline void verifySqlGoldenJourneys(Database& db,
                                       GoldenReportGuard& guard) {
     const Cancellation cancel = cancellation();
     const DatabaseKind kind = baseProfile.driver;
-    const QString schema = schemaOverride.isEmpty() ? resolveSchema(spec, baseProfile) : schemaOverride;
+    QString schema = schemaOverride.isEmpty() ? resolveSchema(spec, baseProfile) : schemaOverride;
     const QString tag = uniqueTag();
     const bool upper = usesOracleSql(kind) || kind == DatabaseKind::Dameng;
     const QString tblA = upper ? (QStringLiteral("Q_G10_") + tag.toUpper()) : (QStringLiteral("q_g10_") + tag);
     const QString tblB = upper ? (QStringLiteral("Q_G10_B_") + tag.toUpper()) : (QStringLiteral("q_g10_b_") + tag);
-    const QString qTblA = qualifyTable(kind, schema, tblA);
-    const QString qTblB = qualifyTable(kind, schema, tblB);
     const QString qId = quoteIdentifier(QStringLiteral("id"), kind);
     const QString qLabel = quoteIdentifier(QStringLiteral("label"), kind);
     const QString qAmount = quoteIdentifier(QStringLiteral("amount"), kind);
     const QString qNote = quoteIdentifier(QStringLiteral("note"), kind);
 
     ConnectionProfile scoped = baseProfile;
-    const QString activeDb = scoped.database;
+    QString activeDb = scoped.database;
+    QString dropTempDbSql;
+    if (isAnalyticalMySql(kind) && activeDb.isEmpty()) {
+        activeDb = QStringLiteral("q_g10_db_") + tag;
+        schema = activeDb;
+        scoped.database = activeDb;
+        execBestEffort(db, QStringLiteral("CREATE DATABASE IF NOT EXISTS %1").arg(quoteIdentifier(activeDb, kind)), cancel);
+        dropTempDbSql = QStringLiteral("DROP DATABASE IF EXISTS %1").arg(quoteIdentifier(activeDb, kind));
+    }
+    const QString qTblA = qualifyTable(kind, schema, tblA);
+    const QString qTblB = qualifyTable(kind, schema, tblB);
     try {
         guard.report.serverVersion = db.serverVersion().trimmed();
     } catch (const std::exception&) {
@@ -182,9 +192,25 @@ inline void verifySqlGoldenJourneys(Database& db,
     const auto cleanup = qScopeGuard([&] {
         execBestEffort(db, dropGoldenTableDdl(kind, qTblB), cancel);
         execBestEffort(db, dropGoldenTableDdl(kind, qTblA), cancel);
+        if (!dropTempDbSql.isEmpty())
+            execBestEffort(db, dropTempDbSql, cancel);
     });
 
-    const QString createErr = db.execute(createGoldenTableDdl(kind, qTblA, false), goldenLimits(), cancel).error;
+    QString createErr;
+    const QString createDdl = createGoldenTableDdl(kind, qTblA, false);
+    const int maxAttempts = isAnalyticalMySql(kind) ? 30 : 1;
+    for (int attempt = 0; attempt < maxAttempts; ++attempt) {
+        try {
+            createErr = db.execute(createDdl, goldenLimits(), cancel).error;
+        } catch (const std::exception& ex) {
+            createErr = QString::fromUtf8(ex.what());
+        }
+        if (createErr.isEmpty() || !isAnalyticalMySql(kind) ||
+            !createErr.contains(QStringLiteral("available backend num is 0"), Qt::CaseInsensitive)) {
+            break;
+        }
+        QThread::msleep(2000);
+    }
     if (!createErr.isEmpty()) {
         guard.report.setJourney(QStringLiteral("catalog_metadata"), QStringLiteral("fail"), 0,
                                 QStringLiteral("CREATE TABLE failed: ") + createErr);
@@ -584,6 +610,8 @@ inline void verifySqlGoldenJourneys(Database& db,
             return QStringLiteral("expected >=3 migrated rows, got %1").arg(report.totalMigratedRows);
         return {};
     });
+
+    verifyExtendedSqlGoldenJourneys(db, spec, scoped, schema, tag, tblA, nodeA, guard);
 }
 
 inline void verifyRedisGoldenJourneys(Database& db, const ConnectionProfile& profile, GoldenReportGuard& guard) {
@@ -640,6 +668,7 @@ inline void verifyRedisGoldenJourneys(Database& db, const ConnectionProfile& pro
     guard.report.setJourney(QStringLiteral("export_dump_datagen"), QStringLiteral("na"), 0);
     guard.report.setJourney(QStringLiteral("schema_data_compare"), QStringLiteral("na"), 0);
     guard.report.setJourney(QStringLiteral("migration_e2e"), QStringLiteral("na"), 0);
+    markExtendedJourneysNa(guard);
 }
 
 } // namespace quesail::test::golden

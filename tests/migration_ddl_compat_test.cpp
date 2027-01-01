@@ -541,6 +541,54 @@ private slots:
             }
         }
     }
+
+    void clickHouseAndDorisKeepConstraintsInline() {
+        {
+            quesail::ConnectionProfile target;
+            target.driver = K::ClickHouse;
+            target.database = QStringLiteral("default");
+
+            quesail::TableDefinition def = makeBaseTable(QStringLiteral("default"), QStringLiteral("ch_orders"));
+            quesail::TableColumn id;
+            id.name = QStringLiteral("id");
+            id.type = QStringLiteral("Int32");
+            id.nullable = true; // Must be forced NOT NULL for MergeTree ORDER BY.
+            id.primaryKey = 1;
+            def.columns.push_back(id);
+
+            quesail::TableColumn title;
+            title.name = QStringLiteral("title");
+            title.type = QStringLiteral("String");
+            title.nullable = false;
+            def.columns.push_back(title);
+
+            const quesail::TableSplitDdl split = quesail::buildSplitTableDdl(target, def);
+            QVERIFY2(split.primaryKeySql.isEmpty(), qPrintable(split.primaryKeySql));
+            QVERIFY2(split.baseTableSql.contains(QStringLiteral("ENGINE = MergeTree"), Qt::CaseInsensitive),
+                     qPrintable(split.baseTableSql));
+            QVERIFY2(split.baseTableSql.contains(QStringLiteral("ORDER BY"), Qt::CaseInsensitive),
+                     qPrintable(split.baseTableSql));
+            QVERIFY2(!split.baseTableSql.contains(QStringLiteral("Nullable(Int32)"), Qt::CaseInsensitive),
+                     qPrintable(split.baseTableSql));
+        }
+        {
+            quesail::ConnectionProfile target;
+            target.driver = K::Doris;
+            target.database = QStringLiteral("test");
+
+            quesail::TableDefinition def = makeBaseTable(QStringLiteral("test"), QStringLiteral("doris_orders"));
+            quesail::TableColumn id;
+            id.name = QStringLiteral("id");
+            id.type = QStringLiteral("INT");
+            id.nullable = false;
+            id.primaryKey = 1;
+            def.columns.push_back(id);
+
+            const quesail::TableSplitDdl split = quesail::buildSplitTableDdl(target, def);
+            QVERIFY2(split.primaryKeySql.isEmpty(), qPrintable(split.primaryKeySql));
+            QVERIFY2(!split.baseTableSql.isEmpty(), "Doris baseTableSql should not be empty");
+        }
+    }
 };
 
 QTEST_MAIN(MigrationDdlCompatTest)

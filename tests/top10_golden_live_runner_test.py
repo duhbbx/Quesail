@@ -95,8 +95,19 @@ class Top10GoldenRunnerTest(unittest.TestCase):
         self.assertIn("## Quesail Top-10 Golden Journeys Scorecard (`tier=core`)", md)
         self.assertIn("J1 Catalog", md)
         self.assertIn("J6 Migration", md)
-        self.assertIn("| 1 | SQLite | embedded | PASS | PASS | PASS | PASS | PASS | PASS | PASS | 120 | 3.45.0 |", md)
-        self.assertIn("| 12 | Redis | core | PASS | PASS | PASS | N/A | N/A | N/A | N/A | 40 | 7.4 |", md)
+        self.assertIn("J7 Objects", md)
+        self.assertIn("J11 Rename/XMig", md)
+        self.assertIn("| 1 | SQLite | embedded | PASS | PASS | PASS | PASS | PASS | PASS | PASS | - | - | - | - | - | 120 | 3.45.0 |", md)
+        self.assertIn("| 12 | Redis | core | PASS | PASS | PASS | N/A | N/A | N/A | N/A | - | - | - | - | - | 40 | 7.4 |", md)
+
+    def test_clickhouse_http_port_mapping(self) -> None:
+        selected = MOD.select_engines("embedded", "clickhouse")
+        env: dict[str, str] = {}
+        MOD.apply_compose_defaults(selected, env)
+        self.assertNotIn("QUESAIL_LIVE_CLICKHOUSE_PORT", env)
+        self.assertEqual(env.get("QUESAIL_LIVE_CLICKHOUSE_HTTP_PORT"), "18123")
+        test_env = MOD.apply_test_runtime_env(selected, env)
+        self.assertEqual(test_env.get("QUESAIL_LIVE_CLICKHOUSE_PORT"), "18123")
 
     def test_evaluate_ci_gate(self) -> None:
         ok, _ = MOD.evaluate_ci_gate(

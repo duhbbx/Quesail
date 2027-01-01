@@ -23,6 +23,11 @@ JOURNEY_KEYS: Tuple[Tuple[str, str], ...] = (
     ("export_dump_datagen", "J4 Export/Gen"),
     ("schema_data_compare", "J5 Compare"),
     ("migration_e2e", "J6 Migration"),
+    ("objects_programmable", "J7 Objects"),
+    ("tx_cancel_limits", "J8 Tx/Cancel"),
+    ("types_identifiers", "J9 Types"),
+    ("dump_restore_ops", "J10 Ops/Prof"),
+    ("rename_preflight_cross_mig", "J11 Rename/XMig"),
 )
 
 
@@ -49,12 +54,12 @@ ENGINES: Tuple[GoldenEngine, ...] = (
     GoldenEngine(1, "SQLite", "sqlite", "embedded", "golden01SQLite", "QUESAIL_LIVE_SQLITE", 0),
     GoldenEngine(2, "MySQL", "mysql", "core", "golden02MySQL", "QUESAIL_LIVE_MYSQL", 3306, "mysql", 33106, "root", "quesail", "quesail_ci_only"),
     GoldenEngine(3, "PostgreSQL", "postgres", "core", "golden03PostgreSQL", "QUESAIL_LIVE_PG", 5432, "postgres", 54432, "postgres", "postgres", "quesail_ci_only"),
-    GoldenEngine(4, "Oracle", "oracle", "enterprise", "golden04Oracle", "QUESAIL_LIVE_ORACLE", 1521, "oracle-free", 15211, "system", "FREEPDB1", "Quesail_CI_Only_1!"),
+    GoldenEngine(4, "Oracle", "oracle", "enterprise", "golden04Oracle", "QUESAIL_LIVE_ORACLE", 1521, "oracle-free", 15211, "quesail", "FREEPDB1", "Quesail_CI_Only_1!"),
     GoldenEngine(5, "SQLServer", "sqlserver", "enterprise", "golden05SQLServer", "QUESAIL_LIVE_SQLSERVER", 1433, "sqlserver", 14433, "sa", "master", "Quesail_CI_Only_1!"),
     GoldenEngine(6, "Dameng", "dameng", "domestic", "golden06Dameng", "QUESAIL_LIVE_DAMENG", 5236, "", 0, "SYSDBA", ""),
     GoldenEngine(7, "OpenGauss", "opengauss", "enterprise", "golden07OpenGauss", "QUESAIL_LIVE_OPENGAUSS", 5432, "opengauss", 55432, "gaussdb", "test", "Quesail_CI_Only_1!"),
     GoldenEngine(8, "Kingbase", "kingbase", "domestic", "golden08Kingbase", "QUESAIL_LIVE_KINGBASE", 54321, "", 0, "system", "test"),
-    GoldenEngine(9, "OceanBase", "oceanbase", "enterprise", "golden09OceanBase", "QUESAIL_LIVE_OB", 2881, "oceanbase", 28811, "root", "test", "Quesail_CI_Only_1!"),
+    GoldenEngine(9, "OceanBase", "oceanbase", "enterprise", "golden09OceanBase", "QUESAIL_LIVE_OB", 2881, "oceanbase", 28811, "root@test", "test", ""),
     GoldenEngine(10, "ClickHouse", "clickhouse", "core", "golden10ClickHouse", "QUESAIL_LIVE_CLICKHOUSE", 8123, "clickhouse", 18123, "default", "default", "quesail_ci_only"),
     GoldenEngine(11, "Doris", "doris", "olap", "golden11Doris", "QUESAIL_LIVE_DORIS", 9030, "doris", 39030, "root", ""),
     GoldenEngine(12, "Redis", "redis", "core", "golden12Redis", "QUESAIL_LIVE_REDIS", 6379, "redis", 16379, "", "", "quesail_ci_only"),
@@ -170,6 +175,12 @@ def apply_test_runtime_env(selected: Sequence[GoldenEngine], env: Dict[str, str]
             http_port = test_env.get("QUESAIL_LIVE_CLICKHOUSE_HTTP_PORT", str(e.compose_port))
             if http_port:
                 test_env["QUESAIL_LIVE_CLICKHOUSE_PORT"] = http_port
+        if e.kind_key == "oracle":
+            ic_dir = pathlib.Path.home() / "Library" / "Application Support" / "Harbor" / "instantclient"
+            if (ic_dir / "libclntsh.dylib").exists() and not test_env.get("DYLD_LIBRARY_PATH"):
+                test_env["DYLD_LIBRARY_PATH"] = str(ic_dir)
+            if (ic_dir / "ojdbc11.jar").exists() and not test_env.get("QUESAIL_LIVE_ORACLE_JAR"):
+                test_env["QUESAIL_LIVE_ORACLE_JAR"] = str(ic_dir / "ojdbc11.jar")
     return test_env
 
 

@@ -702,7 +702,7 @@ MigrationDialectCapabilities capabilitiesFor(DatabaseKind kind) {
     caps.supportsNativeSequences = supportsSequences(kind) && kind != K::OceanBase;
     caps.usesSerialForAutoIncrement = usesSerialAutoIncrement(kind);
     caps.requiresInlineKeyForAutoIncrement = isMySqlFamily(kind) || isSqliteFamily(kind);
-    caps.inlineConstraintsOnly = isSqliteFamily(kind) || kind == K::DuckDb;
+    caps.inlineConstraintsOnly = isSqliteFamily(kind) || kind == K::DuckDb || kind == K::ClickHouse || isAnalyticalMySql(kind);
     caps.dateTypeCarriesTimeComponent = usesOracleSql(kind) || kind == K::Dameng || kind == K::YashanDb;
     caps.dateAllowsCurrentTimestampDefault = !isMySqlFamily(kind);
     caps.requiresParensForFunctionDefaults = isMySqlFamily(kind);

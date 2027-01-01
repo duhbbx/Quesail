@@ -1665,7 +1665,7 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
 
                     if (plan.dataConflict == DataConflictPolicy::TruncateAndInsert) {
                         const QString qTarget = tableQualifiedName(scopedDst, targetDef.node);
-                        const QueryResult delRes = workerDstDb.execute(QStringLiteral("DELETE FROM ") + qTarget, {}, cancel);
+                        const QueryResult delRes = workerDstDb.execute((scopedDst.driver == K::ClickHouse ? QStringLiteral("TRUNCATE TABLE ") : QStringLiteral("DELETE FROM ")) + qTarget, {}, cancel);
                         if (delRes.cancelled || isCancelled()) {
                             atomicCancelled.store(true);
                             return;
