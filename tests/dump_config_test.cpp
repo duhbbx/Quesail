@@ -1741,9 +1741,9 @@ private slots:
                     return r;
                 }
                 if (sql.contains(QLatin1String("pg_attribute")) && sql.contains(QLatin1String("format_type"))) {
-                    r.columns = QStringList{QStringLiteral("attname"), QStringLiteral("type"), QStringLiteral("notnull"), QStringLiteral("def")};
-                    r.rows.push_back({QStringLiteral("id"), QStringLiteral("bigint"), 1, QVariant{}});
-                    r.rows.push_back({QStringLiteral("note"), QStringLiteral("text"), 0, QVariant{}});
+                    r.columns = QStringList{QStringLiteral("attname"), QStringLiteral("type"), QStringLiteral("notnull"), QStringLiteral("def"), QStringLiteral("pk"), QStringLiteral("identity"), QStringLiteral("generated")};
+                    r.rows.push_back({QStringLiteral("id"), QStringLiteral("bigint"), 1, QVariant{}, 1, QString{}, QString{}});
+                    r.rows.push_back({QStringLiteral("note"), QStringLiteral("text"), 0, QVariant{}, 0, QString{}, QString{}});
                     return r;
                 }
                 if (sql.contains(QLatin1String("pg_constraint"))) {
@@ -1842,6 +1842,10 @@ private slots:
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString dbPath = dir.filePath(QStringLiteral("no_cli.sqlite"));
+        {
+            QFile seed(dbPath);
+            QVERIFY(seed.open(QIODevice::WriteOnly));
+        }
         ConnectionProfile p;
         p.id = QStringLiteral("sq-pure");
         p.name = QStringLiteral("SQLite Pure");

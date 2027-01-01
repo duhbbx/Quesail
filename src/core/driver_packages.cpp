@@ -1,4 +1,5 @@
 #include "quesail/driver_packages.hpp"
+#include "quesail/database.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/native_wire_profiles.hpp"
 #include "quesail/version.hpp"
@@ -516,11 +517,9 @@ std::optional<DriverPackage> managedPackageForDriver(DatabaseKind kind) {
     case DatabaseKind::PolarDbPostgres:
     case DatabaseKind::CockroachDb:
     case DatabaseKind::YugabyteDb:
-#ifdef QUESAIL_HAS_POSTGRES
-        return std::nullopt;
-#else
-        return DriverPackage::PostgreSql;
-#endif
+        return hasNativeDriverCompiled(DatabaseKind::PostgreSQL)
+            ? std::nullopt
+            : std::optional<DriverPackage>(DriverPackage::PostgreSql);
     case DatabaseKind::OceanBaseOracle: return DriverPackage::OceanBaseOracle;
     case DatabaseKind::Firebird: return DriverPackage::Firebird;
     case DatabaseKind::Ignite3: return DriverPackage::Ignite3;
@@ -554,12 +553,12 @@ std::optional<DriverPackage> managedPackageForDriver(DatabaseKind kind) {
     case DatabaseKind::NebulaGraph: return DriverPackage::NebulaWorker;
     case DatabaseKind::ServiceBus: return DriverPackage::ServiceBusWorker;
     default:
-#ifndef QUESAIL_HAS_POSTGRES
-        if (usesNativePostgres(kind))
-            return DriverPackage::PostgreSql;
-        if (const auto* wire = nativeWireProfile(kind); wire && wire->protocol == DatabaseKind::PostgreSQL)
-            return DriverPackage::PostgreSql;
-#endif
+        if (!hasNativeDriverCompiled(DatabaseKind::PostgreSQL)) {
+            if (usesNativePostgres(kind))
+                return DriverPackage::PostgreSql;
+            if (const auto* wire = nativeWireProfile(kind); wire && wire->protocol == DatabaseKind::PostgreSQL)
+                return DriverPackage::PostgreSql;
+        }
         return std::nullopt;
     }
 }

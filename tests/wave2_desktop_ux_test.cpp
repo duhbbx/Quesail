@@ -723,7 +723,11 @@ private slots:
                 return nullptr;
             tree->setCurrentItem(views);
             bool invoked = false;
-            QTimer::singleShot(40, &window, [&] {
+            QElapsedTimer menuTimer;
+            menuTimer.start();
+            QPointer<QTimer> popupTimer = new QTimer(&window);
+            popupTimer->setInterval(10);
+            connect(popupTimer, &QTimer::timeout, &window, [popupTimer, &invoked, &menuTimer] {
                 if (auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget())) {
                     for (auto *action : menu->actions()) {
                         if (action->text() == quesail::trText(QStringLiteral("新建视图"))) {
@@ -733,10 +737,15 @@ private slots:
                         }
                     }
                     menu->close();
+                    if (popupTimer) { popupTimer->stop(); popupTimer->deleteLater(); }
+                } else if (menuTimer.elapsed() > 3000) {
+                    if (popupTimer) { popupTimer->stop(); popupTimer->deleteLater(); }
                 }
             });
+            popupTimer->start();
             QMetaObject::invokeMethod(tree, "customContextMenuRequested", Qt::DirectConnection,
                                       Q_ARG(QPoint, tree->visualItemRect(views).center()));
+            if (popupTimer) { popupTimer->stop(); popupTimer->deleteLater(); }
             if (!invoked)
                 return nullptr;
             auto *pane = qobject_cast<SourcePane *>(tabs->currentWidget());
