@@ -667,7 +667,7 @@ TableTaskResult postgresDump(const ConnectionProfile& p,const TableTask& task,co
 #ifdef Q_OS_MACOS
     {auto candidate=QString("/opt/homebrew/opt/postgresql@%1/bin/pg_dump").arg(major);if(QFileInfo(candidate).isExecutable())executable=candidate;}
 #endif
-    if(executable.isEmpty())fail("请安装 PostgreSQL 官方客户端并将 pg_dump 加入 PATH。");if(task.path.isEmpty())fail("请选择输出文件");
+    if(task.path.isEmpty())fail("请选择输出文件");if(QString reason; shouldFallbackToPgwirePureSql(p,executable,QString{},&reason)){const auto err=exportPgwirePureSqlToFile(p,task.node,task.path,{cancel,progress},task.withData,reason);if(!err.isEmpty())fail(err);out.applied=true;out.report="已使用内置纯 SQL 转储引擎保存完整表脚本。";return out;}
     QSaveFile file(task.path);if(!file.open(QIODevice::WriteOnly))fail(file.errorString());
     auto escape=[](QString s){if(s.contains(QChar::Null))fail("连接字段包含空字符");s.replace("\\","\\\\");s.replace("'","\\'");return "'"+s+"'";};
     auto connection="host="+escape(p.host)+" port="+QString::number(p.port)+" user="+escape(p.user)+" dbname="+escape(p.database)+" sslmode="+(p.tls?"require":"disable")+" connect_timeout=5";

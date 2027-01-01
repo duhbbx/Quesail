@@ -1675,6 +1675,198 @@ private slots:
                 "ALTER TABLE [hr].[employee_salaries] SET (SYSTEM_VERSIONING = ON (HISTORY_TABLE = [audit].[employee_salaries_history]));")));
         }
     }
+
+    void pgwirePureSqlFallbackDecision() {
+        QString reason;
+        ConnectionProfile og;
+        og.driver = DatabaseKind::OpenGauss;
+        QVERIFY(shouldFallbackToPgwirePureSql(og, QString{}, QString{}, &reason));
+        QVERIFY(!reason.isEmpty());
+        QVERIFY(!shouldFallbackToPgwirePureSql(og, QStringLiteral("/usr/bin/gs_dump"), QString{}, &reason));
+        QVERIFY(!shouldFallbackToPgwirePureSql(og, QString{}, QStringLiteral("/bad/gs_dump"), &reason));
+        og.ssh.enabled = true;
+        QVERIFY(shouldFallbackToPgwirePureSql(og, QStringLiteral("/usr/bin/gs_dump"), QString{}, &reason));
+
+        for (DatabaseKind kind : {DatabaseKind::PostgreSQL, DatabaseKind::MogDb, DatabaseKind::GaussDb,
+                                  DatabaseKind::Kingbase, DatabaseKind::UxDb, DatabaseKind::Vastbase,
+                                  DatabaseKind::HighGo, DatabaseKind::GBase8c}) {
+            ConnectionProfile p;
+            p.driver = kind;
+            QVERIFY(shouldFallbackToPgwirePureSql(p, QString{}, QString{}, &reason));
+        }
+        QCOMPARE(normalizePgGetTabledefDdl(QStringLiteral("  CREATE TABLE t (id int)\r\n")),
+                 QStringLiteral("CREATE TABLE t (id int);"));
+    }
+
+    void pgwirePureSqlExportOpenGaussAndPostgres() {
+        struct MockPgDb final : Database {
+            bool isOpenGauss = false;
+            QString serverVersion() override { return isOpenGauss ? QStringLiteral("openGauss 6.0.0") : QStringLiteral("16.2"); }
+            QStringList tables() override { return {QStringLiteral("orders")}; }
+            QueryResult execute(const QString& sql, QueryLimits, const Cancellation&) override {
+                QueryResult r;
+                if (sql.contains(QLatin1String("pg_get_tabledef"))) {
+                    if (isOpenGauss) {
+                        r.columns = QStringList{QStringLiteral("pg_get_tabledef")};
+                        r.rows.push_back({QStringLiteral("CREATE TABLE public.orders (id bigint PRIMARY KEY, note text)")});
+                    } else {
+                        r.error = QStringLiteral("function pg_get_tabledef does not exist");
+                    }
+                    return r;
+                }
+                if (sql.contains(QLatin1String("FROM pg_catalog.pg_namespace"))) {
+                    r.columns = QStringList{QStringLiteral("nspname")};
+                    r.rows.push_back({QStringLiteral("public")});
+                    r.rows.push_back({QStringLiteral("pg_catalog")});
+                    return r;
+                }
+                if (sql.contains(QLatin1String("relkind IN ('r','p')"))) {
+                    r.columns = QStringList{QStringLiteral("relname")};
+                    r.rows.push_back({QStringLiteral("orders")});
+                    return r;
+                }
+                if (sql.contains(QLatin1String("obj_description"))) {
+                    r.columns = QStringList{QStringLiteral("desc")};
+                    r.rows.push_back({QStringLiteral("orders table")});
+                    return r;
+                }
+                if (sql.contains(QLatin1String("col_description"))) {
+                    r.columns = QStringList{QStringLiteral("attname"), QStringLiteral("desc")};
+                    r.rows.push_back({QStringLiteral("note"), QStringLiteral("order note")});
+                    return r;
+                }
+                if (sql.contains(QLatin1String("pg_get_triggerdef"))) {
+                    r.columns = QStringList{QStringLiteral("def")};
+                    r.rows.push_back({QStringLiteral("CREATE TRIGGER trg_orders AFTER INSERT ON public.orders FOR EACH ROW EXECUTE PROCEDURE fn_audit()")});
+                    return r;
+                }
+                if (sql.contains(QLatin1String("pg_attribute")) && sql.contains(QLatin1String("format_type"))) {
+                    r.columns = QStringList{QStringLiteral("attname"), QStringLiteral("type"), QStringLiteral("notnull"), QStringLiteral("def")};
+                    r.rows.push_back({QStringLiteral("id"), QStringLiteral("bigint"), 1, QVariant{}});
+                    r.rows.push_back({QStringLiteral("note"), QStringLiteral("text"), 0, QVariant{}});
+                    return r;
+                }
+                if (sql.contains(QLatin1String("pg_constraint"))) {
+                    r.columns = QStringList{QStringLiteral("conname"), QStringLiteral("contype"), QStringLiteral("condef")};
+                    r.rows.push_back({QStringLiteral("orders_pkey"), QStringLiteral("p"), QStringLiteral("PRIMARY KEY (id)")});
+                    return r;
+                }
+                if (sql.contains(QLatin1String("pg_index"))) {
+                    r.columns = QStringList{QStringLiteral("attname")};
+                    r.rows.push_back({QStringLiteral("id")});
+                    return r;
+                }
+                if (sql.contains(QLatin1String("relkind='S'"))) {
+                    r.columns = QStringList{QStringLiteral("relname")};
+                    r.rows.push_back({QStringLiteral("orders_id_seq")});
+                    return r;
+                }
+                if (sql.contains(QLatin1String("pg_get_viewdef"))) {
+                    r.columns = QStringList{QStringLiteral("relname"), QStringLiteral("relkind"), QStringLiteral("def")};
+                    r.rows.push_back({QStringLiteral("v_orders"), QStringLiteral("v"), QStringLiteral("SELECT id, note FROM public.orders")});
+                    return r;
+                }
+                if (sql.contains(QLatin1String("FROM pg_catalog.pg_proc"))) {
+                    r.columns = QStringList{QStringLiteral("oid")};
+                    r.rows.push_back({QStringLiteral("12345")});
+                    return r;
+                }
+                if (sql.contains(QLatin1String("pg_get_functiondef"))) {
+                    r.columns = QStringList{QStringLiteral("def")};
+                    r.rows.push_back({QStringLiteral("CREATE OR REPLACE FUNCTION public.fn_audit() RETURNS void LANGUAGE plpgsql AS $$ BEGIN END; $$")});
+                    return r;
+                }
+                if (sql.contains(QLatin1String("SELECT * FROM"))) {
+                    r.columns = QStringList{QStringLiteral("id"), QStringLiteral("note")};
+                    r.rows.push_back({1, QStringLiteral("alpha")});
+                    r.rows.push_back({2, QStringLiteral("beta")});
+                    return r;
+                }
+                return r;
+            }
+            QueryResult executeBound(const QString& sql, const QVector<QVariant>&, QueryLimits limits, const Cancellation& c) override {
+                return execute(sql, limits, c);
+            }
+        };
+
+        // 1) openGauss uses pg_get_tabledef + comments + triggers + INSERT rows
+        {
+            MockPgDb db;
+            db.isOpenGauss = true;
+            ConnectionProfile og;
+            og.driver = DatabaseKind::OpenGauss;
+            og.database = QStringLiteral("postgres");
+            CatalogNode scope;
+            scope.kind = QStringLiteral("table");
+            scope.database = QStringLiteral("postgres");
+            scope.schema = QStringLiteral("public");
+            scope.object = scope.name = QStringLiteral("orders");
+            QBuffer buf;
+            QVERIFY(buf.open(QIODevice::WriteOnly));
+            const QString err = exportPgwirePureSql(db, og, scope, buf, {cancellation(), {}}, true, QStringLiteral("no gs_dump"));
+            QVERIFY2(err.isEmpty(), qPrintable(err));
+            const QString sql = QString::fromUtf8(buf.data());
+            QVERIFY(sql.contains(QStringLiteral("-- Fallback: no gs_dump")));
+            QVERIFY(sql.contains(QStringLiteral("CREATE TABLE public.orders (id bigint PRIMARY KEY, note text);")));
+            QVERIFY(sql.contains(QStringLiteral("COMMENT ON TABLE")));
+            QVERIFY(sql.contains(QStringLiteral("CREATE TRIGGER trg_orders")));
+            QVERIFY(sql.contains(QStringLiteral("INSERT INTO")));
+            QVERIFY(sql.contains(QStringLiteral("alpha")));
+        }
+
+        // 2) PostgreSQL schema dump falls back to catalog DDL + sequences + views + routines + data
+        {
+            MockPgDb db;
+            db.isOpenGauss = false;
+            ConnectionProfile pg;
+            pg.driver = DatabaseKind::PostgreSQL;
+            pg.database = QStringLiteral("postgres");
+            CatalogNode scope;
+            scope.kind = QStringLiteral("schema");
+            scope.database = QStringLiteral("postgres");
+            scope.schema = scope.name = QStringLiteral("public");
+            QBuffer buf;
+            QVERIFY(buf.open(QIODevice::WriteOnly));
+            const QString err = exportPgwirePureSql(db, pg, scope, buf, {cancellation(), {}}, true);
+            QVERIFY2(err.isEmpty(), qPrintable(err));
+            const QString sql = QString::fromUtf8(buf.data());
+            QVERIFY(sql.contains(QStringLiteral("CREATE TABLE")));
+            QVERIFY(sql.contains(QStringLiteral("orders_id_seq")));
+            QVERIFY(sql.contains(QStringLiteral("CREATE OR REPLACE VIEW")));
+            QVERIFY(sql.contains(QStringLiteral("fn_audit")));
+            QVERIFY(sql.contains(QStringLiteral("INSERT INTO")));
+        }
+    }
+
+    void sqliteDumpExecutorWorksWithoutSqlite3Cli() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = dir.filePath(QStringLiteral("no_cli.sqlite"));
+        ConnectionProfile p;
+        p.id = QStringLiteral("sq-pure");
+        p.name = QStringLiteral("SQLite Pure");
+        p.driver = DatabaseKind::SQLite;
+        p.database = dbPath;
+        auto db = connectDatabase(p);
+        QVERIFY(db);
+        QVERIFY(db->execute(QStringLiteral("CREATE TABLE items (id INTEGER PRIMARY KEY, title TEXT);"), {}, cancellation()).error.isEmpty());
+        QVERIFY(db->execute(QStringLiteral("INSERT INTO items VALUES (1, 'hello');"), {}, cancellation()).error.isEmpty());
+        db.reset();
+
+        DumpConfig cfg;
+        cfg.outputPath = dir.filePath(QStringLiteral("out.sql"));
+        DumpTargetItem t;
+        t.database = dbPath;
+        cfg.targets.push_back(t);
+        const auto res = executeConfigurableDump(p, cfg, {0}, {cancellation(), {}});
+        QVERIFY2(res.allSucceeded, qPrintable(res.targetResults.value(0).error));
+        QFile out(res.allOutputFiles.value(0));
+        QVERIFY(out.open(QIODevice::ReadOnly));
+        const QString sql = QString::fromUtf8(out.readAll());
+        QVERIFY(sql.contains(QStringLiteral("CREATE TABLE")));
+        QVERIFY(sql.contains(QStringLiteral("INSERT INTO")));
+        QVERIFY(sql.contains(QStringLiteral("hello")));
+    }
 };
 
 QTEST_MAIN(DumpConfigTest)

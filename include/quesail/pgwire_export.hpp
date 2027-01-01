@@ -5,6 +5,8 @@
 #include "catalog.hpp"
 #include <optional>
 
+class QIODevice;
+
 namespace quesail {
 struct PostgresLogicalExportOptions {
     bool includeSequences = true;
@@ -23,6 +25,17 @@ QString exportPgwireSql(const ConnectionProfile&, const CatalogNode&, const QStr
                         const TaskContext&, bool withData);
 QString exportTimescaleSql(const ConnectionProfile&, const CatalogNode&, const QString& destination,
                             const TaskContext&, bool withData);
+QString normalizePgGetTabledefDdl(const QString& rawDdl);
+QString buildPgwirePureSqlHeader(DatabaseKind driver, const CatalogNode& scope, bool withData,
+                                 const QString& fallbackReason = {});
+bool shouldFallbackToPgwirePureSql(const ConnectionProfile& profile, const QString& cliExecutable,
+                                   const QString& configuredEnvVarValue, QString* reasonOut = nullptr);
+QString exportPgwirePureSql(Database& db, const ConnectionProfile& profile, const CatalogNode& scope,
+                            QIODevice& out, const TaskContext& task, bool withData,
+                            const QString& fallbackReason = {});
+QString exportPgwirePureSqlToFile(const ConnectionProfile& profile, const CatalogNode& scope,
+                                  const QString& destination, const TaskContext& task, bool withData,
+                                  const QString& fallbackReason = {});
 QString sanitizePgDumpForOpenGauss(const QString& pgDumpSql, QStringList* notes = nullptr);
 bool isTdsqlPgServerVersion(const QString& serverVersion);
 QString pgwirePrimaryKeyColumnsQuerySql(const QString& schema,

@@ -384,6 +384,7 @@ set(quesail_core_sources
     src/core/oracle_schema_export.cpp
     src/core/oscar.cpp
     src/core/pgwire_export.cpp
+    src/core/pgwire_pure_sql_export.cpp
     src/core/phoenix_export.cpp
     src/core/postgres_materialized_view.cpp
     src/core/qdrant.cpp

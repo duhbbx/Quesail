@@ -52,10 +52,8 @@ struct DumpProgram {
     std::shared_ptr<QTemporaryFile> passwordFile;
 };
 
-DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContext& task) {
-    if (p.ssh.enabled || p.http.enabled || !p.ssl.serverName.isEmpty() ||
-        !p.ssl.tlsVersions.isEmpty() || !p.ssl.ciphers.isEmpty() || !p.advanced.initialSql.isEmpty())
-        fail("原生 SQL 转储需要直接连接，以及客户端能够应用的连接设置。");
+std::optional<DumpProgram> tryDumpProgram(Database& db,const ConnectionProfile& p,const TaskContext& task,QString* fallbackReasonOut) {
+    QString envConfigured;
     const bool yugabyte=p.driver==DatabaseKind::YugabyteDb;
     const bool polar=p.driver==DatabaseKind::PolarDbPostgres;
     const bool ivory=p.driver==DatabaseKind::IvorySql;
@@ -69,65 +67,68 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
     const bool coordinator=usesPostgresCoordinator(p.driver);
     const auto tool=yugabyte ? QString("ysql_dump") : gsDump ? QString("gs_dump") :
         kingbase ? QString("sys_dump") : uxdb ? QString("ux_dump") : vastbase ? QString("vb_dump") : QString("pg_dump");
-    const auto rawVersion=read(db,"SELECT current_setting('server_version_num')::int",task,{},1).rows.value(0).value(0).toInt();
-    if (rawVersion<=0) fail("无法识别底层 PostgreSQL 版本。");
     auto executable=QStandardPaths::findExecutable(tool);
     if (gsDump) {
         const auto variable=mogDb ? "QUESAIL_MOGDB_GS_DUMP" :
             gbase ? "QUESAIL_GBASE8C_GS_DUMP" :
             p.driver==DatabaseKind::GaussDb ? "QUESAIL_GAUSSDB_GS_DUMP" : "QUESAIL_OPENGAUSS_GS_DUMP";
-        const auto configured=qEnvironmentVariable(variable);
-        if ((hasGaussDatabaseNode(p.driver) || gbase) && configured.isEmpty())
-            fail(quesail::trText(QStringLiteral("请为 %1 配置官方 gs_dump 的绝对路径 %2。"))
-                     .arg(databaseKindName(p.driver), QString::fromLatin1(variable)));
-        if (!configured.isEmpty()) {
-            if (!QFileInfo(configured).isAbsolute() || !QFileInfo(configured).isFile() ||
-                !QFileInfo(configured).isExecutable())
+        envConfigured=qEnvironmentVariable(variable);
+        if (!envConfigured.isEmpty()) {
+            if (!QFileInfo(envConfigured).isAbsolute() || !QFileInfo(envConfigured).isFile() ||
+                !QFileInfo(envConfigured).isExecutable())
                 fail(quesail::trText(QStringLiteral("%1 必须指向可执行的 gs_dump 绝对路径。"))
                          .arg(QString::fromLatin1(variable)));
-            executable=configured;
+            executable=envConfigured;
         }
     }
     if (kingbase || uxdb) {
         const auto variable=kingbase ? "QUESAIL_KINGBASE_SYS_DUMP" : "QUESAIL_UXDB_UX_DUMP";
-        const auto configured=qEnvironmentVariable(variable);
-        if (!configured.isEmpty()) {
-            if (!QFileInfo(configured).isAbsolute() || !QFileInfo(configured).isFile() || !QFileInfo(configured).isExecutable())
+        envConfigured=qEnvironmentVariable(variable);
+        if (!envConfigured.isEmpty()) {
+            if (!QFileInfo(envConfigured).isAbsolute() || !QFileInfo(envConfigured).isFile() || !QFileInfo(envConfigured).isExecutable())
                 fail(quesail::trText(QStringLiteral("%1 必须是厂商 %2 的可执行绝对路径。"))
                          .arg(QString::fromLatin1(variable), tool));
-            executable=configured;
+            executable=envConfigured;
         }
     }
     if (highgo || vastbase || coordinator) {
         const auto variable=highgo ? "QUESAIL_HIGHGO_PG_DUMP" :
             vastbase ? "QUESAIL_VASTBASE_VB_DUMP" :
             p.driver==DatabaseKind::Cloudberry ? "QUESAIL_CLOUDBERRY_PG_DUMP" : "QUESAIL_OPENTENBASE_PG_DUMP";
-        const auto configured=qEnvironmentVariable(variable);
-        if (configured.isEmpty() || !QFileInfo(configured).isAbsolute() || !QFileInfo(configured).isFile() ||
-            !QFileInfo(configured).isExecutable())
-            fail(quesail::trText(QStringLiteral("%1 必须指向匹配版本的厂商 %2 的可执行绝对路径。"))
-                     .arg(QString::fromLatin1(variable), tool));
-        executable=configured;
-    }
-    if (ivory) {
-        const auto configured=qEnvironmentVariable("QUESAIL_IVORYSQL_PG_DUMP");
-        if (configured.isEmpty() || !QFileInfo(configured).isAbsolute() ||
-            !QFileInfo(configured).isFile() || !QFileInfo(configured).isExecutable())
-            fail("请将 IvorySQL 自带 pg_dump 的绝对路径配置为 QUESAIL_IVORYSQL_PG_DUMP。");
-        executable=configured;
-    }
-    if (polar) {
-        const auto configured=qEnvironmentVariable("QUESAIL_POLARDB_PG_DUMP");
-        if (!configured.isEmpty()) {
-            if (!QFileInfo(configured).isAbsolute() || !QFileInfo(configured).isFile() || !QFileInfo(configured).isExecutable())
-                fail("QUESAIL_POLARDB_PG_DUMP 必须指向可执行的 PolarTools pg_dump 绝对路径。");
-            executable=configured;
-        } else {
-            const auto packages=read(db,"SELECT CASE WHEN to_regclass('all_source') IS NULL THEN 0 ELSE 1 END",task,{},1);
-            if (packages.rows.value(0).value(0).toInt()!=0)
-                fail("Oracle 兼容模式需要 PolarTools pg_dump。请将其绝对路径配置为 QUESAIL_POLARDB_PG_DUMP。");
+        envConfigured=qEnvironmentVariable(variable);
+        if (!envConfigured.isEmpty()) {
+            if (!QFileInfo(envConfigured).isAbsolute() || !QFileInfo(envConfigured).isFile() ||
+                !QFileInfo(envConfigured).isExecutable())
+                fail(quesail::trText(QStringLiteral("%1 必须指向匹配版本的厂商 %2 的可执行绝对路径。"))
+                         .arg(QString::fromLatin1(variable), tool));
+            executable=envConfigured;
         }
     }
+    if (ivory) {
+        envConfigured=qEnvironmentVariable("QUESAIL_IVORYSQL_PG_DUMP");
+        if (!envConfigured.isEmpty()) {
+            if (!QFileInfo(envConfigured).isAbsolute() ||
+                !QFileInfo(envConfigured).isFile() || !QFileInfo(envConfigured).isExecutable())
+                fail("请将 IvorySQL 自带 pg_dump 的绝对路径配置为 QUESAIL_IVORYSQL_PG_DUMP。");
+            executable=envConfigured;
+        }
+    }
+    if (polar) {
+        envConfigured=qEnvironmentVariable("QUESAIL_POLARDB_PG_DUMP");
+        if (!envConfigured.isEmpty()) {
+            if (!QFileInfo(envConfigured).isAbsolute() || !QFileInfo(envConfigured).isFile() || !QFileInfo(envConfigured).isExecutable())
+                fail("QUESAIL_POLARDB_PG_DUMP 必须指向可执行的 PolarTools pg_dump 绝对路径。");
+            executable=envConfigured;
+        } else {
+            const auto packages=read(db,"SELECT CASE WHEN to_regclass('all_source') IS NULL THEN 0 ELSE 1 END",task,{},1);
+            if (packages.rows.value(0).value(0).toInt()!=0 && shouldFallbackToPgwirePureSql(p, QString{}, QString{}, fallbackReasonOut))
+                return std::nullopt;
+        }
+    }
+    if (shouldFallbackToPgwirePureSql(p, QStringLiteral("defer"), envConfigured, fallbackReasonOut))
+        return std::nullopt;
+    const auto rawVersion=read(db,"SELECT current_setting('server_version_num')::int",task,{},1).rows.value(0).value(0).toInt();
+    if (rawVersion<=0) fail("无法识别底层 PostgreSQL 版本。");
 #ifdef Q_OS_MACOS
     const bool standardPgDump = !yugabyte && !polar && !ivory && !gsDump && !kingbase && !uxdb &&
                                 !highgo && !vastbase && !coordinator;
@@ -201,6 +202,8 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
         }
     }
 #endif
+    if (executable.isEmpty() && shouldFallbackToPgwirePureSql(p, executable, envConfigured, fallbackReasonOut))
+        return std::nullopt;
     if (executable.isEmpty()) fail(quesail::trText(QStringLiteral("请在 PATH 中提供与服务器版本兼容的 %1。")).arg(tool));
     auto environment=QProcessEnvironment::systemEnvironment();
     environment.remove("PGSERVICE");
@@ -279,7 +282,7 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
         environment.insert("PGPASSFILE",passwordFile->fileName());
     }
     const auto aclOption = p.driver==DatabaseKind::GaussDb ? "--no-acl" : "--no-privileges";
-    return {executable,{"--format=plain","--no-password","--no-owner",aclOption,"--encoding=UTF8"},environment,passwordFile};
+    return DumpProgram{executable,{"--format=plain","--no-password","--no-owner",aclOption,"--encoding=UTF8"},environment,passwordFile};
 }
 
 using Write=std::function<void(const QByteArray&)>;
@@ -540,11 +543,24 @@ QString exportPgwireSql(const ConnectionProfile& profile,const CatalogNode& scop
         }
         if (scope.kind=="table" && !usesGaussCatalog(profile.driver))
             appendPostgresDescendantPartitionArgs(*db,scope,task,args);
-        const auto program=dumpProgram(*db,target,task);
-        db.reset();
+        QString fallbackReason;
+        const auto programOpt=tryDumpProgram(*db,target,task,&fallbackReason);
         QTemporaryFile file(QFileInfo(destination).absolutePath()+"/.quesail-pgwire-export-XXXXXX");
         if (!file.open()) fail(file.errorString());
         file.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner);
+        if (!programOpt) {
+            const QString pureErr=exportPgwirePureSql(*db,target,scope,file,task,withData,fallbackReason);
+            if (!pureErr.isEmpty()) fail(pureErr);
+            db.reset();
+            if (!file.flush()) fail(file.errorString());
+            file.close();
+            if (task.cancel->load()) fail("转储已停止。");
+            if (!file.rename(destination)) fail(file.errorString());
+            file.setAutoRemove(false);
+            return {};
+        }
+        const auto program=*programOpt;
+        db.reset();
         const Write write=[&](const QByteArray& data) {
             if (task.cancel->load()) fail("转储已停止。");
             if (file.pos()+data.size()>maxOutput) fail("导出超过 256 MiB，请按 Schema 分批处理。");
@@ -595,14 +611,24 @@ QString exportTimescaleSql(const ConnectionProfile& profile,const CatalogNode& s
             fail("请选择 TimescaleDB 用户对象，以及尚未存在的输出文件。");
         auto target=scopeDatabase(profile,scope);
         target.advanced.initialSql.clear();
-        if (profile.ssh.enabled || profile.http.enabled || !profile.advanced.initialSql.isEmpty())
-            fail("TimescaleDB 逻辑转储使用直接连接和 pg_dump。");
         auto db=connectDatabase(target);
-        const auto program=dumpProgram(*db,target,task);
-        const auto extension=timescaleExtensionSchema(*db,task.cancel);
+        QString fallbackReason;
+        const auto programOpt=tryDumpProgram(*db,target,task,&fallbackReason);
         QTemporaryFile staging(QFileInfo(destination).absolutePath()+"/.quesail-timescale-XXXXXX");
         if (!staging.open()) fail(staging.errorString());
         staging.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner);
+        if (!programOpt) {
+            const QString pureErr=exportPgwirePureSql(*db,target,scope,staging,task,withData,fallbackReason);
+            if (!pureErr.isEmpty()) fail(pureErr);
+            if (!staging.flush()) fail(staging.errorString());
+            staging.close();
+            if (task.cancel->load()) fail("转储已停止。");
+            if (!staging.rename(destination)) fail(staging.errorString());
+            staging.setAutoRemove(false);
+            return {};
+        }
+        const auto program=*programOpt;
+        const auto extension=timescaleExtensionSchema(*db,task.cancel);
         const Write write=[&](const QByteArray& bytes) {
             if (task.cancel->load()) fail("转储已停止。");
             if (staging.pos()+bytes.size()>maxOutput) fail("导出超过 256 MiB，请按 Schema 分批处理。");

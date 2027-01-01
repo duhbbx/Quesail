@@ -17,6 +17,7 @@
 #include "quesail/mysql_fast_dump.hpp"
 #include "quesail/oracle_schema_export.hpp"
 #include "quesail/pgwire_export.hpp"
+#include "quesail/sqlite_ops.hpp"
 #include "quesail/sqlserver_schema_export.hpp"
 #include "quesail/table_design.hpp"
 
@@ -467,7 +468,9 @@ QByteArray dumpSingleTargetRawSql(const ConnectionProfile& profile,
 
     if (isMySqlFamily(profile.driver)) {
         const QString dbName = target.database.isEmpty() ? (target.schema.isEmpty() ? profile.database : target.schema) : target.database;
-        if (usesFastMysqlDump(profile.driver) || profile.ssh.enabled) {
+        const bool maria = profile.driver == DatabaseKind::MariaDB;
+        const QString tool = findCliExecutable(maria ? QStringLiteral("mariadb-dump") : QStringLiteral("mysqldump"));
+        if (usesFastMysqlDump(profile.driver) || profile.ssh.enabled || tool.isEmpty() || profile.http.enabled) {
             MysqlFastDumpOptions opts;
             opts.includeStructure = withStructure;
             opts.includeData = withData;
@@ -504,8 +507,6 @@ QByteArray dumpSingleTargetRawSql(const ConnectionProfile& profile,
             return out;
         }
 
-        const bool maria = profile.driver == DatabaseKind::MariaDB;
-        const QString tool = findCliExecutable(maria ? QStringLiteral("mariadb-dump") : QStringLiteral("mysqldump"));
         if (!tool.isEmpty() && !profile.ssh.enabled && !profile.http.enabled) {
             QTemporaryFile optFile;
             if (optFile.open()) {
@@ -563,19 +564,13 @@ QByteArray dumpSingleTargetRawSql(const ConnectionProfile& profile,
     }
 
     if (profile.driver == DatabaseKind::SQLite) {
-        const QString tool = findCliExecutable(QStringLiteral("sqlite3"));
-        if (tool.isEmpty())
-            throw std::runtime_error(quesail::trText(QStringLiteral("未找到 sqlite3 命令行工具。")).toStdString());
-        const QString cmd = withData ? QStringLiteral(".dump") : QStringLiteral(".schema --nosys");
-        QString err;
-        const QByteArray raw = runCliToBytes(
-            tool,
-            {QStringLiteral("-batch"), QStringLiteral("-bail"), QStringLiteral("-readonly"),
-             QFileInfo(profile.database).absoluteFilePath(), cmd},
-            QProcessEnvironment::systemEnvironment(), task.cancel, &err);
+        QByteArray out;
+        QBuffer buf(&out);
+        buf.open(QIODevice::WriteOnly);
+        const QString err = exportSqliteDatabaseSql(scoped, QStringLiteral("main"), withData, buf, task.cancel);
         if (!err.isEmpty())
             throw std::runtime_error(err.toStdString());
-        return raw;
+        return out;
     }
 
     // Fallback to existing temporary-file exporters for SQL Server, PG wire, DuckDB, Firebird, DB2, etc.
@@ -603,6 +598,11 @@ QByteArray dumpSingleTargetRawSql(const ConnectionProfile& profile,
     } else if (profile.driver == DatabaseKind::TimescaleDb) {
         err = exportTimescaleSql(scoped, node, tmpFile, task, withData);
     } else if (usesPostgresDatabaseCatalogJdbc(profile.driver) || usesTypedPgwireValues(profile.driver) ||
+               usesGaussCatalog(profile.driver) || usesPostgresCoordinator(profile.driver) ||
+               usesRenamedPostgresCatalog(profile.driver) || profile.driver == DatabaseKind::HighGo ||
+               profile.driver == DatabaseKind::Vastbase || profile.driver == DatabaseKind::PolarDbPostgres ||
+               profile.driver == DatabaseKind::IvorySql || profile.driver == DatabaseKind::YugabyteDb ||
+               profile.driver == DatabaseKind::Doltgres ||
                profile.driver == DatabaseKind::PostgreSQL || profile.driver == DatabaseKind::CustomPostgres) {
         CatalogNode pgNode = node;
         if (!target.table.isEmpty()) {
