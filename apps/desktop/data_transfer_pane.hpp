@@ -403,8 +403,7 @@ private:
     quesail::ui::Button *overridePreCheckButton_ = nullptr;
     quesail::ui::Button *collectPortraitButton_ = nullptr;
     quesail::ui::Button *preCheckButton_ = nullptr;
-    quesail::ui::Button *exportAssessmentPdfButton_ = nullptr;
-    quesail::ui::Button *exportAssessmentDocxButton_ = nullptr;
+    quesail::ui::Button *exportAssessmentButton_ = nullptr;
     quesail::ui::Button *aiAssessButton_ = nullptr;
     quesail::ui::Button *applyAiStrategyButton_ = nullptr;
     std::optional<quesail::MigrationAssessmentAiAdvice> lastAiAssessAdvice_;
@@ -604,9 +603,7 @@ private:
     quesail::ui::Button *copyReportDiagnosticButton_ = nullptr;
     quesail::ui::Button *exportReportSingleErrorButton_ = nullptr;
     quesail::ui::Button *generateAiReportButton_ = nullptr;
-    quesail::ui::Button *exportReportPdfButton_ = nullptr;
-    quesail::ui::Button *exportReportDocxButton_ = nullptr;
-    quesail::ui::Button *exportReportCsvButton_ = nullptr;
+    quesail::ui::Button *exportReportButton_ = nullptr;
     MigrationReportDashboard *reportDashboard_ = nullptr;
 
     // Runtime & State

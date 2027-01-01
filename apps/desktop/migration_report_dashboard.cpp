@@ -6,12 +6,14 @@
 #include "quesail/migration_assessment.hpp"
 
 #include <QAbstractItemView>
+#include <QAction>
 #include <QColor>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QMenu>
 #include <QPainter>
 #include <QPainterPath>
 #include <QScrollArea>
@@ -459,36 +461,31 @@ MigrationReportDashboard::MigrationReportDashboard(QWidget *parent) : QWidget(pa
     auto *titleLbl = new QLabel(QStringLiteral("迁移过程综合分析与详细报告"), this);
     titleLbl->setStyleSheet(QStringLiteral("font-weight:600;font-size:13px;"));
 
-    exportHtmlBtn_ = new quesail::ui::Button(QStringLiteral("导出报告 HTML"),
-                                             QStringLiteral("transferDashboardExportHtml"),
-                                             quesail::ui::QuickActionIcon::Export,
-                                             this);
-    exportPdfBtn_ = new quesail::ui::Button(QStringLiteral("导出报告 PDF"),
-                                            QStringLiteral("transferDashboardExportPdf"),
-                                            quesail::ui::QuickActionIcon::Export,
-                                            this);
-    exportDocxBtn_ = new quesail::ui::Button(QStringLiteral("导出报告 Word"),
-                                             QStringLiteral("transferDashboardExportDocx"),
-                                             quesail::ui::QuickActionIcon::Export,
-                                             this);
-    exportCsvBtn_ = new quesail::ui::Button(QStringLiteral("导出明细 CSV"),
-                                            QStringLiteral("transferDashboardExportCsv"),
-                                            quesail::ui::QuickActionIcon::Export,
-                                            this);
+    exportBtn_ = new quesail::ui::Button(QStringLiteral("导出报告"),
+                                         QStringLiteral("transferDashboardExportMenu"),
+                                         quesail::ui::QuickActionIcon::Export,
+                                         this);
+    auto *exportMenu = quesail::ui::attachToolbarMenu(exportBtn_, Qt::AlignRight);
+    auto addExportItem = [&](quesail::ui::QuickActionIcon icon, const QString &label,
+                             const QString &objName, void (MigrationReportDashboard::*sig)()) {
+        auto *act = quesail::ui::addIconAction(*exportMenu, icon, label, this, sig);
+        act->setObjectName(objName);
+    };
+    addExportItem(quesail::ui::QuickActionIcon::Document, QStringLiteral("导出报告 HTML"),
+                  QStringLiteral("transferDashboardExportHtml"), &MigrationReportDashboard::exportHtmlRequested);
+    addExportItem(quesail::ui::QuickActionIcon::Document, QStringLiteral("导出报告 PDF"),
+                  QStringLiteral("transferDashboardExportPdf"), &MigrationReportDashboard::exportPdfRequested);
+    addExportItem(quesail::ui::QuickActionIcon::Document, QStringLiteral("导出报告 Word"),
+                  QStringLiteral("transferDashboardExportDocx"), &MigrationReportDashboard::exportDocxRequested);
+    exportMenu->addSeparator();
+    addExportItem(quesail::ui::QuickActionIcon::Tables, QStringLiteral("导出明细 CSV"),
+                  QStringLiteral("transferDashboardExportCsv"), &MigrationReportDashboard::exportCsvRequested);
 
     topRow->addWidget(titleIconLbl);
     topRow->addWidget(titleLbl);
     topRow->addStretch();
-    topRow->addWidget(exportHtmlBtn_);
-    topRow->addWidget(exportPdfBtn_);
-    topRow->addWidget(exportDocxBtn_);
-    topRow->addWidget(exportCsvBtn_);
+    topRow->addWidget(exportBtn_);
     rootLayout->addLayout(topRow);
-
-    connect(exportHtmlBtn_, &QToolButton::clicked, this, &MigrationReportDashboard::exportHtmlRequested);
-    connect(exportPdfBtn_, &QToolButton::clicked, this, &MigrationReportDashboard::exportPdfRequested);
-    connect(exportDocxBtn_, &QToolButton::clicked, this, &MigrationReportDashboard::exportDocxRequested);
-    connect(exportCsvBtn_, &QToolButton::clicked, this, &MigrationReportDashboard::exportCsvRequested);
 
     // 2. Scrollable Dashboard Canvas
     auto *scroll = new QScrollArea(this);
@@ -753,10 +750,13 @@ MigrationReportDashboard::MigrationReportDashboard(QWidget *parent) : QWidget(pa
 }
 
 void MigrationReportDashboard::setExportActionsEnabled(bool enabled) {
-    if (exportHtmlBtn_) exportHtmlBtn_->setEnabled(enabled);
-    if (exportPdfBtn_) exportPdfBtn_->setEnabled(enabled);
-    if (exportDocxBtn_) exportDocxBtn_->setEnabled(enabled);
-    if (exportCsvBtn_) exportCsvBtn_->setEnabled(enabled);
+    if (!exportBtn_) return;
+    exportBtn_->setEnabled(enabled);
+    if (auto *menu = exportBtn_->menu()) {
+        for (QAction *act : menu->actions()) {
+            if (!act->isSeparator()) act->setEnabled(enabled);
+        }
+    }
 }
 
 void MigrationReportDashboard::clear() {

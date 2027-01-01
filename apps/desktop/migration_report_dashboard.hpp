@@ -38,10 +38,7 @@ private:
         QLabel *subLabel = nullptr;
     };
 
-    quesail::ui::Button *exportHtmlBtn_ = nullptr;
-    quesail::ui::Button *exportPdfBtn_ = nullptr;
-    quesail::ui::Button *exportDocxBtn_ = nullptr;
-    quesail::ui::Button *exportCsvBtn_ = nullptr;
+    quesail::ui::Button *exportBtn_ = nullptr;
 
     HealthGaugeChart *healthGauge_ = nullptr;
     QLabel *routeMetaLabel_ = nullptr;

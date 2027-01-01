@@ -600,14 +600,17 @@ void DataTransferPane::buildPageConnectAssess() {
                                               QStringLiteral("transferRunPreChecks"),
                                               quesail::ui::QuickActionIcon::Check,
                                               page);
-    exportAssessmentPdfButton_ = new quesail::ui::Button(QStringLiteral("导出评估报告 PDF"),
-                                                         QStringLiteral("transferExportAssessPdf"),
-                                                         quesail::ui::QuickActionIcon::Export,
-                                                         page);
-    exportAssessmentDocxButton_ = new quesail::ui::Button(QStringLiteral("导出评估报告 Word"),
-                                                          QStringLiteral("transferExportAssessDocx"),
-                                                          quesail::ui::QuickActionIcon::Export,
-                                                          page);
+    exportAssessmentButton_ = new quesail::ui::Button(QStringLiteral("导出评估报告"),
+                                                      QStringLiteral("transferExportAssessMenu"),
+                                                      quesail::ui::QuickActionIcon::Export,
+                                                      page);
+    auto *assessExportMenu = quesail::ui::attachToolbarMenu(exportAssessmentButton_, Qt::AlignLeft);
+    quesail::ui::addIconAction(*assessExportMenu, quesail::ui::QuickActionIcon::Document,
+                               QStringLiteral("导出评估报告 PDF"), this, &DataTransferPane::exportAssessmentPdf)
+        ->setObjectName(QStringLiteral("transferExportAssessPdf"));
+    quesail::ui::addIconAction(*assessExportMenu, quesail::ui::QuickActionIcon::Document,
+                               QStringLiteral("导出评估报告 Word"), this, &DataTransferPane::exportAssessmentDocx)
+        ->setObjectName(QStringLiteral("transferExportAssessDocx"));
     aiAssessButton_ = new quesail::ui::Button(QStringLiteral("AI 深度评估与预检解读"),
                                               QStringLiteral("transferAiAssess"),
                                               quesail::ui::QuickActionIcon::Message,
@@ -624,8 +627,7 @@ void DataTransferPane::buildPageConnectAssess() {
     actionRow->addWidget(preCheckButton_);
     actionRow->addWidget(aiAssessButton_);
     actionRow->addWidget(applyAiStrategyButton_);
-    actionRow->addWidget(exportAssessmentPdfButton_);
-    actionRow->addWidget(exportAssessmentDocxButton_);
+    actionRow->addWidget(exportAssessmentButton_);
     actionRow->addStretch();
     actionRow->addWidget(assessNextButton_);
     layout->addLayout(actionRow);
@@ -705,8 +707,6 @@ void DataTransferPane::buildPageConnectAssess() {
     connect(preCheckButton_, &QToolButton::clicked, this, [this] { runPreChecksAsync(false); });
     connect(aiAssessButton_, &QToolButton::clicked, this, &DataTransferPane::runAiAssessmentAnalysisAsync);
     connect(applyAiStrategyButton_, &QToolButton::clicked, this, &DataTransferPane::applyLastAiStrategyPatch);
-    connect(exportAssessmentPdfButton_, &QToolButton::clicked, this, &DataTransferPane::exportAssessmentPdf);
-    connect(exportAssessmentDocxButton_, &QToolButton::clicked, this, &DataTransferPane::exportAssessmentDocx);
     connect(assessNextButton_, &QPushButton::clicked, this, &DataTransferPane::handleAssessNextClicked);
 }
 
@@ -1810,15 +1810,23 @@ void DataTransferPane::buildPageResultPending() {
     generateAiReportButton_ = new quesail::ui::Button(QStringLiteral("生成 AI 报告总结"),
                                                       QStringLiteral("transferGenerateAiReportSummary"),
                                                       quesail::ui::QuickActionIcon::Message, reportTab);
-    exportReportPdfButton_ = new quesail::ui::Button(QStringLiteral("导出迁移报告 PDF"),
-                                                     QStringLiteral("transferExportReportPdf"),
-                                                     quesail::ui::QuickActionIcon::Export, reportTab);
-    exportReportDocxButton_ = new quesail::ui::Button(QStringLiteral("导出迁移报告 Word"),
-                                                      QStringLiteral("transferExportReportDocx"),
-                                                      quesail::ui::QuickActionIcon::Export, reportTab);
-    exportReportCsvButton_ = new quesail::ui::Button(QStringLiteral("导出明细 CSV"),
-                                                     QStringLiteral("transferExportReportCsv"),
-                                                     quesail::ui::QuickActionIcon::Export, reportTab);
+    exportReportButton_ = new quesail::ui::Button(QStringLiteral("导出报告"),
+                                                  QStringLiteral("transferExportReportMenu"),
+                                                  quesail::ui::QuickActionIcon::Export, reportTab);
+    auto *reportExportMenu = quesail::ui::attachToolbarMenu(exportReportButton_, Qt::AlignRight);
+    quesail::ui::addIconAction(*reportExportMenu, quesail::ui::QuickActionIcon::Document,
+                               QStringLiteral("导出报告 HTML"), this, &DataTransferPane::exportMigrationHtmlReport)
+        ->setObjectName(QStringLiteral("transferExportReportHtml"));
+    quesail::ui::addIconAction(*reportExportMenu, quesail::ui::QuickActionIcon::Document,
+                               QStringLiteral("导出报告 PDF"), this, &DataTransferPane::exportMigrationPdfReport)
+        ->setObjectName(QStringLiteral("transferExportReportPdf"));
+    quesail::ui::addIconAction(*reportExportMenu, quesail::ui::QuickActionIcon::Document,
+                               QStringLiteral("导出报告 Word"), this, &DataTransferPane::exportMigrationDocxReport)
+        ->setObjectName(QStringLiteral("transferExportReportDocx"));
+    reportExportMenu->addSeparator();
+    quesail::ui::addIconAction(*reportExportMenu, quesail::ui::QuickActionIcon::Tables,
+                               QStringLiteral("导出明细 CSV"), this, &DataTransferPane::exportMigrationCsvReport)
+        ->setObjectName(QStringLiteral("transferExportReportCsv"));
 
     reportFilterRow->addWidget(reportKindFilter_);
     reportFilterRow->addWidget(reportStatusFilter_);
@@ -1828,9 +1836,7 @@ void DataTransferPane::buildPageResultPending() {
     reportFilterRow->addWidget(copyReportDiagnosticButton_);
     reportFilterRow->addWidget(exportReportSingleErrorButton_);
     reportFilterRow->addWidget(generateAiReportButton_);
-    reportFilterRow->addWidget(exportReportPdfButton_);
-    reportFilterRow->addWidget(exportReportDocxButton_);
-    reportFilterRow->addWidget(exportReportCsvButton_);
+    reportFilterRow->addWidget(exportReportButton_);
     reportLayout->addLayout(reportFilterRow);
 
     auto *reportSplitter = new QSplitter(Qt::Vertical, reportTab);
@@ -2200,9 +2206,6 @@ void DataTransferPane::buildPageResultPending() {
             this, &DataTransferPane::exportSingleReportObjectError);
     connect(generateAiReportButton_, &QToolButton::clicked, this, &DataTransferPane::generateAiReportSummaryAsync);
     connect(aiVerifyAttributionButton_, &QToolButton::clicked, this, &DataTransferPane::runAiVerificationAttributionAsync);
-    connect(exportReportPdfButton_, &QToolButton::clicked, this, &DataTransferPane::exportMigrationPdfReport);
-    connect(exportReportDocxButton_, &QToolButton::clicked, this, &DataTransferPane::exportMigrationDocxReport);
-    connect(exportReportCsvButton_, &QToolButton::clicked, this, &DataTransferPane::exportMigrationCsvReport);
     if (openSummaryReportButton_) {
         connect(openSummaryReportButton_, &QToolButton::clicked, this, [this] {
             if (resultSubTabs_ && reportDashboard_)
@@ -2316,8 +2319,7 @@ void DataTransferPane::updateActionStates() {
     if (toggleCopilotButton_) toggleCopilotButton_->setEnabled(aiEnabled);
     if (aiAssessButton_) aiAssessButton_->setEnabled(editable && aiEnabled && hasPortraitOrChecks);
     if (applyAiStrategyButton_) applyAiStrategyButton_->setEnabled(editable && aiEnabled && lastAiAssessAdvice_.has_value());
-    exportAssessmentPdfButton_->setEnabled(!locked && hasPortraitOrChecks);
-    if (exportAssessmentDocxButton_) exportAssessmentDocxButton_->setEnabled(!locked && hasPortraitOrChecks);
+    if (exportAssessmentButton_) exportAssessmentButton_->setEnabled(!locked && hasPortraitOrChecks);
     assessNextButton_->setEnabled(editable && hasEndpoints);
 
     // Page 2
@@ -2459,10 +2461,7 @@ void DataTransferPane::updateActionStates() {
         copyReportDiagnosticButton_->setEnabled(repIdx.isValid());
     }
     if (generateAiReportButton_) generateAiReportButton_->setEnabled(!locked && aiEnabled && !lastReport_.objects.isEmpty());
-    exportReportPdfButton_->setEnabled(!locked && !lastReport_.objects.isEmpty());
-    if (exportReportDocxButton_)
-        exportReportDocxButton_->setEnabled(!locked && !lastReport_.objects.isEmpty());
-    exportReportCsvButton_->setEnabled(!locked && !lastReport_.objects.isEmpty());
+    if (exportReportButton_) exportReportButton_->setEnabled(!locked && !lastReport_.objects.isEmpty());
     if (openSummaryReportButton_)
         openSummaryReportButton_->setEnabled(!lastReport_.objects.isEmpty());
     if (reportDashboard_)

@@ -31,6 +31,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QMenu>
 #include <QPixmap>
 #include <QPlainTextEdit>
 #include <QSplitter>
@@ -3546,24 +3547,22 @@ private slots:
         auto *timingTbl = dash.findChild<QTableWidget *>(QStringLiteral("transferReportObjectTimingTable"));
         QVERIFY(timingTbl != nullptr && timingTbl->rowCount() == mixed.objects.size());
 
-        for (const QString &btnName : {
-                 QStringLiteral("transferDashboardExportHtml"),
-                 QStringLiteral("transferDashboardExportPdf"),
-                 QStringLiteral("transferDashboardExportDocx"),
-                 QStringLiteral("transferDashboardExportCsv"),
-             }) {
-            auto *btn = dash.findChild<QAbstractButton *>(btnName);
-            QVERIFY2(btn != nullptr, qPrintable(btnName));
-            QVERIFY2(!btn->text().contains(QStringLiteral("...")), qPrintable(btn->text()));
-            QVERIFY2(!btn->text().contains(QStringLiteral("…")), qPrintable(btn->text()));
-        }
-
+        auto *dashMenuBtn = dash.findChild<QToolButton *>(QStringLiteral("transferDashboardExportMenu"));
+        QVERIFY(dashMenuBtn && dashMenuBtn->popupMode() == QToolButton::InstantPopup && dashMenuBtn->menu() && !dashMenuBtn->text().contains(QStringLiteral("...")) && !dashMenuBtn->text().contains(QStringLiteral("…")));
+        auto findAct = [](QToolButton *b, const char *n) { return (b && b->menu()) ? b->menu()->findChild<QAction *>(QLatin1String(n)) : nullptr; };
+        for (const char *n : {"transferDashboardExportHtml", "transferDashboardExportPdf", "transferDashboardExportDocx", "transferDashboardExportCsv"}) { auto *a = findAct(dashMenuBtn, n); QVERIFY2(a && !a->text().contains(QStringLiteral("...")) && !a->text().contains(QStringLiteral("…")), n); }
+        dash.setExportActionsEnabled(false); QVERIFY(!dashMenuBtn->isEnabled() && !findAct(dashMenuBtn, "transferDashboardExportHtml")->isEnabled());
+        dash.setExportActionsEnabled(true); QVERIFY(dashMenuBtn->isEnabled() && findAct(dashMenuBtn, "transferDashboardExportHtml")->isEnabled());
+        QSignalSpy htmlSpy(&dash, &MigrationReportDashboard::exportHtmlRequested), csvSpy(&dash, &MigrationReportDashboard::exportCsvRequested);
+        findAct(dashMenuBtn, "transferDashboardExportHtml")->trigger(); findAct(dashMenuBtn, "transferDashboardExportCsv")->trigger();
+        QCOMPARE(htmlSpy.count(), 1); QCOMPARE(csvSpy.count(), 1);
         const QVector<quesail::ConnectionProfile> profiles;
         DataTransferPane pane(&profiles, {}, dir.path());
         auto *subTabs = pane.findChild<QTabWidget *>(QStringLiteral("transferResultSubTabs"));
-        QVERIFY(subTabs != nullptr && subTabs->count() == 4);
-        QVERIFY(pane.findChild<QWidget *>(QStringLiteral("transferOpenSummaryReportBtn")) != nullptr);
-        QVERIFY(pane.findChild<MigrationReportDashboard *>(QStringLiteral("transferReportDashboard")) != nullptr);
+        QVERIFY(subTabs && subTabs->count() == 4 && pane.findChild<QWidget *>(QStringLiteral("transferOpenSummaryReportBtn")) && pane.findChild<MigrationReportDashboard *>(QStringLiteral("transferReportDashboard")));
+        auto *repBtn = pane.findChild<QToolButton *>(QStringLiteral("transferExportReportMenu")), *assBtn = pane.findChild<QToolButton *>(QStringLiteral("transferExportAssessMenu"));
+        for (const char *n : {"transferExportReportHtml", "transferExportReportPdf", "transferExportReportDocx", "transferExportReportCsv"}) QVERIFY2(findAct(repBtn, n) != nullptr, n);
+        for (const char *n : {"transferExportAssessPdf", "transferExportAssessDocx"}) QVERIFY2(findAct(assBtn, n) != nullptr, n);
     }
 
     void nestedViewConversionOnSizedWorkerThread() {
