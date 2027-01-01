@@ -1443,6 +1443,126 @@ private slots:
             QCOMPARE(otherCsv, QByteArray("deadbeef\n"));
         }
     }
+
+    void damengThrowingPushdownRollsBackAndFallsBackAndSkipsDynamicSequence() {
+        const auto cancel = cancellation();
+        struct ThrowingDamengPushdownDb final : Database {
+            QStringList sqlLog;
+            int pushdownCalls = 0;
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return QStringLiteral("DM8"); }
+            QueryResult execute(const QString &sql, QueryLimits, const Cancellation &) override {
+                sqlLog.append(sql);
+                if (sql.startsWith(QLatin1String("INSERT "), Qt::CaseInsensitive)) {
+                    ++pushdownCalls;
+                    throw std::runtime_error("违反表[SALARY_AUDIT_LOG]唯一性约束条件[CONS134219147]");
+                }
+                return {};
+            }
+        };
+
+        TableDefinition table = makeSimpleTable(QStringLiteral("demo001"), QStringLiteral("SALARY_AUDIT_LOG"));
+        QJsonObject rules{
+            {QStringLiteral("id"), QJsonObject{{QStringLiteral("kind"), QStringLiteral("sequence")},
+                                               {QStringLiteral("value"), QStringLiteral("1")}}},
+            {QStringLiteral("note"), QJsonObject{{QStringLiteral("kind"), QStringLiteral("constant")},
+                                                 {QStringLiteral("value"), QStringLiteral("ok")}}},
+        };
+
+        // 1. executeServerSidePushdown catches thrown DM8 exception and returns false cleanly.
+        {
+            ThrowingDamengPushdownDb db;
+            qint64 inserted = 0;
+            QString err;
+            QString strategy;
+            const bool ok = executeServerSidePushdown(db, table, DatabaseKind::Dameng, rules,
+                                                      6000, 1, false, cancel, {}, inserted, err, strategy, true);
+            QVERIFY(!ok);
+            QCOMPARE(inserted, qint64(0));
+            QVERIFY(err.contains(QStringLiteral("CONS134219147")));
+        }
+
+        // 2. tryRunTurboGeneration in Auto mode rolls back qg_push and falls back (handled == false).
+        {
+            ThrowingDamengPushdownDb db;
+            generation::TurboGenerationContext ctx;
+            ctx.db = &db;
+            ctx.table = &table;
+            ctx.rules = &rules;
+            ctx.driver = DatabaseKind::Dameng;
+            ctx.totalRows = 6000;
+            ctx.seed = 1;
+            ctx.engineMode = GenerationEngineMode::Auto;
+            ctx.inTransaction = true;
+            ctx.cancel = &cancel;
+            const auto res = generation::tryRunTurboGeneration(ctx, {});
+            QVERIFY(!res.handled);
+            QCOMPARE(db.pushdownCalls, 1);
+            QVERIFY(db.sqlLog.contains(QStringLiteral("SAVEPOINT qg_push")));
+            QVERIFY(db.sqlLog.contains(QStringLiteral("ROLLBACK TO SAVEPOINT qg_push")));
+        }
+
+        // 3. Auto mode skips ServerPushdown when table has dynamic sequence: auto rule.
+        {
+            ThrowingDamengPushdownDb db;
+            generation::TurboGenerationContext ctx;
+            ctx.db = &db;
+            ctx.table = &table;
+            ctx.rules = &rules;
+            ctx.driver = DatabaseKind::Dameng;
+            ctx.totalRows = 6000;
+            ctx.seed = 1;
+            ctx.engineMode = GenerationEngineMode::Auto;
+            ctx.inTransaction = true;
+            ctx.hasDynamicSequenceRule = true;
+            ctx.cancel = &cancel;
+            const auto res = generation::tryRunTurboGeneration(ctx, {});
+            QVERIFY(!res.handled);
+            QCOMPARE(db.pushdownCalls, 0);
+        }
+
+        // 4. Oracle /*+ APPEND */ omitted on multi-chunk transactional pushdown to avoid ORA-12838.
+        {
+            struct RecordingOracleDb final : Database {
+                QStringList inserts;
+                QStringList tables() override { return {}; }
+                QString serverVersion() override { return QStringLiteral("19c"); }
+                QueryResult execute(const QString &sql, QueryLimits, const Cancellation &) override {
+                    if (sql.startsWith(QLatin1String("INSERT "), Qt::CaseInsensitive))
+                        inserts.append(sql);
+                    return {};
+                }
+            };
+            const TableDefinition oraTable = makeSimpleTable(QStringLiteral("APP"), QStringLiteral("BIG_LOG"));
+            auto runCase = [&](qint64 rows, bool inTx, QStringList &outInserts) {
+                RecordingOracleDb db;
+                qint64 inserted = 0;
+                QString err;
+                QString strategy;
+                const bool ok = executeServerSidePushdown(db, oraTable, DatabaseKind::Oracle, rules,
+                                                          rows, 1, true, cancel, {}, inserted, err, strategy, inTx);
+                QVERIFY2(ok, qPrintable(err));
+                QCOMPARE(inserted, rows);
+                outInserts = db.inserts;
+            };
+            QStringList singleTx;
+            runCase(1000, true, singleTx);
+            QCOMPARE(singleTx.size(), 1);
+            QVERIFY(singleTx.first().contains(QStringLiteral("/*+ APPEND */")));
+
+            QStringList multiNoTx;
+            runCase(250000, false, multiNoTx);
+            QCOMPARE(multiNoTx.size(), 2);
+            for (const QString &sql : multiNoTx)
+                QVERIFY(sql.contains(QStringLiteral("/*+ APPEND */")));
+
+            QStringList multiTx;
+            runCase(250000, true, multiTx);
+            QCOMPARE(multiTx.size(), 2);
+            for (const QString &sql : multiTx)
+                QVERIFY(!sql.contains(QStringLiteral("/*+ APPEND */")));
+        }
+    }
 };
 
 QTEST_MAIN(DataGenerationTurboTest)

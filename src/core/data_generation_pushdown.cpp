@@ -529,18 +529,28 @@ bool executeServerSidePushdown(Database &db,
     outStrategyLabel = plan.dialectStrategy;
 
     generation::FastLoadSessionGuard guard(db, kind, fastLoadHint, cancel, inTransaction);
+    // Avoid Oracle ORA-12838 when multiple direct-path INSERT /*+ APPEND */ chunks share one transaction.
+    const bool chunkFastLoadHint = fastLoadHint && (!inTransaction || rowCount <= plan.chunkRows);
     qint64 offset = 0;
     while (offset < rowCount) {
         if (cancel && cancel->load())
             return true;
         const qint64 take = std::min<qint64>(plan.chunkRows, rowCount - offset);
         QString buildErr;
-        const QString sql = generation::buildServerPushdownChunkSql(table, kind, rules, offset, take, seed, fastLoadHint, buildErr);
+        const QString sql = generation::buildServerPushdownChunkSql(table, kind, rules, offset, take, seed, chunkFastLoadHint, buildErr);
         if (sql.isEmpty()) {
             outError = buildErr;
             return false;
         }
-        const auto res = db.execute(sql, {1, 4096, 256}, cancel ? cancel : cancellation());
+        QueryResult res;
+        try {
+            res = db.execute(sql, {1, 4096, 256}, cancel ? cancel : cancellation());
+        } catch (const std::exception &e) {
+            if (cancel && cancel->load())
+                return true;
+            outError = QString::fromUtf8(e.what());
+            return false;
+        }
         if (res.cancelled)
             return true;
         if (!res.error.isEmpty()) {

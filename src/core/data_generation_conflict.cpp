@@ -64,6 +64,13 @@ bool isUniqueConstraintViolationError(const QString& error, DatabaseKind kind) {
         lower.contains(QStringLiteral("duplicate value for a record with unique key"))) {
         return true;
     }
+    // Teradata / Exasol
+    if (lower.contains(QStringLiteral("duplicate unique prime key")) ||
+        lower.contains(QStringLiteral("error 2801")) ||
+        lower.contains(QStringLiteral("error 2802")) ||
+        lower.contains(QStringLiteral("constraint violation - primary key"))) {
+        return true;
+    }
     return false;
 }
 
@@ -112,8 +119,17 @@ QueryResult runRaw(Database& db, const QString& sql, const Cancellation& cancel,
     if (cancel && cancel->load())
         fail(QStringLiteral("操作已停止"));
     QueryLimits limits;
-    return args.isEmpty() ? db.execute(sql, limits, cancel)
-                          : db.executeBound(sql, args, limits, cancel);
+    try {
+        return args.isEmpty() ? db.execute(sql, limits, cancel)
+                              : db.executeBound(sql, args, limits, cancel);
+    } catch (const std::exception& e) {
+        QueryResult res;
+        if (cancel && cancel->load())
+            res.cancelled = true;
+        else
+            res.error = QString::fromUtf8(e.what());
+        return res;
+    }
 }
 
 QString buildInsertSql(const BatchFlushContext& ctx, const QVector<PendingGeneratedRow>& rows) {
@@ -152,7 +168,10 @@ void tryExecSavepoint(Database& db, const QString& sql, const Cancellation& canc
     if (sql.isEmpty())
         return;
     QueryLimits limits;
-    db.execute(sql, limits, cancel);
+    try {
+        db.execute(sql, limits, cancel);
+    } catch (...) {
+    }
 }
 
 } // namespace
@@ -412,7 +431,18 @@ void flushBatchWithConflictRecovery(const BatchFlushContext& ctx,
             // One batch savepoint guards partial rows on conflict recovery even on Oracle/Dameng.
             if (recover && canSavepoint)
                 tryExecSavepoint(*ctx.db, savepointSql(ctx.driver, spBatch), *ctx.cancel);
-            const auto batchRes = ctx.db->executePreparedBatch(ctx.preparedBatchSql, paramRows, *ctx.cancel);
+            BatchExecutionResult batchRes;
+            try {
+                batchRes = ctx.db->executePreparedBatch(ctx.preparedBatchSql, paramRows, *ctx.cancel);
+            } catch (const std::exception& e) {
+                if (ctx.cancel && (*ctx.cancel)->load())
+                    batchRes.cancelled = true;
+                else {
+                    batchRes.supported = true;
+                    batchRes.failedIndex = 0;
+                    batchRes.error = QString::fromUtf8(e.what());
+                }
+            }
             if (batchRes.cancelled)
                 fail(QStringLiteral("操作已停止"));
             if (batchRes.supported) {

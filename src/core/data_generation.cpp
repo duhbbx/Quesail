@@ -1346,7 +1346,10 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         const auto turbo = tryRunTurboGeneration(turboCtx, [&](const ConnectionProfile& sp, const TableDefinition&, qint64 start, qint64 shardCount, quint64 sseed, bool, const Cancellation& tok, std::atomic<qint64>& sharedDone, qint64& outIns) {
             auto sc = connectDatabase(sp); Random srng(sseed); bool pbs = preparedBatchSupported; qsizetype sb = 0;
             QVector<PendingGeneratedRow> sbatch; TableTaskResult sres; qint64 snext = start + shardCount;
-            BatchFlushContext sctx = flushCtx; sctx.db = sc.get(); sctx.outcome = &sres; sctx.cancel = &tok; sctx.uniqueTracker = nullptr; sctx.preparedBatchSupported = &pbs; sctx.nextRetryOrdinal = &snext; sctx.inTransaction = false; sctx.beginWrite = {}; sctx.conflictPolicy = GenerationConflictPolicy::AbortRollback; sctx.formatSingleRow = {}; sctx.buildRetryRow = {};
+            BatchFlushContext sctx = flushCtx; sctx.db = sc.get(); sctx.outcome = &sres; sctx.cancel = &tok; sctx.uniqueTracker = nullptr; sctx.preparedBatchSupported = &pbs; sctx.nextRetryOrdinal = &snext; sctx.inTransaction = false; sctx.beginWrite = {};
+            sctx.conflictPolicy = task.generation.conflictPolicy;
+            sctx.formatSingleRow = [&](const QVector<QVariant>& raw, qint64 ord) { PendingGeneratedRow pr; pr.rowOrdinal = ord; pr.rawValues = raw; pr.tupleSql = buildRowSql(pr.rawValues, 0, pr.boundArgs); return pr; };
+            sctx.buildRetryRow = [&](qint64 ord) { return sctx.formatSingleRow(makeRow(fields, pools, driver, ord, srng, true, sb, nullptr), ord); };
             for (qint64 i = 0; i < shardCount && !tok->load(); ++i) {
                 PendingGeneratedRow pr; pr.rowOrdinal = start + i; pr.rawValues = makeRow(fields, pools, driver, pr.rowOrdinal, srng, true, sb, nullptr);
                 if (pbs && !preparedBatchSql.isEmpty()) for (const int idx : insertIndices) if (!appendPreparedBatchArg(driver, prepTypedBind, fields[idx].type.family == Family::Date || fields[idx].type.family == Family::DateTime, fields[idx].type.family == Family::Decimal, pr.rawValues[idx], *fields[idx].definition, pr.preparedArgs)) { pr.preparedArgs.clear(); break; }

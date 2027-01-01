@@ -11,6 +11,7 @@
 #include <QDir>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
+#include <stdexcept>
 
 using namespace quesail;
 
@@ -419,7 +420,7 @@ private slots:
             bool supported = true;
             generation::BatchFlushContext ctx;
             ctx.db = &db;
-            ctx.driver = K::Dameng;
+            ctx.driver = DatabaseKind::Dameng;
             ctx.insertPrefix = QStringLiteral("INSERT INTO T");
             ctx.headerSql = QStringLiteral("INSERT INTO T (ID, NAME) VALUES ");
             ctx.preparedBatchSql = QStringLiteral("INSERT INTO T (ID, NAME) VALUES (?, ?)");
@@ -551,7 +552,7 @@ private slots:
             bool supported = true;
             generation::BatchFlushContext ctx;
             ctx.db = &db;
-            ctx.driver = K::Dameng;
+            ctx.driver = DatabaseKind::Dameng;
             ctx.insertPrefix = QStringLiteral("INSERT INTO AAA");
             ctx.headerSql = QStringLiteral("INSERT INTO AAA (ID) VALUES ");
             ctx.preparedBatchSql = QStringLiteral("INSERT INTO AAA (ID) VALUES (?)");
@@ -655,6 +656,175 @@ private slots:
             for (const auto& s : db.inserts)
                 QVERIFY(!s.contains(QStringLiteral("), (")));
         }
+    }
+
+    void throwingJdbcDriverUniqueConflictRetriesSkipsAndPropagatesOtherErrors() {
+        const auto cancel = cancellation();
+        struct ThrowingDamengDb final : Database {
+            QSet<int> existing{1};
+            QStringList savepointLog;
+            bool throwNonUnique = false;
+            bool throwOnPreparedBatch = false;
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return QStringLiteral("DM8"); }
+            QueryResult execute(const QString& sql, QueryLimits, const Cancellation&) override {
+                if (sql.startsWith(QLatin1String("SAVEPOINT ")) ||
+                    sql.startsWith(QLatin1String("ROLLBACK TO ")) ||
+                    sql.startsWith(QLatin1String("RELEASE "))) {
+                    savepointLog.append(sql);
+                    return {};
+                }
+                return {};
+            }
+            QueryResult executeBound(const QString&, const QVector<QVariant>& args, QueryLimits,
+                                     const Cancellation&) override {
+                if (throwNonUnique)
+                    throw std::runtime_error("权限不足：禁止写入");
+                for (const auto& v : args) {
+                    const int id = v.toInt();
+                    if (existing.contains(id))
+                        throw std::runtime_error("违反表[SALARY_AUDIT_LOG]唯一性约束条件[CONS134219147]");
+                }
+                for (const auto& v : args)
+                    existing.insert(v.toInt());
+                return {};
+            }
+            BatchExecutionResult executePreparedBatch(const QString&, const QVector<QVector<QVariant>>& rows,
+                                                      const Cancellation&) override {
+                if (throwNonUnique)
+                    throw std::runtime_error("权限不足：禁止写入");
+                if (throwOnPreparedBatch)
+                    throw std::runtime_error("违反表[SALARY_AUDIT_LOG]唯一性约束条件[CONS134219147]");
+                BatchExecutionResult r;
+                r.supported = true;
+                for (int i = 0; i < int(rows.size()); ++i) {
+                    if (existing.contains(rows.at(i).first().toInt())) {
+                        r.failedIndex = i;
+                        r.error = QStringLiteral("违反表[SALARY_AUDIT_LOG]唯一性约束条件[CONS134219147]");
+                        return r;
+                    }
+                }
+                for (const auto& row : rows)
+                    existing.insert(row.first().toInt());
+                r.succeeded = int(rows.size());
+                return r;
+            }
+        };
+
+        auto makeCtx = [&](ThrowingDamengDb& db, TableTaskResult& out, qint64& nextOrd,
+                           GenerationConflictPolicy policy, bool& prepSupported) {
+            generation::BatchFlushContext ctx;
+            ctx.db = &db;
+            ctx.driver = DatabaseKind::Dameng;
+            ctx.insertPrefix = QStringLiteral("INSERT INTO SALARY_AUDIT_LOG");
+            ctx.headerSql = QStringLiteral("INSERT INTO SALARY_AUDIT_LOG (ID) VALUES ");
+            ctx.preparedBatchSql = QStringLiteral("INSERT INTO SALARY_AUDIT_LOG (ID) VALUES (?)");
+            ctx.insertColumns = QStringList{QStringLiteral("ID")};
+            ctx.inTransaction = true;
+            ctx.singleRowFallbackOnly = true;
+            ctx.preparedBatchSupported = &prepSupported;
+            ctx.conflictPolicy = policy;
+            ctx.maxRowRetries = 3;
+            ctx.outcome = &out;
+            ctx.cancel = &cancel;
+            ctx.nextRetryOrdinal = &nextOrd;
+            ctx.formatSingleRow = [](const QVector<QVariant>& raw, qint64 ord) {
+                generation::PendingGeneratedRow r;
+                r.rowOrdinal = ord;
+                r.rawValues = raw;
+                r.tupleSql = QStringLiteral("(?)");
+                r.boundArgs = raw;
+                return r;
+            };
+            ctx.buildRetryRow = [](qint64 ord) {
+                generation::PendingGeneratedRow r;
+                r.rowOrdinal = ord;
+                r.rawValues = {int(ord)};
+                r.tupleSql = QStringLiteral("(?)");
+                r.boundArgs = {int(ord)};
+                return r;
+            };
+            return ctx;
+        };
+
+        // 1. RegenerateRetry catches thrown DM8 unique violation (including executePreparedBatch throw).
+        {
+            ThrowingDamengDb db;
+            db.throwOnPreparedBatch = true;
+            TableTaskResult out;
+            qint64 nextOrd = 100;
+            bool prepSupported = true;
+            auto ctx = makeCtx(db, out, nextOrd, GenerationConflictPolicy::RegenerateRetry, prepSupported);
+            QVector<generation::PendingGeneratedRow> batch;
+            for (int i = 0; i < 3; ++i) {
+                generation::PendingGeneratedRow r;
+                r.rowOrdinal = i;
+                r.rawValues = {i + 1}; // row 0 collides with existing {1}
+                r.preparedArgs = {i + 1};
+                r.boundArgs = {i + 1};
+                r.tupleSql = QStringLiteral("(?)");
+                batch.append(std::move(r));
+            }
+            generation::flushBatchWithConflictRecovery(ctx, batch);
+            QCOMPARE(out.rows, qint64(3));
+            QVERIFY(out.conflictRetries > 0);
+            QCOMPARE(out.skippedRows, qint64(0));
+            QVERIFY(db.existing.contains(100));
+            QVERIFY(!db.savepointLog.isEmpty());
+        }
+
+        // 2. Skip skips colliding row without aborting.
+        {
+            ThrowingDamengDb db;
+            TableTaskResult out;
+            qint64 nextOrd = 100;
+            bool prepSupported = true;
+            auto ctx = makeCtx(db, out, nextOrd, GenerationConflictPolicy::Skip, prepSupported);
+            QVector<generation::PendingGeneratedRow> batch;
+            for (int i = 0; i < 3; ++i) {
+                generation::PendingGeneratedRow r;
+                r.rowOrdinal = i;
+                r.rawValues = {i + 1};
+                r.preparedArgs = {i + 1};
+                r.boundArgs = {i + 1};
+                r.tupleSql = QStringLiteral("(?)");
+                batch.append(std::move(r));
+            }
+            generation::flushBatchWithConflictRecovery(ctx, batch);
+            QCOMPARE(out.rows, qint64(2));
+            QCOMPARE(out.skippedRows, qint64(1));
+        }
+
+        // 3. Non-unique thrown errors still propagate immediately.
+        {
+            ThrowingDamengDb db;
+            db.throwNonUnique = true;
+            TableTaskResult out;
+            qint64 nextOrd = 100;
+            bool prepSupported = true;
+            auto ctx = makeCtx(db, out, nextOrd, GenerationConflictPolicy::RegenerateRetry, prepSupported);
+            QVector<generation::PendingGeneratedRow> batch;
+            generation::PendingGeneratedRow r;
+            r.rowOrdinal = 0;
+            r.rawValues = {1};
+            r.preparedArgs = {1};
+            r.boundArgs = {1};
+            r.tupleSql = QStringLiteral("(?)");
+            batch.append(std::move(r));
+            bool caught = false;
+            try {
+                generation::flushBatchWithConflictRecovery(ctx, batch);
+            } catch (const std::exception& e) {
+                caught = QString::fromUtf8(e.what()).contains(QStringLiteral("权限不足"));
+            }
+            QVERIFY(caught);
+        }
+
+        // 4. Teradata / Exasol unique-violation error recognition.
+        QVERIFY(isUniqueConstraintViolationError(QStringLiteral("Duplicate unique prime key error in T."), DatabaseKind::Teradata));
+        QVERIFY(isUniqueConstraintViolationError(QStringLiteral("[Teradata] Error 2801: Duplicate unique prime key"), DatabaseKind::Teradata));
+        QVERIFY(isUniqueConstraintViolationError(QStringLiteral("[Teradata] Error 2802: Duplicate row error"), DatabaseKind::Teradata));
+        QVERIFY(isUniqueConstraintViolationError(QStringLiteral("constraint violation - primary key"), DatabaseKind::Exasol));
     }
 };
 

@@ -252,7 +252,19 @@ qint64 querySeriesStartOffset(Database& db,
     ScopedGenerationSavepoint sp(db, profile.driver, QStringLiteral("qg_pre"),
                                  inTransaction && requiresSavepointOnStatementError(profile.driver), cancel);
     const bool spArmed = sp.isArmed();
-    const auto res = db.execute(sql, limits, cancel);
+    QueryResult res;
+    try {
+        res = db.execute(sql, limits, cancel);
+    } catch (const std::exception& e) {
+        if (cancel && cancel->load())
+            res.cancelled = true;
+        else
+            res.error = QString::fromUtf8(e.what());
+    }
+    if (res.cancelled) {
+        sp.rollback();
+        return 1;
+    }
     if (!res.error.isEmpty()) {
         sp.rollback();
         if (!spArmed && inTransaction && requiresSavepointOnStatementError(profile.driver))
@@ -415,7 +427,20 @@ void CompositeUniqueTracker::preloadExistingBaselines(Database& db,
         ScopedGenerationSavepoint sp(db, profile.driver, QStringLiteral("qg_pre"),
                                      inTransaction && requiresSavepointOnStatementError(profile.driver), cancel);
         const bool spArmed = sp.isArmed();
-        const auto res = db.execute(sql, limits, cancel);
+        QueryResult res;
+        try {
+            res = db.execute(sql, limits, cancel);
+        } catch (const std::exception& e) {
+            if (cancel && cancel->load())
+                res.cancelled = true;
+            else
+                res.error = QString::fromUtf8(e.what());
+        }
+        if (res.cancelled) {
+            sp.rollback();
+            baselineIncomplete_ = true;
+            return;
+        }
         if (!res.error.isEmpty()) {
             sp.rollback();
             if (!spArmed && inTransaction && requiresSavepointOnStatementError(profile.driver))

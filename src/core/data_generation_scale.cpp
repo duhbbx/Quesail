@@ -256,8 +256,16 @@ bool tryRunClickHouseTsvBulk(const TurboGenerationContext &ctx,
             appendTsvRowUtf8(payload, projected);
         }
         if (ctx.beginWrite) ctx.beginWrite();
-        const auto res = ctx.db->execute(QString::fromUtf8(payload), {1, 4096, 256},
-                                         ctx.cancel ? *ctx.cancel : cancellation());
+        QueryResult res;
+        try {
+            res = ctx.db->execute(QString::fromUtf8(payload), {1, 4096, 256},
+                                  ctx.cancel ? *ctx.cancel : cancellation());
+        } catch (const std::exception &ex) {
+            if (ctx.cancel && (*ctx.cancel)->load())
+                return true;
+            outError = QString::fromUtf8(ex.what());
+            return false;
+        }
         if (res.cancelled)
             return true;
         if (!res.error.isEmpty()) {
@@ -334,7 +342,15 @@ bool tryRunNativeBulkIngest(Database &db,
             }
             return true;
         };
-        res = bulk->ingestRowBatches(req, producer, cancel);
+        try {
+            res = bulk->ingestRowBatches(req, producer, cancel);
+        } catch (const std::exception &ex) {
+            res.supported = true;
+            if (cancel && cancel->load())
+                res.cancelled = true;
+            else
+                res.error = QString::fromUtf8(ex.what());
+        }
     } else {
         constexpr int kTargetChunkBytes = 512 * 1024;
         auto producer = [&]() -> QByteArray {
@@ -367,7 +383,15 @@ bool tryRunNativeBulkIngest(Database &db,
             }
             return chunk;
         };
-        res = bulk->ingestCsvStream(req, producer, cancel);
+        try {
+            res = bulk->ingestCsvStream(req, producer, cancel);
+        } catch (const std::exception &ex) {
+            res.supported = true;
+            if (cancel && cancel->load())
+                res.cancelled = true;
+            else
+                res.error = QString::fromUtf8(ex.what());
+        }
     }
 
     if (!res.supported)
@@ -557,7 +581,8 @@ TurboGenerationResult tryRunTurboGeneration(
     const bool abortsTxOnError = ctx.inTransaction && requiresSavepointOnStatementError(ctx.driver);
     const bool allowUnregisteredSavepoint = ctx.inTransaction && !EngineRegistry::instance().contains(ctx.driver);
 
-    const bool canPushdown = !ctx.hasForeignRule && !ctx.hasSelfReference;
+    const bool canPushdown = !ctx.hasForeignRule && !ctx.hasSelfReference &&
+                             (ctx.engineMode == GenerationEngineMode::ServerPushdown || !ctx.hasDynamicSequenceRule);
     const bool wantsPushdown = ctx.engineMode == GenerationEngineMode::ServerPushdown ||
                                (ctx.engineMode == GenerationEngineMode::Auto && ctx.totalRows >= 5000);
     if (wantsPushdown && canPushdown) {
@@ -653,16 +678,25 @@ TurboGenerationResult tryRunTurboGeneration(
                                                    emitProgress(cur);
                                                },
                                                shardInserted, shardLabel, shardErr);
+                    const bool canRetryUniqueViaFallback =
+                        ctx.engineMode != GenerationEngineMode::StreamingBulk &&
+                        shardInserted == 0 &&
+                        runShardFallback &&
+                        isUniqueConstraintViolationError(shardErr, ctx.driver);
                     if (usedBulk) {
-                        if (!shardErr.isEmpty())
+                        if (!shardErr.isEmpty() && !canRetryUniqueViaFallback)
                             throw std::runtime_error(shardErr.toStdString());
-                        totalInserted.fetch_add(shardInserted);
-                        std::lock_guard<std::mutex> lk(errMu);
-                        if (engineLabel.isEmpty()) engineLabel = shardLabel;
+                        if (!canRetryUniqueViaFallback) {
+                            totalInserted.fetch_add(shardInserted);
+                            std::lock_guard<std::mutex> lk(errMu);
+                            if (engineLabel.isEmpty()) engineLabel = shardLabel;
+                        }
                     } else if (shouldAbortTurboFallbackOnError(ctx.engineMode, GenerationEngineMode::StreamingBulk,
-                                                               false, shardInserted, false, false, shardErr)) {
+                                                               false, shardInserted, false, false, shardErr) &&
+                               !canRetryUniqueViaFallback) {
                         throw std::runtime_error(shardErr.toStdString());
-                    } else if (runShardFallback) {
+                    }
+                    if ((!usedBulk || canRetryUniqueViaFallback) && runShardFallback) {
                         qint64 fallbackInserted = 0;
                         runShardFallback(*ctx.profile, *ctx.table, start, count,
                                          ctx.seed ^ quint64(w + 1) * Q_UINT64_C(0x9E3779B9),
