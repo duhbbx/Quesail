@@ -365,6 +365,8 @@ struct MigrationTaskReport {
     QVector<MigrationObjectResult> objects;
     QVector<MigrationErrorRecord> errors;
     QVector<PreCheckItem> preChecks;
+    SourceDatabasePortrait sourcePortrait;
+    TargetDatabasePortrait targetPortrait;
     PostMigrationVerification verification;
     QString aiHealthSummary;
     QStringList aiResidualRisks;

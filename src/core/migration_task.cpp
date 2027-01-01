@@ -897,6 +897,10 @@ QJsonObject reportToJson(const MigrationTaskReport &report) {
     obj.insert(QStringLiteral("errors"), errorsArr);
 
     obj.insert(QStringLiteral("preChecks"), preChecksToJson(report.preChecks));
+    if (report.sourcePortrait.databaseKind != DatabaseKind::Unknown)
+        obj.insert(QStringLiteral("sourcePortrait"), sourcePortraitToJson(report.sourcePortrait));
+    if (report.targetPortrait.databaseKind != DatabaseKind::Unknown)
+        obj.insert(QStringLiteral("targetPortrait"), targetPortraitToJson(report.targetPortrait));
     obj.insert(QStringLiteral("verification"), verificationToJson(report.verification));
     if (!report.aiHealthSummary.trimmed().isEmpty())
         obj.insert(QStringLiteral("aiHealthSummary"), report.aiHealthSummary);
@@ -992,6 +996,10 @@ MigrationTaskReport reportFromJson(const QJsonObject &obj) {
     }
 
     report.preChecks = preChecksFromJson(obj.value(QStringLiteral("preChecks")).toArray());
+    if (obj.contains(QStringLiteral("sourcePortrait")))
+        report.sourcePortrait = sourcePortraitFromJson(obj.value(QStringLiteral("sourcePortrait")).toObject());
+    if (obj.contains(QStringLiteral("targetPortrait")))
+        report.targetPortrait = targetPortraitFromJson(obj.value(QStringLiteral("targetPortrait")).toObject());
     report.verification = verificationFromJson(obj.value(QStringLiteral("verification")).toObject());
     report.aiHealthSummary = obj.value(QStringLiteral("aiHealthSummary")).toString();
     report.aiResidualRisks = stringListFromJsonArray(obj.value(QStringLiteral("aiResidualRisks")).toArray());
@@ -1320,6 +1328,12 @@ bool loadMigrationTask(const QString &taskDir, const QString &taskId, MigrationT
     else
         out.lengthPolicy = out.options.lengthPolicy;
     out.report = reportFromJson(root.value(QStringLiteral("report")).toObject());
+    if (out.report.sourcePortrait.databaseKind == DatabaseKind::Unknown &&
+        out.sourcePortrait.databaseKind != DatabaseKind::Unknown)
+        out.report.sourcePortrait = out.sourcePortrait;
+    if (out.report.targetPortrait.databaseKind == DatabaseKind::Unknown &&
+        out.targetPortrait.databaseKind != DatabaseKind::Unknown)
+        out.report.targetPortrait = out.targetPortrait;
 
     for (const QJsonValue &val : root.value(QStringLiteral("logs")).toArray())
         out.logs.append(logEntryFromJson(val.toObject()));

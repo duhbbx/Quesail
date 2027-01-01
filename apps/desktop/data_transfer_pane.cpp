@@ -908,6 +908,12 @@ void DataTransferPane::triggerWebhookNotificationIfNeeded(const quesail::Migrati
 // ============================================================================
 void DataTransferPane::populateResultViews(const quesail::MigrationTaskReport &report, bool selectOverviewTab) {
     lastReport_ = report;
+    if (lastReport_.sourcePortrait.databaseKind == quesail::DatabaseKind::Unknown &&
+        currentPortrait_.databaseKind != quesail::DatabaseKind::Unknown)
+        lastReport_.sourcePortrait = currentPortrait_;
+    if (lastReport_.targetPortrait.databaseKind == quesail::DatabaseKind::Unknown &&
+        currentTargetPortrait_.databaseKind != quesail::DatabaseKind::Unknown)
+        lastReport_.targetPortrait = currentTargetPortrait_;
 
     int okCount = 0, failCount = 0, warnCount = 0, skipCount = 0;
     for (const auto &obj : lastReport_.objects) {
@@ -1211,71 +1217,57 @@ void DataTransferPane::applyReportFilters() {
                              reportSearchInput_->text());
 }
 
+static QString prepareReportHtml(quesail::MigrationTaskReport &rep,
+                                 const quesail::SourceDatabasePortrait &srcP,
+                                 const quesail::TargetDatabasePortrait &dstP) {
+    if (rep.sourcePortrait.databaseKind == quesail::DatabaseKind::Unknown && srcP.databaseKind != quesail::DatabaseKind::Unknown)
+        rep.sourcePortrait = srcP;
+    if (rep.targetPortrait.databaseKind == quesail::DatabaseKind::Unknown && dstP.databaseKind != quesail::DatabaseKind::Unknown)
+        rep.targetPortrait = dstP;
+    return quesail::renderMigrationReportHtml(rep);
+}
+
 void DataTransferPane::exportMigrationHtmlReport() {
     const auto dstOpt = findProfile(currentProfileId(Side::Target));
-    const quesail::ui::ExportContext ctx = dstOpt
-                                               ? quesail::ui::exportContext(*dstOpt, dstOpt->database, selectedTargetSchema())
-                                               : quesail::ui::ExportContext{};
-    const QString path = quesail::ui::chooseExportFile(
-        this, QStringLiteral("导出跨库迁移分析报告 HTML"), ctx,
-        QStringLiteral("迁移分析报告"), QStringLiteral("HTML 报告 (*.html)"));
-    if (path.isEmpty())
-        return;
-
+    const auto ctx = dstOpt ? quesail::ui::exportContext(*dstOpt, dstOpt->database, selectedTargetSchema()) : quesail::ui::ExportContext{};
+    const QString path = quesail::ui::chooseExportFile(this, QStringLiteral("导出跨库迁移分析报告 HTML"), ctx, QStringLiteral("迁移分析报告"), QStringLiteral("HTML 报告 (*.html)"));
+    if (path.isEmpty()) return;
     ensureOfflineAiSummaryOnReport();
-    const QString html = quesail::renderMigrationReportHtml(lastReport_);
+    const QByteArray bytes = prepareReportHtml(lastReport_, currentPortrait_, currentTargetPortrait_).toUtf8();
     QSaveFile file(path);
-    const QByteArray bytes = html.toUtf8();
     if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
         quesail::ui::MessageDialog::warning(this, QStringLiteral("导出报告失败"), file.errorString());
         return;
     }
-    quesail::ui::MessageDialog::information(this, QStringLiteral("导出报告成功"),
-                                            quesail::trText(QStringLiteral("迁移分析 HTML 报告已导出至：\n%1")).arg(path));
+    quesail::ui::MessageDialog::information(this, QStringLiteral("导出报告成功"), quesail::trText(QStringLiteral("迁移分析 HTML 报告已导出至：\n%1")).arg(path));
 }
 
 void DataTransferPane::exportMigrationPdfReport() {
     const auto dstOpt = findProfile(currentProfileId(Side::Target));
-    const quesail::ui::ExportContext ctx = dstOpt
-                                               ? quesail::ui::exportContext(*dstOpt, dstOpt->database, selectedTargetSchema())
-                                               : quesail::ui::ExportContext{};
-    const QString path = quesail::ui::chooseExportFile(
-        this, QStringLiteral("导出跨库迁移总结报告 PDF"), ctx,
-        QStringLiteral("迁移报告"), QStringLiteral("PDF 文档 (*.pdf)"));
-    if (path.isEmpty())
-        return;
-
+    const auto ctx = dstOpt ? quesail::ui::exportContext(*dstOpt, dstOpt->database, selectedTargetSchema()) : quesail::ui::ExportContext{};
+    const QString path = quesail::ui::chooseExportFile(this, QStringLiteral("导出跨库迁移总结报告 PDF"), ctx, QStringLiteral("迁移报告"), QStringLiteral("PDF 文档 (*.pdf)"));
+    if (path.isEmpty()) return;
     ensureOfflineAiSummaryOnReport();
-    const QString html = quesail::renderMigrationReportHtml(lastReport_);
     QString err;
-    if (!quesail::ui::exportHtmlReportToPdf(html, path, QStringLiteral("跨库迁移任务报告"), &err)) {
+    if (!quesail::ui::exportHtmlReportToPdf(prepareReportHtml(lastReport_, currentPortrait_, currentTargetPortrait_), path, QStringLiteral("跨库迁移任务报告"), &err)) {
         quesail::ui::MessageDialog::warning(this, QStringLiteral("导出报告失败"), err);
         return;
     }
-    quesail::ui::MessageDialog::information(this, QStringLiteral("导出报告成功"),
-                                            quesail::trText(QStringLiteral("迁移报告已导出至：\n%1")).arg(path));
+    quesail::ui::MessageDialog::information(this, QStringLiteral("导出报告成功"), quesail::trText(QStringLiteral("迁移报告已导出至：\n%1")).arg(path));
 }
 
 void DataTransferPane::exportMigrationDocxReport() {
     const auto dstOpt = findProfile(currentProfileId(Side::Target));
-    const quesail::ui::ExportContext ctx = dstOpt
-                                               ? quesail::ui::exportContext(*dstOpt, dstOpt->database, selectedTargetSchema())
-                                               : quesail::ui::ExportContext{};
-    const QString path = quesail::ui::chooseExportFile(
-        this, QStringLiteral("导出跨库迁移总结报告 Word"), ctx,
-        QStringLiteral("迁移报告"), QStringLiteral("Word 文档 (*.docx)"));
-    if (path.isEmpty())
-        return;
-
+    const auto ctx = dstOpt ? quesail::ui::exportContext(*dstOpt, dstOpt->database, selectedTargetSchema()) : quesail::ui::ExportContext{};
+    const QString path = quesail::ui::chooseExportFile(this, QStringLiteral("导出跨库迁移总结报告 Word"), ctx, QStringLiteral("迁移报告"), QStringLiteral("Word 文档 (*.docx)"));
+    if (path.isEmpty()) return;
     ensureOfflineAiSummaryOnReport();
-    const QString html = quesail::renderMigrationReportHtml(lastReport_);
     QString err;
-    if (!quesail::ui::exportHtmlReportToDocx(html, path, QStringLiteral("跨库迁移任务报告"), &err)) {
+    if (!quesail::ui::exportHtmlReportToDocx(prepareReportHtml(lastReport_, currentPortrait_, currentTargetPortrait_), path, QStringLiteral("跨库迁移任务报告"), &err)) {
         quesail::ui::MessageDialog::warning(this, QStringLiteral("导出 Word 报告失败"), err);
         return;
     }
-    quesail::ui::MessageDialog::information(this, QStringLiteral("导出报告成功"),
-                                            quesail::trText(QStringLiteral("迁移 Word 报告已导出至：\n%1")).arg(path));
+    quesail::ui::MessageDialog::information(this, QStringLiteral("导出报告成功"), quesail::trText(QStringLiteral("迁移 Word 报告已导出至：\n%1")).arg(path));
 }
 
 void DataTransferPane::exportMigrationCsvReport() {

@@ -19,6 +19,7 @@ set(quesail_migration_sources
     src/core/migration_engine_exec.cpp
     src/core/migration_engine_sql.cpp
     src/core/migration_engine_verify.cpp
+    src/core/migration_report_html.cpp
     src/core/migration_ir.cpp
     src/core/migration_partition.cpp
     src/core/migration_memory.cpp

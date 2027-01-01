@@ -1825,6 +1825,158 @@ private slots:
             QVERIFY(!prop.failureDetail.isEmpty());
         }
     }
+
+    void migrationReportHtmlSidebarAndPortraits() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        quesail::MigrationTaskReport report;
+        report.taskId = QStringLiteral("task_sidebar_portrait");
+        report.sourceName = QStringLiteral("src_mysql");
+        report.targetName = QStringLiteral("dst_opengauss");
+        report.sourceDriver = quesail::DatabaseKind::MySQL;
+        report.targetDriver = quesail::DatabaseKind::OpenGauss;
+        report.sourceVersion = QStringLiteral("8.4.11");
+        report.targetVersion = QStringLiteral("5.0.0");
+        report.startedAt = QStringLiteral("2027-01-02T07:00:00");
+        report.finishedAt = QStringLiteral("2027-01-02T07:01:00");
+        report.elapsedMs = 60000;
+        report.modeSummary = QStringLiteral("结构 + 数据");
+        report.totalMigratedRows = 1200;
+        report.sourceTotalBytes = 1048576;
+        report.targetTotalBytes = 1310720;
+
+        quesail::SourceDatabasePortrait sp;
+        sp.databaseKind = quesail::DatabaseKind::MySQL;
+        sp.version = QStringLiteral("8.4.11");
+        sp.charset = QStringLiteral("utf8mb4");
+        sp.collation = QStringLiteral("utf8mb4_0900_ai_ci");
+        sp.instanceName = QStringLiteral("mysql-prod-01");
+        sp.totalEstimatedRows = 1200;
+        sp.totalEstimatedBytes = 1048576;
+        sp.objectCounts.insert(quesail::MigrationObjectKind::Table, 2);
+        sp.schemas.append(quesail::MigrationSchemaSummary{QStringLiteral("shop"), 2, 2, 1048576, true});
+        quesail::SourceTablePortrait bigTbl;
+        bigTbl.schema = QStringLiteral("shop");
+        bigTbl.name = QStringLiteral("orders");
+        bigTbl.rowCount = 1000;
+        bigTbl.sizeBytes = 900000;
+        bigTbl.hasLob = true;
+        bigTbl.hasPrimaryKey = false;
+        bigTbl.lobColumns = QStringList{QStringLiteral("payload")};
+        sp.topLargestTables.append(bigTbl);
+        sp.lobTables.append(bigTbl);
+        sp.noPrimaryKeyTables.append(bigTbl);
+        quesail::CircularDependencyCycle cyc;
+        cyc.tables = QStringList{QStringLiteral("orders"), QStringLiteral("payments"), QStringLiteral("orders")};
+        sp.circularFkTables.append(cyc);
+        quesail::CompatibilityRiskItem risk;
+        risk.schema = QStringLiteral("shop");
+        risk.objectName = QStringLiteral("orders");
+        risk.kind = quesail::MigrationObjectKind::Table;
+        risk.riskCategory = QStringLiteral("字段类型");
+        risk.detail = QStringLiteral("TINYINT(1) 映射 BOOLEAN");
+        risk.recommendedHandling = QStringLiteral("自动转换");
+        sp.compatibilityRisks.append(risk);
+        report.sourcePortrait = sp;
+
+        quesail::TargetDatabasePortrait tp;
+        tp.databaseKind = quesail::DatabaseKind::OpenGauss;
+        tp.version = QStringLiteral("5.0.0");
+        tp.schemaName = QStringLiteral("public");
+        tp.exists = true;
+        tp.existingObjectCount = 3;
+        tp.existingObjects = QStringList{QStringLiteral("legacy_a"), QStringLiteral("legacy_b"), QStringLiteral("legacy_c")};
+        tp.charset = QStringLiteral("UTF8");
+        tp.collation = QStringLiteral("en_US.UTF-8");
+        tp.availableBytes = 1073741824LL;
+        tp.tablespaceCapacityBytes = 2147483648LL;
+        tp.indexOverheadFactor = 1.3;
+        tp.sourceEstimatedBytes = 1048576;
+        tp.estimatedRequiredBytes = 1363148;
+        tp.spaceStatus = QStringLiteral("充足");
+        tp.detail = QStringLiteral("目标库连接正常，可写权限通过");
+        report.targetPortrait = tp;
+
+        quesail::PreCheckItem chk;
+        chk.id = QStringLiteral("chk_space");
+        chk.category = QStringLiteral("容量");
+        chk.title = QStringLiteral("目标磁盘空间");
+        chk.summary = QStringLiteral("可用空间充足");
+        chk.severity = quesail::PreCheckSeverity::Pass;
+        report.preChecks.append(chk);
+
+        quesail::MigrationObjectResult obj;
+        obj.schema = QStringLiteral("shop");
+        obj.objectName = QStringLiteral("orders");
+        obj.targetName = QStringLiteral("orders");
+        obj.kind = quesail::MigrationObjectKind::Table;
+        obj.stageOrder = 2;
+        obj.status = QStringLiteral("success");
+        obj.sourceRows = 1000;
+        obj.migratedRows = 1000;
+        obj.targetRows = 1000;
+        obj.elapsedMs = 1500;
+        report.objects.append(obj);
+
+        const QString html = quesail::renderMigrationReportHtml(report);
+        QVERIFY(html.contains(QStringLiteral("<aside class=\"report-sidebar\"")));
+        QVERIFY(html.contains(QStringLiteral("<nav class=\"sidebar-nav\"")));
+        QVERIFY(html.contains(QStringLiteral("@media print")));
+        for (const char *secId : {"sec-overview", "sec-source-portrait", "sec-target-portrait", "sec-phases", "sec-objects"}) {
+            QVERIFY2(html.contains(QStringLiteral("href=\"#%1\"").arg(QLatin1String(secId))), secId);
+            QVERIFY2(html.contains(QStringLiteral("id=\"%1\"").arg(QLatin1String(secId))), secId);
+        }
+        QVERIFY(html.contains(QStringLiteral("mysql-prod-01")));
+        QVERIFY(html.contains(QStringLiteral("utf8mb4")));
+        QVERIFY(html.contains(QStringLiteral("TINYINT(1)")));
+        QVERIFY(html.contains(QStringLiteral("legacy_a")));
+        QVERIFY(html.contains(QStringLiteral("与源库字符集不同")));
+        QVERIFY(html.contains(QStringLiteral("目标库连接正常，可写权限通过")));
+        QVERIFY(html.contains(QStringLiteral("迁移前检查摘要")));
+
+        // Persistence round-trip & legacy backfill
+        quesail::MigrationTaskRecord rec;
+        rec.taskId = report.taskId;
+        rec.title = QStringLiteral("sidebar portrait test");
+        rec.report = report;
+        QString err;
+        QVERIFY2(quesail::saveMigrationTask(dir.path(), rec, &err), qPrintable(err));
+        quesail::MigrationTaskRecord loaded;
+        QVERIFY(quesail::loadMigrationTask(dir.path(), rec.taskId, loaded));
+        QCOMPARE(loaded.report.sourcePortrait.instanceName, QStringLiteral("mysql-prod-01"));
+        QCOMPARE(loaded.report.targetPortrait.existingObjectCount, 3);
+
+        quesail::MigrationTaskRecord legacy;
+        legacy.taskId = QStringLiteral("task_legacy_backfill");
+        legacy.title = QStringLiteral("legacy");
+        legacy.sourcePortrait = sp;
+        legacy.targetPortrait = tp;
+        QVERIFY2(quesail::saveMigrationTask(dir.path(), legacy, &err), qPrintable(err));
+        quesail::MigrationTaskRecord loadedLegacy;
+        QVERIFY(quesail::loadMigrationTask(dir.path(), legacy.taskId, loadedLegacy));
+        QCOMPARE(loadedLegacy.report.sourcePortrait.instanceName, QStringLiteral("mysql-prod-01"));
+        QCOMPARE(loadedLegacy.report.targetPortrait.schemaName, QStringLiteral("public"));
+
+        // PDF & DOCX sanitization check
+        const QString pdfPath = dir.filePath(QStringLiteral("portrait.pdf"));
+        QVERIFY2(quesail::ui::exportHtmlReportToPdf(html, pdfPath, QStringLiteral("PortraitReport"), &err), qPrintable(err));
+        QFile pdfFile(pdfPath);
+        QVERIFY(pdfFile.open(QIODevice::ReadOnly));
+        QVERIFY(pdfFile.readAll().startsWith("%PDF-"));
+
+        const QString docxPath = dir.filePath(QStringLiteral("portrait.docx"));
+        QVERIFY2(quesail::ui::exportHtmlReportToDocx(html, docxPath, QStringLiteral("PortraitReport"), &err), qPrintable(err));
+        QProcess unzipDoc;
+        unzipDoc.start(QStringLiteral("unzip"), {QStringLiteral("-p"), docxPath, QStringLiteral("word/document.xml")});
+        if (unzipDoc.waitForFinished(5000) && unzipDoc.exitCode() == 0) {
+            const QString xml = QString::fromUtf8(unzipDoc.readAllStandardOutput());
+            QVERIFY(xml.contains(QStringLiteral("源库画像")));
+            QVERIFY(xml.contains(QStringLiteral("目标库概况")));
+            QVERIFY(!xml.contains(QStringLiteral("IntersectionObserver")));
+            QVERIFY(!xml.contains(QStringLiteral("目录导航")));
+        }
+    }
 };
 
 QTEST_MAIN(MigrationAgentTest)

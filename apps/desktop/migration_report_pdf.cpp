@@ -225,8 +225,80 @@ QString stripeDataTables(const QString &html) {
     return out;
 }
 
+QString stripElementBlock(const QString &html, const QString &tagName, const QString &requiredAttr = {}) {
+    QString out;
+    out.reserve(html.size());
+    const QString openPrefix = QStringLiteral("<") + tagName;
+    const QString closeTag = QStringLiteral("</") + tagName + QStringLiteral(">");
+    int pos = 0;
+    while (pos < html.size()) {
+        const int start = html.indexOf(openPrefix, pos, Qt::CaseInsensitive);
+        if (start < 0) {
+            out += html.mid(pos);
+            break;
+        }
+        const int nextChPos = start + openPrefix.size();
+        if (nextChPos < html.size()) {
+            const QChar nc = html.at(nextChPos);
+            if (nc.isLetterOrNumber() || nc == QLatin1Char('-') || nc == QLatin1Char('_')) {
+                out += html.mid(pos, nextChPos - pos);
+                pos = nextChPos;
+                continue;
+            }
+        }
+        const int tagEnd = html.indexOf(QLatin1Char('>'), start);
+        if (tagEnd < 0) {
+            out += html.mid(pos);
+            break;
+        }
+        const QString openTag = html.mid(start, tagEnd - start + 1);
+        if (!requiredAttr.isEmpty() && !openTag.contains(requiredAttr, Qt::CaseInsensitive)) {
+            out += html.mid(pos, tagEnd + 1 - pos);
+            pos = tagEnd + 1;
+            continue;
+        }
+        out += html.mid(pos, start - pos);
+        int depth = 1;
+        int scan = tagEnd + 1;
+        int endPos = -1;
+        while (scan < html.size() && depth > 0) {
+            const int nOpen = html.indexOf(openPrefix, scan, Qt::CaseInsensitive);
+            const int nClose = html.indexOf(closeTag, scan, Qt::CaseInsensitive);
+            if (nClose < 0)
+                break;
+            if (nOpen >= 0 && nOpen < nClose) {
+                const int acPos = nOpen + openPrefix.size();
+                if (acPos < html.size() &&
+                    (html.at(acPos).isLetterOrNumber() || html.at(acPos) == QLatin1Char('-') || html.at(acPos) == QLatin1Char('_'))) {
+                    scan = acPos;
+                    continue;
+                }
+                ++depth;
+                scan = acPos;
+            } else {
+                --depth;
+                if (depth == 0)
+                    endPos = nClose + closeTag.size();
+                scan = nClose + closeTag.size();
+            }
+        }
+        pos = (endPos >= 0) ? endPos : html.size();
+    }
+    return out;
+}
+
+QString stripNonPrintBlocks(QString html) {
+    html = stripElementBlock(html, QStringLiteral("script"));
+    html = stripElementBlock(html, QStringLiteral("aside"));
+    html = stripElementBlock(html, QStringLiteral("nav"));
+    html = stripElementBlock(html, QStringLiteral("button"));
+    html = stripElementBlock(html, QStringLiteral("div"), QStringLiteral("sidebar-toggle-bar"));
+    return html;
+}
+
 QString prepareReportHtmlForPrint(const QString &rawHtml) {
-    QString html = convertFlexGridsToKpiTables(rawHtml);
+    QString html = stripNonPrintBlocks(rawHtml);
+    html = convertFlexGridsToKpiTables(html);
     html = stripeDataTables(html);
 
     const QString printCss = QStringLiteral(
