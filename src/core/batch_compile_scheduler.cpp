@@ -458,7 +458,7 @@ QVector<BatchCompileDependencyEdge> loadBatchCompileDependencies(
     if (schemas.isEmpty())
         return edges;
 
-    const QueryLimits limits{8192, 65536, 4 * 1024 * 1024};
+    const QueryLimits limits{8192, 4 * 1024 * 1024, 65536};
 
     if (usesOracleSql(driver) || driver == K::Dameng || driver == K::YashanDb) {
         const QString table = (driver == K::YashanDb)

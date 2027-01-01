@@ -296,14 +296,23 @@ QString qualifiedName(const SourceDefinition &def, DatabaseKind driver) {
     const QString schema = def.node.schema.trimmed();
     const QString name = def.node.object.trimmed().isEmpty() ? def.node.name.trimmed()
                                                              : def.node.object.trimmed();
-    if (isPostgresFamily(driver)) {
-        if (schema.isEmpty())
-            return quotePgIdentIfNeeded(name);
-        return quotePgIdentIfNeeded(schema) + QLatin1Char('.') + quotePgIdentIfNeeded(name);
-    }
+    auto quoteSegments = [&](const QString &raw) {
+        const QStringList parts = raw.split(QLatin1Char('.'), Qt::SkipEmptyParts);
+        QStringList quoted;
+        for (int i = 0; i < int(parts.size()); ++i) {
+            quoted.append(isPostgresFamily(driver)
+                              ? quotePgIdentIfNeeded(parts.at(i).trimmed())
+                              : quoteOracleIdentIfNeeded(parts.at(i).trimmed()));
+        }
+        return quoted.join(QLatin1Char('.'));
+    };
+    const QString qObj = quoteSegments(name);
     if (schema.isEmpty())
-        return quoteOracleIdentIfNeeded(name);
-    return quoteOracleIdentIfNeeded(schema) + QLatin1Char('.') + quoteOracleIdentIfNeeded(name);
+        return qObj;
+    const QString qSchema = isPostgresFamily(driver)
+                                ? quotePgIdentIfNeeded(schema)
+                                : quoteOracleIdentIfNeeded(schema);
+    return qSchema + QLatin1Char('.') + qObj;
 }
 
 QString linePreviewAt(const QStringList &srcLines, int oneBasedLine) {
@@ -564,7 +573,11 @@ QString generateRoutineTestBlock(const SourceDefinition &def,
                 declLines.append(QStringLiteral("  %1 %2;").arg(vName, vType));
                 if (p.isRefCursor) {
                     hasRefCursor = true;
-                    outLines.append(quesail::trText(QStringLiteral("  -- REF CURSOR: %1 (请在结果页签查看)")).arg(vName));
+                    if (driver == DatabaseKind::Oracle || driver == DatabaseKind::OceanBaseOracle) {
+                        outLines.append(QStringLiteral("  IF %1 IS NOT NULL AND %1%ISOPEN THEN DBMS_SQL.RETURN_RESULT(%1); END IF;").arg(vName));
+                    } else {
+                        outLines.append(quesail::trText(QStringLiteral("  -- REF CURSOR: %1 (请在结果页签查看)")).arg(vName));
+                    }
                 } else if (enableDbmsOutput) {
                     outLines.append(QStringLiteral("  DBMS_OUTPUT.PUT_LINE('%1 = ' || TO_CHAR(%2));")
                                         .arg(p.name, vName));
@@ -582,7 +595,11 @@ QString generateRoutineTestBlock(const SourceDefinition &def,
                 p.direction == RoutineParamDirection::InOut) {
                 if (p.isRefCursor) {
                     hasRefCursor = true;
-                    outLines.append(quesail::trText(QStringLiteral("  -- REF CURSOR: %1 (可在结果页签查看)")).arg(p.name));
+                    if (driver == DatabaseKind::Oracle || driver == DatabaseKind::OceanBaseOracle) {
+                        outLines.append(QStringLiteral("  IF %1 IS NOT NULL AND %1%ISOPEN THEN DBMS_SQL.RETURN_RESULT(%1); END IF;").arg(vName));
+                    } else {
+                        outLines.append(quesail::trText(QStringLiteral("  -- REF CURSOR: %1 (可在结果页签查看)")).arg(p.name));
+                    }
                 } else if (enableDbmsOutput) {
                     outLines.append(QStringLiteral("  DBMS_OUTPUT.PUT_LINE('%1 = ' || TO_CHAR(%2));")
                                         .arg(p.name, vName));
@@ -790,8 +807,12 @@ QString buildOracleDamengProfilerQuerySql(const QString &runComment,
         "WHERE r.run_comment = %1 AND d.total_occur > 0")
                       .arg(escapeSqlLiteral(runComment));
     if (!unitName.trimmed().isEmpty()) {
+        QString targetUnit = unitName.trimmed();
+        const int dot = targetUnit.indexOf(QLatin1Char('.'));
+        if (dot > 0)
+            targetUnit = targetUnit.left(dot).trimmed();
         sql += QStringLiteral(" AND UPPER(u.unit_name) = UPPER(%1)")
-                   .arg(escapeSqlLiteral(unitName.trimmed()));
+                   .arg(escapeSqlLiteral(targetUnit));
     }
     sql += QStringLiteral(" ORDER BY d.total_time DESC, d.line# ASC");
     return sql;
@@ -1034,6 +1055,24 @@ RoutineTestRunResult executeRoutineTestRun(Database &db,
         return res;
     }
 
+    auto parseOutParamsFromOutput = [](RoutineTestRunResult &out) {
+        for (int i = 0; i < int(out.dbmsOutputLines.size()); ++i) {
+            const QString line = out.dbmsOutputLines.at(i).trimmed();
+            const int eq = line.indexOf(QStringLiteral(" = "));
+            if (eq <= 0) continue;
+            const QString key = line.left(eq).trimmed();
+            const QString val = line.mid(eq + 3);
+            for (int p = 0; p < int(out.outParams.size()); ++p) {
+                auto &ps = out.outParams[p];
+                if (ps.isRefCursor || ps.direction == RoutineParamDirection::In) continue;
+                if (ps.name.compare(key, Qt::CaseInsensitive) == 0) {
+                    ps.value = val;
+                    ps.isNull = val.isEmpty();
+                }
+            }
+        }
+    };
+
     if (isOracleFamily(profile.driver) && req.enableProfiler) {
         const QString runComment = req.runComment.trimmed().isEmpty()
                                        ? QStringLiteral("quesail_%1_%2")
@@ -1069,6 +1108,7 @@ RoutineTestRunResult executeRoutineTestRun(Database &db,
             auto rep = parseOracleDamengProfilerResult(profRes, req.definition.sql, unitName, profile.driver);
             rep.rawProfilerSql = profSql;
             res.profile = rep;
+            parseOutParamsFromOutput(res);
             return res;
         }
         // Fallback: run without profiler wrapping and attach helpful guidance
@@ -1087,6 +1127,7 @@ RoutineTestRunResult executeRoutineTestRun(Database &db,
         res.succeeded = true;
         if (!run.columns.isEmpty())
             res.refCursorTables.append({trText(QStringLiteral("游标 1")), run});
+        parseOutParamsFromOutput(res);
         RoutineProfileReport rep;
         rep.unitName = unitName;
         rep.driver = profile.driver;
@@ -1118,6 +1159,7 @@ RoutineTestRunResult executeRoutineTestRun(Database &db,
             res.refCursorTables.append(
                 {trText(QStringLiteral("结果 %1")).arg(i + 2), run.moreResults.at(i)});
     }
+    parseOutParamsFromOutput(res);
     return res;
 }
 

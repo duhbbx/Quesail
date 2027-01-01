@@ -24,6 +24,7 @@ set(quesail_migration_sources
     src/core/migration_partition.cpp
     src/core/migration_memory.cpp
     src/core/migration_task.cpp
+    src/core/migration_rollback.cpp
     src/core/migration_runtime.cpp
 )
 

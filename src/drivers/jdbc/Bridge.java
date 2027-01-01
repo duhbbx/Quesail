@@ -1431,12 +1431,28 @@ public final class Bridge {
                     return;
                 }
                 int remaining = maxBytes;
+                int ora17283Retries = 0;
                 while (executionError.isEmpty() && results.size() < (warnings ? 63 : 64)) {
                     request.checkCancelled();
                     Part result;
                     if (hasRows) {
-                        try (ResultSet rows = statement.getResultSet()) {
-                            result = collect(request, rows, maxRows, remaining, maxCell);
+                        ResultSet rows;
+                        try {
+                            rows = statement.getResultSet();
+                        } catch (SQLException rsError) {
+                            if (rsError.getErrorCode() == 17283 && ora17283Retries++ == 0) {
+                                try {
+                                    hasRows = statement.getMoreResults(Statement.CLOSE_CURRENT_RESULT);
+                                } catch (SQLFeatureNotSupportedException unsupported) {
+                                    break;
+                                }
+                                if (!hasRows && statement.getUpdateCount() == -1) break;
+                                continue;
+                            }
+                            throw rsError;
+                        }
+                        try (ResultSet activeRows = rows) {
+                            result = collect(request, activeRows, maxRows, remaining, maxCell);
                         }
                     } else {
                         long affected = statement.getUpdateCount();

@@ -271,6 +271,7 @@ set(quesail_desktop_transfer_sources
     apps/desktop/data_transfer_pages.cpp
     apps/desktop/data_transfer_pane.cpp
     apps/desktop/data_transfer_preview.cpp
+    apps/desktop/data_transfer_rollback.cpp
     apps/desktop/file_analytics_pane.cpp
     apps/desktop/migration_copilot_panel.cpp
     apps/desktop/migration_report_dashboard.cpp

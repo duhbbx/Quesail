@@ -488,6 +488,20 @@ void OpsScriptAndRoutineProfilerTest::dbmsProfilerAndPostgresDeltaAndExports() {
         before, before, src, QStringLiteral("fn_a"), DatabaseKind::PostgreSQL);
     QVERIFY(!pgDisabled.available);
     QVERIFY(pgDisabled.guidance.contains(QStringLiteral("track_functions")));
+
+    // Oracle package member quoting, DBMS_SQL.RETURN_RESULT, and profiler unit extraction
+    SourceDefinition pkgDef;
+    pkgDef.node.kind = QStringLiteral("procedure");
+    pkgDef.node.schema = QStringLiteral("QUESAIL");
+    pkgDef.node.object = pkgDef.node.name = QStringLiteral("PKG_HR_OPS.LIST_DEPT_EMPS");
+    RoutineParamSpec pDept{QStringLiteral("P_DEPT_ID"), RoutineParamDirection::In, QStringLiteral("NUMBER"), false, {}, QStringLiteral("10"), false};
+    RoutineParamSpec pCur{QStringLiteral("P_CURSOR"), RoutineParamDirection::Out, QStringLiteral("SYS_REFCURSOR"), true, {}, {}, true};
+    const QString block = generateRoutineTestBlock(pkgDef, DatabaseKind::Oracle, QVector<RoutineParamSpec>{pDept, pCur}, true);
+    QVERIFY2(block.contains(QStringLiteral("QUESAIL.PKG_HR_OPS.LIST_DEPT_EMPS")), qPrintable(block));
+    QVERIFY2(block.contains(QStringLiteral("DBMS_SQL.RETURN_RESULT")), qPrintable(block));
+
+    const QString profSql = buildOracleDamengProfilerQuerySql(QStringLiteral("run1"), QStringLiteral("PKG_HR_OPS.LIST_DEPT_EMPS"));
+    QVERIFY2(profSql.contains(QStringLiteral("UPPER('PKG_HR_OPS')")), qPrintable(profSql));
 }
 
 QTEST_MAIN(OpsScriptAndRoutineProfilerTest)

@@ -212,6 +212,21 @@ endif()
 if(TARGET quesail_driver_plugins)
     add_dependencies(quesail-top10-golden-live-tests quesail_driver_plugins)
 endif()
+quesail_add_core_test(quesail-migration-rollback-tests quesail-migration-rollback
+    SOURCES tests/migration_rollback_test.cpp
+    LIBS quesail_migration SQLite::SQLite3
+    TIMEOUT 60)
+quesail_add_core_test(quesail-oracle-plsql-migration-live-tests quesail-oracle-plsql-migration-live
+    SOURCES tests/oracle_plsql_migration_live_test.cpp
+    LIBS quesail_compare quesail_migration quesail_datagen SQLite::SQLite3 ${QUESAIL_QT}::Network
+    LABELS live-db
+    TIMEOUT 300)
+if(TARGET quesail-jdbc)
+    add_dependencies(quesail-oracle-plsql-migration-live-tests quesail-jdbc)
+endif()
+if(TARGET quesail_driver_plugins)
+    add_dependencies(quesail-oracle-plsql-migration-live-tests quesail_driver_plugins)
+endif()
 quesail_add_desktop_test(quesail-result-profile-ui-tests quesail-result-profile-ui
     SOURCES tests/result_profile_ui_test.cpp
     PCH)

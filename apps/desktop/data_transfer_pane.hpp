@@ -234,6 +234,8 @@ private:
     void retrySinglePendingError();
     void batchRetryPendingErrors();
     void exportFailedPendingSql();
+    void installRollbackMigrationButton(QHBoxLayout *row, QWidget *parent);
+    void rollbackMigrationResults();
     void exportSingleFailedPendingSql();
     void exportSingleReportObjectError();
     void markSelectedPendingResolved();
@@ -559,6 +561,7 @@ private:
     QTableView *pendingErrorTableView_ = nullptr;
     ErrorQueueModel *pendingErrorModel_ = nullptr;
     quesail::ui::Button *exportFailedSqlButton_ = nullptr;
+    quesail::ui::Button *rollbackMigrationButton_ = nullptr;
     quesail::ui::Button *batchRetryButton_ = nullptr;
     quesail::ui::Button *markResolvedButton_ = nullptr;
     QPlainTextEdit *pendingRawErrorView_ = nullptr;

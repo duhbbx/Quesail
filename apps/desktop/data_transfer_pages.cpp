@@ -1908,7 +1908,7 @@ void DataTransferPane::buildPageResultPending() {
     pendingFilterRow->addWidget(pendingSearchInput_, 1);
     pendingFilterRow->addWidget(exportFailedSqlButton_);
     pendingFilterRow->addWidget(batchRetryButton_);
-    pendingFilterRow->addWidget(markResolvedButton_);
+    pendingFilterRow->addWidget(markResolvedButton_); installRollbackMigrationButton(pendingFilterRow, pendingTab);
     pendingLayout->addLayout(pendingFilterRow);
 
     auto *pendingSplitter = new QSplitter(Qt::Horizontal, pendingTab);

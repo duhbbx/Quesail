@@ -329,7 +329,7 @@ void compileNativeOracleBatchPass(
                     QStringLiteral("SELECT object_type, object_name, status FROM %1 "
                                    "WHERE owner=%2 AND object_name IN (%3)%4")
                         .arg(allObjectsTable, ownerLit, inList, extraSub),
-                    {2048, 65536, 4 * 1024 * 1024}, cancel);
+                    {2048, 4 * 1024 * 1024, 65536}, cancel);
                 if (st.cancelled || (cancel && cancel->load())) {
                     cancelled = true;
                     return;
@@ -359,7 +359,7 @@ void compileNativeOracleBatchPass(
                         QStringLiteral("SELECT type, name, line, position, text FROM %1 "
                                        "WHERE owner=%2 AND name IN (%3) ORDER BY name, type, sequence")
                             .arg(allErrorsTable, ownerLit, inList),
-                        {4096, 65536, 4 * 1024 * 1024}, cancel);
+                        {4096, 4 * 1024 * 1024, 65536}, cancel);
                     if (er.cancelled || (cancel && cancel->load())) {
                         cancelled = true;
                         return;
