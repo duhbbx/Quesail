@@ -201,6 +201,17 @@ quesail_add_core_test(quesail-top20-live-regression-tests quesail-top20-live-reg
 if(TARGET quesail-jdbc)
     add_dependencies(quesail-top20-live-regression-tests quesail-jdbc)
 endif()
+quesail_add_core_test(quesail-top10-golden-live-tests quesail-top10-golden-live
+    SOURCES tests/top10_golden_live_test.cpp
+    LIBS quesail_compare quesail_migration quesail_datagen ${QUESAIL_QT}::Network
+    LABELS live-db
+    TIMEOUT 600)
+if(TARGET quesail-jdbc)
+    add_dependencies(quesail-top10-golden-live-tests quesail-jdbc)
+endif()
+if(TARGET quesail_driver_plugins)
+    add_dependencies(quesail-top10-golden-live-tests quesail_driver_plugins)
+endif()
 quesail_add_desktop_test(quesail-result-profile-ui-tests quesail-result-profile-ui
     SOURCES tests/result_profile_ui_test.cpp
     PCH)

@@ -2588,8 +2588,11 @@ QVector<PreCheckItem> runMigrationPreChecks(const ConnectionProfile &source, con
                     probeNode.schema = dstInspection.schemaName;
                 }
                 const QString qProbe = tableQualifiedName(targetScoped, probeNode);
-                const QString createSql = QStringLiteral("CREATE TABLE ") + qProbe +
-                                          QStringLiteral(" (id INTEGER)");
+                const QString createSql = target.driver == DatabaseKind::ClickHouse
+                    ? QStringLiteral("CREATE TABLE ") + qProbe + QStringLiteral(" (id Int32) ENGINE = Memory")
+                    : (isAnalyticalMySql(target.driver)
+                        ? QStringLiteral("CREATE TABLE ") + qProbe + QStringLiteral(" (id INT) DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES (\"replication_num\" = \"1\")")
+                        : QStringLiteral("CREATE TABLE ") + qProbe + QStringLiteral(" (id INTEGER)"));
                 const QString dropSql = QStringLiteral("DROP TABLE ") + qProbe;
                 try {
                     const QueryResult createRes = targetWriteDb->executeDefinition(createSql, {}, cancel);

@@ -42,6 +42,11 @@ bash scripts/check-ui-standards.sh
 echo ""
 echo "==> [2/5] Python guardrail unit tests..."
 python3 -m unittest discover -s tests -p "*_test.py"
+if [[ -x "$BUILD_DIR/quesail-top10-golden-live-tests" ]]; then
+  echo ""
+  echo "==> [2b/5] Embedded SQLite Top-10 golden journeys smoke check..."
+  python3 scripts/run-top10-golden-live.py --build-dir "$BUILD_DIR" --tier embedded --ci-gate
+fi
 
 echo ""
 echo "==> [3/5] Desktop sharded UI + chaos + invariant CTest suites..."
