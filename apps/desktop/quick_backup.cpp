@@ -262,21 +262,53 @@ QString exportServerDatabase(const quesail::ConnectionProfile& profile, const QS
         result = quesail::exportSqliteDatabaseSql(
             profile, schema.isEmpty() ? QStringLiteral("main") : schema, withData, output, task.cancel);
     } else if (usesPostgresBackup(profile.driver)) {
-        QStringList args{plain ? "--format=plain" : "--format=custom", "--no-password",
-                         "--dbname", pgConnectionArgument(profile.database)};
-        if (plain) {
-            args << "--no-owner" << "--no-privileges";
-            args << (withData ? "--inserts" : "--schema-only");
-            if (!schema.isEmpty())
-                args << "--schema" << quesail::quoteIdentifier(schema, profile.driver);
+        QString fallbackReason;
+        const QString pgDumpBin = backupClient("pg_dump");
+        if (plain && quesail::shouldFallbackToPgwirePureSql(profile, pgDumpBin, QString{}, &fallbackReason)) {
+            quesail::CatalogNode pgScope;
+            pgScope.database = profile.database;
+            pgScope.schema = schema;
+            pgScope.kind = schema.isEmpty() ? QStringLiteral("database") : QStringLiteral("schema");
+            pgScope.name = pgScope.object = schema.isEmpty() ? profile.database : schema;
+            auto scoped = quesail::scopeDatabase(profile, pgScope);
+            auto db = quesail::connectDatabase(scoped);
+            result = db ? quesail::exportPgwirePureSql(*db, scoped, pgScope, output, task, withData, fallbackReason)
+                        : quesail::trText(QStringLiteral("无法连接到目标数据库。"));
+        } else {
+            QStringList args{plain ? "--format=plain" : "--format=custom", "--no-password",
+                             "--dbname", pgConnectionArgument(profile.database)};
+            if (plain) {
+                args << "--no-owner" << "--no-privileges";
+                args << (withData ? "--inserts" : "--schema-only");
+                if (!schema.isEmpty())
+                    args << "--schema" << quesail::quoteIdentifier(schema, profile.driver);
+            }
+            result = runBackupClient(pgDumpBin, args, pgEnvironment(profile), &output, task);
         }
-        result = runBackupClient(backupClient("pg_dump"), args, pgEnvironment(profile), &output, task);
     } else {
+        const bool maria = profile.driver == DatabaseKind::MariaDB;
+        const bool oceanBase = profile.driver == DatabaseKind::OceanBase;
+        const QString mysqlCli = backupClient(maria ? "mariadb-dump" : "mysqldump");
+        if (mysqlCli.isEmpty() || profile.ssh.enabled || profile.http.enabled) {
+            quesail::MysqlFastDumpOptions opts;
+            opts.includeStructure = true;
+            opts.includeData = withData;
+            opts.includeTriggers = true;
+            opts.includeViews = true;
+            opts.includeRoutines = true;
+            opts.includeEvents = true;
+            opts.addDropStatements = false;
+            opts.parallelism = 4;
+            try {
+                quesail::writeMysqlFastDumpSql(profile, profile.database, output, task, opts);
+                result.clear();
+            } catch (const std::exception& error) {
+                result = QString::fromUtf8(error.what());
+            }
+        } else {
         // Use a per-run owner-only file so the password stays out of command arguments.
         QTemporaryFile options;
         if (!options.open()) return options.errorString();
-        const bool maria = profile.driver == DatabaseKind::MariaDB;
-        const bool oceanBase = profile.driver == DatabaseKind::OceanBase;
         quesail::OceanBaseDumpObjects oceanBaseObjects;
         if (oceanBase) {
             try {
@@ -336,10 +368,11 @@ QString exportServerDatabase(const quesail::ConnectionProfile& profile, const QS
         args << "--" << profile.database;
         auto env = QProcessEnvironment::systemEnvironment();
         env.remove("MYSQL_PWD");
-        result = runBackupClient(backupClient(maria ? "mariadb-dump" : "mysqldump"), args, env, &output, task);
+        result = runBackupClient(mysqlCli, args, env, &output, task);
         if (result.isEmpty() && !oceanBaseObjects.definitions.isEmpty() &&
             output.write(oceanBaseObjects.definitions) != oceanBaseObjects.definitions.size())
             return output.errorString();
+        }
     }
     if (!result.isEmpty()) return result;
     if (!output.flush() || output.size() == 0) return "备份文件为空或无法写入";
@@ -828,18 +861,8 @@ void MainWindow::dumpDatabaseSql(const QString& id, const quesail::CatalogNode& 
         }
         return;
     }
-    if (target->ssh.enabled || target->http.enabled || !target->ssl.serverName.isEmpty() ||
-        !target->advanced.initialSql.isEmpty() ||
-        (usesPostgresBackup(target->driver) &&
-         (!target->ssl.tlsVersions.isEmpty() || !target->ssl.ciphers.isEmpty()))) {
-        showError("此连接暂不能使用 SQL 转储", "SQL 转储使用数据库客户端工具，需要直接连接及可由该工具应用的连接设置。");
-        return;
-    }
-    const QString tool = target->driver == DatabaseKind::SQLite ? "sqlite3" :
-                         usesPostgresBackup(target->driver) ? "pg_dump" :
-                         target->driver == DatabaseKind::MariaDB ? "mariadb-dump" : "mysqldump";
-    if (backupClient(tool).isEmpty()) {
-        showError("缺少数据库客户端", quesail::trText(QStringLiteral("请在 PATH 中提供 %1")).arg(tool));
+    if (target->http.enabled) {
+        showError("此连接暂不能使用 SQL 转储", "HTTP 代理连接暂不支持 SQL 转储，请改用直连或 SSH 隧道。");
         return;
     }
     const auto destination = quesail::ui::chooseExportFile(this, "转储 SQL 文件",
