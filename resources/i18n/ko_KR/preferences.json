@@ -1,4 +1,7 @@
 {
+  "locale": "ko_KR",
+  "module": "preferences",
+  "version": 1,
   "entries": {
     "\nJRE / JDBC 进程内存与线程排查\n": "\nJRE / JDBC 프로세스 메모리 및 스레드 문제 해결\n",
     " engine = InnoDB default charset = utf8mb4 row_format = dynamic comment = '学生成绩'": " engine = InnoDB default charset = utf8mb4 row_format = dynamic comment = '학생 성적'",
@@ -990,8 +993,5 @@
     "默认（全部数据库）": "기본값(모든 데이터베이스)",
     "鼠标悬停在表、视图、字段或函数名上时显示注释与字段结构预览卡片。": "테이블, 뷰, 컬럼 또는 함수 이름에 마우스를 올리면 주석과 구조 미리보기 카드를 표시합니다.",
     "（已提交 %1 / 上限 %2）": "(커밋됨 %1 / 한도 %2)"
-  },
-  "locale": "ko_KR",
-  "module": "preferences",
-  "version": 1
+  }
 }

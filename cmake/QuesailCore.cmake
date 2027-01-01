@@ -171,6 +171,7 @@ set(quesail_core_sources
 
     # Schema, table, routine, view, trigger, sequence & package design
     src/core/bulk_tables.cpp
+    src/core/bulk_table_policy.cpp
     src/core/cql_indexes.cpp
     src/core/cql_table_design.cpp
     src/core/cql_values.cpp

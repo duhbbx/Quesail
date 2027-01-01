@@ -2680,12 +2680,11 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::TruncateTable:
-      added = menu.addAction("截断表", this, [this, item] {
-        tableTaskDialog(item, quesail::TableAction::Truncate);
+      added = menu.addAction("截断表", this, [this, item, id, actionNode, driver, kind] {
+        if (quesail::supportsBulkTables(driver, kind) && quesail::supportsBulkTruncate(driver)) bulkTableDialog(id, actionNode, false, true);
+        else tableTaskDialog(item, quesail::TableAction::Truncate);
       });
-      added->setEnabled(idle && !readOnly);
-      added = nullptr;
-      break;
+      added->setEnabled(idle && !readOnly && !bulkTableBusy_); added = nullptr; break;
     case A::CopyTable: {
       if (!quesail::supportsTableAction(driver, quesail::TableAction::CopyData))
         break;

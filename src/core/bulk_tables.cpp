@@ -15,6 +15,7 @@
 #include "quesail/spark_catalog.hpp"
 #include "quesail/impala_catalog.hpp"
 #include "quesail/bulk_tables.hpp"
+#include "quesail/engine_dialect_profile.hpp"
 #include "ignite2_objects.hpp"
 #include "dolt_catalog.hpp"
 #include "quesail/tdsql_table.hpp"
@@ -354,37 +355,41 @@ QVector<CatalogNode> inventory(Database& db, const ConnectionProfile& p, Catalog
 
 QString foreignKeySql(K k) {
     if (k==K::SQLite || k==K::Rqlite || k==K::CloudflareD1 || k==K::Turso)
-        return "SELECT 'main',s.name,'main',f.[table],'fk_'||f.id,'',1 FROM main.sqlite_schema s "
-               "JOIN pragma_foreign_key_list(s.name,'main') f WHERE s.type='table' GROUP BY s.name,f.id,f.[table]";
-    if (mysql(k)) return "SELECT DISTINCT table_schema,table_name,referenced_table_schema,referenced_table_name,"
-        "constraint_name,'',0 FROM information_schema.key_column_usage WHERE referenced_table_name IS NOT NULL";
-    if (k==K::KwDb) return "SELECT nc.nspname,c.relname,np.nspname,p.relname,f.conname,f.condef,0 "
+        return "SELECT 'main',s.name,'main',f.[table],'fk_'||f.id,'',1,1,1,f.on_delete FROM main.sqlite_schema s "
+               "JOIN pragma_foreign_key_list(s.name,'main') f WHERE s.type='table' GROUP BY s.name,f.id,f.[table],f.on_delete";
+    if (mysql(k)) return "SELECT DISTINCT k.table_schema,k.table_name,k.referenced_table_schema,k.referenced_table_name,"
+        "k.constraint_name,'',0,1,1,COALESCE(r.delete_rule,'NO ACTION') FROM information_schema.key_column_usage k "
+        "LEFT JOIN information_schema.referential_constraints r ON r.constraint_schema=k.table_schema "
+        "AND r.table_name=k.table_name AND r.constraint_name=k.constraint_name WHERE k.referenced_table_name IS NOT NULL";
+    if (k==K::KwDb) return "SELECT nc.nspname,c.relname,np.nspname,p.relname,f.conname,f.condef,0,1,1,'a' "
         "FROM pg_constraint f JOIN pg_class c ON c.oid=f.conrelid JOIN pg_class p ON p.oid=f.confrelid "
         "JOIN pg_namespace nc ON nc.oid=c.relnamespace JOIN pg_namespace np ON np.oid=p.relnamespace WHERE f.contype='f'";
     if (usesPostgresCompatibleSql(k)) return "SELECT nc.nspname,c.relname,np.nspname,p.relname,f.conname,"
-        "pg_get_constraintdef(f.oid),CASE WHEN f.condeferrable THEN 1 ELSE 0 END "
+        "pg_get_constraintdef(f.oid),CASE WHEN f.condeferrable THEN 1 ELSE 0 END,1,1,f.confdeltype "
         "FROM pg_constraint f JOIN pg_class c ON c.oid=f.conrelid JOIN pg_class p ON p.oid=f.confrelid "
         "JOIN pg_namespace nc ON nc.oid=c.relnamespace JOIN pg_namespace np ON np.oid=p.relnamespace WHERE f.contype='f'";
-    if (k==K::SQLServer) return "SELECT SCHEMA_NAME(c.schema_id),c.name,SCHEMA_NAME(p.schema_id),p.name,f.name,'',0,CASE WHEN f.is_disabled=1 THEN 0 ELSE 1 END,CASE WHEN f.is_not_trusted=1 THEN 0 ELSE 1 END "
+    if (k==K::SQLServer) return "SELECT SCHEMA_NAME(c.schema_id),c.name,SCHEMA_NAME(p.schema_id),p.name,f.name,'',0,"
+        "CASE WHEN f.is_disabled=1 THEN 0 ELSE 1 END,CASE WHEN f.is_not_trusted=1 THEN 0 ELSE 1 END,f.delete_referential_action_desc "
         "FROM sys.foreign_keys f JOIN sys.tables c ON c.object_id=f.parent_object_id "
         "JOIN sys.tables p ON p.object_id=f.referenced_object_id";
     if (oracle(k)) return "SELECT f.owner,f.table_name,p.owner,p.table_name,f.constraint_name,'',"
         "CASE WHEN f.deferrable='DEFERRABLE' THEN 1 ELSE 0 END,CASE WHEN f.status='ENABLED' THEN 1 ELSE 0 END,"
-        "CASE WHEN f.validated='VALIDATED' THEN 1 ELSE 0 END FROM all_constraints f "
+        "CASE WHEN f.validated='VALIDATED' THEN 1 ELSE 0 END,f.delete_rule FROM all_constraints f "
         "JOIN all_constraints p ON p.owner=f.r_owner AND p.constraint_name=f.r_constraint_name WHERE f.constraint_type='R'";
-    if (k==K::DuckDb) return "SELECT schema_name,table_name,schema_name,referenced_table,constraint_name,'',0 "
+    if (k==K::DuckDb) return "SELECT schema_name,table_name,schema_name,referenced_table,constraint_name,'',0,1,1,'NO ACTION' "
         "FROM duckdb_constraints() WHERE constraint_type='FOREIGN KEY' AND database_name=current_database()";
-    if (k==K::Db2) return "SELECT RTRIM(tabschema),tabname,RTRIM(reftabschema),reftabname,constname,'',0 "
+    if (k==K::Db2) return "SELECT RTRIM(tabschema),tabname,RTRIM(reftabschema),reftabname,constname,'',0,1,1,deleterule "
         "FROM syscat.references";
     if (k==K::Firebird) return "SELECT '',TRIM(f.rdb$relation_name),'',TRIM(p.rdb$relation_name),"
-        "TRIM(f.rdb$constraint_name),'',0 FROM rdb$relation_constraints f JOIN rdb$ref_constraints r "
+        "TRIM(f.rdb$constraint_name),'',0,1,1,TRIM(r.rdb$delete_rule) FROM rdb$relation_constraints f JOIN rdb$ref_constraints r "
         "ON r.rdb$constraint_name=f.rdb$constraint_name JOIN rdb$relation_constraints p "
         "ON p.rdb$constraint_name=r.rdb$const_name_uq";
     return {};
 }
-QVector<BulkReference> references(Database& db,const ConnectionProfile& p,const QVector<CatalogNode>& targets,const Cancellation& cancel) {
+QVector<BulkReference> references(Database& db,const ConnectionProfile& p,const QVector<CatalogNode>& targets,const Cancellation& cancel,QVector<BulkReference>* allOut=nullptr) {
     const auto k=p.driver;
     QVector<BulkReference> out;
+    if (allOut) allOut->clear();
     if (noForeignKeys(k) || k == K::TdSql || targets.isEmpty()) return out;
     const auto sql=foreignKeySql(k);
     if (usesHiveFieldDdl(k)) {
@@ -404,8 +409,10 @@ QVector<BulkReference> references(Database& db,const ConnectionProfile& p,const 
                     if (constraint.kind!=TableObjectKind::ForeignKey) continue;
                     if (!constraint.protectedReason.isEmpty()) design::fail(constraint.protectedReason);
                     auto parent=table(constraint.referenceSchema,constraint.referenceTable,k);
+                    BulkReference reference{child,parent,constraint.name,{},false,false,false};
+                    if (allOut) allOut->append(reference);
                     if (keys.contains(tableKey(parent,k)))
-                        out<<BulkReference{child,parent,constraint.name,{},false,false,false};
+                        out<<reference;
                 }
             }
         }
@@ -415,17 +422,23 @@ QVector<BulkReference> references(Database& db,const ConnectionProfile& p,const 
         for (const auto& row:run(db,sql,cancel).rows) {
             auto child=table(row.value(0).toString(),row.value(1).toString(),k);
             auto parent=table(row.value(2).toString(),row.value(3).toString(),k);
-            if (!names.contains(tableKey(parent,k))) continue;
             BulkReference reference{child,parent,row.value(4).toString(),row.value(5).toString(),truth(row.value(6))};
             if (row.size()>8) {
                 reference.enabled=truth(row.value(7));
                 reference.validated=truth(row.value(8));
             }
+            if (row.size()>9) reference.deleteRule=parseForeignKeyDeleteRule(row.value(9).toString());
+            if (allOut) allOut->append(reference);
+            if (!names.contains(tableKey(parent,k))) continue;
             out<<std::move(reference);
         }
     } else if (jdbc(k)) {
-        QSet<QString> seen;
-        for (const auto& target:targets) {
+        QSet<QString> seen, queuedKeys;
+        QVector<CatalogNode> queue=targets;
+        for (const auto& t:targets) queuedKeys.insert(tableKey(t,k));
+        const int maxExplore=200;
+        for (int idx=0; idx<queue.size() && idx<maxExplore; ++idx) {
+            const auto target=queue.at(idx);
             if (cancel->load()) design::fail("操作已停止");
             const auto res=db.jdbcMetadata(JdbcMetadata::ExportedKeys,target.schema,target.object,{20000,12*1024*1024,8192},cancel);
             if (!res.error.isEmpty()) design::fail(res.error);
@@ -445,17 +458,75 @@ QVector<BulkReference> references(Database& db,const ConnectionProfile& p,const 
                 const auto key=tableKey(child,k)+QChar(0x1f)+tableKey(target,k)+QChar(0x1f)+name;
                 if (seen.contains(key)) continue;
                 seen.insert(key);
-                out<<BulkReference{child,target,name,{},false};
+                BulkReference ref{child,target,name,{},false,true,true,parseForeignKeyDeleteRule(value(row,"DELETE_RULE"))};
+                if (allOut) allOut->append(ref);
+                if (idx<targets.size()) out<<ref;
+                const auto childKey=tableKey(child,k);
+                if (!queuedKeys.contains(childKey) && !systemScope(child.schema,k) && !systemScope(child.database,k)) {
+                    queuedKeys.insert(childKey);
+                    queue.append(child);
+                }
             }
         }
     } else design::fail("此驱动未提供可核对的外键目录");
-    std::sort(out.begin(),out.end(),[&](const auto& a,const auto& b) {
-        return std::make_tuple(tableKey(a.child,k),tableKey(a.parent,k),a.name) <
-               std::make_tuple(tableKey(b.child,k),tableKey(b.parent,k),b.name);
-    });
+    const auto sortRefs=[&](QVector<BulkReference>& list) {
+        std::sort(list.begin(),list.end(),[&](const auto& a,const auto& b) {
+            return std::make_tuple(tableKey(a.child,k),tableKey(a.parent,k),a.name) <
+                   std::make_tuple(tableKey(b.child,k),tableKey(b.parent,k),b.name);
+        });
+    };
+    sortRefs(out);
+    if (allOut) sortRefs(*allOut);
     return out;
 }
-BulkTableInventory inspect(Database& db,const ConnectionProfile& profile,const CatalogNode& scope,const Cancellation& cancel) {
+void probeExternalChildRowPresence(Database& db,const ConnectionProfile& profile,BulkTableInventory& inv,const Cancellation& cancel) {
+    const auto k=profile.driver;
+    if (noForeignKeys(k) || k==K::TdSql || inv.references.isEmpty()) return;
+    QSet<QString> included;
+    for (const auto& t:inv.tables) included.insert(tableKey(t,k));
+    QHash<QString,int> probed;
+    QVector<CatalogNode> toProbe;
+    for (const auto& fk:inv.references) {
+        if (!included.contains(tableKey(fk.parent,k))) continue;
+        const auto childKey=tableKey(fk.child,k);
+        if (included.contains(childKey) || probed.contains(childKey)) continue;
+        if (systemScope(fk.child.schema,k) || systemScope(fk.child.database,k)) continue;
+        probed.insert(childKey,-1);
+        toProbe.append(fk.child);
+        if (toProbe.size()>=20) break;
+    }
+    for (const auto& child:toProbe) {
+        if (cancel->load()) break;
+        const auto probeSql=formatEngineLimitClause(k,QStringLiteral("SELECT 1 FROM ")+quote(child,k),1,0);
+        try {
+            const auto res=db.execute(probeSql,{1,4096,128},cancel);
+            if (res.error.isEmpty() && !res.cancelled)
+                probed[tableKey(child,k)]=res.rows.isEmpty()?0:1;
+        } catch (const std::exception&) {
+        }
+    }
+    for (auto& fk:inv.references) {
+        const auto key=tableKey(fk.child,k);
+        if (probed.contains(key)) fk.childHasRows=probed.value(key);
+    }
+    for (auto& fk:inv.allReferences) {
+        const auto key=tableKey(fk.child,k);
+        if (probed.contains(key)) fk.childHasRows=probed.value(key);
+    }
+}
+bool looksLikeForeignKeyViolation(const QString& error) {
+    const auto lower=error.toLower();
+    return lower.contains(QLatin1String("foreign key")) ||
+           lower.contains(QLatin1String("ora-02292")) ||
+           lower.contains(QLatin1String("ora-02449")) ||
+           lower.contains(QLatin1String("23503")) ||
+           lower.contains(QLatin1String("0a000")) ||
+           lower.contains(QLatin1String("1451")) ||
+           lower.contains(QLatin1String("1701")) ||
+           error.contains(QStringLiteral("引用约束")) ||
+           error.contains(QStringLiteral("外键"));
+}
+BulkTableInventory inspect(Database& db,const ConnectionProfile& profile,const CatalogNode& scope,const Cancellation& cancel,bool includeReferencingChildren=false) {
     BulkTableInventory out;
     out.tables=inventory(db,profile,scope,cancel);
     if (profile.driver==K::Tdengine || (profile.driver==K::KwDb && std::any_of(out.tables.cbegin(),out.tables.cend(),kwdbTimeSeries))) return out;
@@ -496,7 +567,20 @@ BulkTableInventory inspect(Database& db,const ConnectionProfile& profile,const C
             node.tableProperties["impalaStorageEngine"]=table.engine;
         }
     }
-    out.references=references(db,profile,out.tables,cancel);
+    if (scope.kind=="table" || scope.kind=="mongoCollection" || scope.kind=="cassandraTable") {
+        auto siblingScope=scope;
+        siblingScope.kind=isMongoFamily(profile.driver) ? "database" : "tables";
+        siblingScope.object.clear();
+        try { out.allTables=inventory(db,profile,siblingScope,cancel); }
+        catch (const std::exception&) { out.allTables=out.tables; }
+    } else {
+        out.allTables=out.tables;
+    }
+    out.references=references(db,profile,out.tables,cancel,&out.allReferences);
+    if (includeReferencingChildren)
+        out=expandBulkTableInventoryWithReferencingChildren(out,profile.driver);
+    else
+        probeExternalChildRowPresence(db,profile,out,cancel);
     if (pg(profile.driver) && !out.tables.isEmpty()) {
         QSet<QString> targets;
         for (const auto& node:out.tables) targets.insert(tableKey(node,profile.driver));
@@ -534,11 +618,11 @@ bool supportsBulkTruncate(DatabaseKind k) {
         k==K::Impala || k==K::Exasol || k==K::GBase8a || k==K::Snowflake || k==K::DatabricksSql || k==K::Redshift;
 }
 
-BulkTableInventory inspectBulkTables(const ConnectionProfile& p,const CatalogNode& scope,const Cancellation& cancel) {
+BulkTableInventory inspectBulkTables(const ConnectionProfile& p,const CatalogNode& scope,const Cancellation& cancel,bool includeReferencingChildren) {
     if (p.readOnly || !supportsBulkTables(p.driver,scope.kind)) design::fail("此连接或对象不支持批量维护");
     const auto target=targetProfile(p,scope);
     auto db=connectDatabase(target);
-    return inspect(*db,target,scope,cancel);
+    return inspect(*db,target,scope,cancel,includeReferencingChildren);
 }
 
 BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory& in,A action) {
@@ -721,10 +805,13 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         return out;
     }
 
+    const TableClearPolicy policy=tableClearPolicy(k);
+    out.includeReferencingChildren=in.includeReferencingChildren;
     const int count=in.tables.size();
     QVector<QVector<int>> edges(count);
     QVector<int> incoming(count,0);
     QVector<const BulkReference*> internal;
+    bool hasSelfRef=false;
     for (const auto& fk:in.references)
         out.dependencyProof<<QStringList{tableKey(fk.child,k),tableKey(fk.parent,k),fk.name,fk.definition,QString::number(fk.deferrable),QString::number(fk.enabled),QString::number(fk.validated)};
     if (k==K::Access) for (const auto& node : in.tables) {
@@ -743,18 +830,45 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
     if (usesTranswarpWarehouse(k))
         for (const auto& node:in.tables)
             out.dependencyProof<<QStringList{tableKey(node,k),node.key,node.detail,node.tableProperties.value("transwarpTransactionType").toString()};
+    QSet<QString> blockingChildKeys;
     for (const auto& fk:in.references) {
         const int parent=positions.value(tableKey(fk.parent,k),-1);
         if (parent<0) continue;
         const int child=positions.value(tableKey(fk.child,k),-1);
         if (child<0) {
-            out.blockers<<quesail::trText(QString("%1 的外键 %2 引用 %3。请将引用表纳入范围，或先处理该外键。"))
-                .arg(label(fk.child),fk.name,label(fk.parent));
+            QString statusSuffix;
+            if (fk.childHasRows==1)
+                statusSuffix=quesail::trText(QStringLiteral("（当前子表存在数据）"));
+            else if (fk.childHasRows==0)
+                statusSuffix=action==A::Truncate
+                    ? quesail::trText(QStringLiteral("（当前子表为空，但启用外键时服务器仍禁止 TRUNCATE）"))
+                    : quesail::trText(QStringLiteral("（当前子表为空）"));
+            out.blockers<<quesail::trText(QStringLiteral("%1 的外键 %2（%3）引用 %4%5。请将引用表纳入范围，或先处理该外键。"))
+                .arg(label(fk.child),fk.name,foreignKeyDeleteRuleLabel(fk.deleteRule),label(fk.parent),statusSuffix);
+            if (action==A::DeleteRows &&
+                (fk.deleteRule==ForeignKeyDeleteRule::Cascade ||
+                 fk.deleteRule==ForeignKeyDeleteRule::SetNull ||
+                 fk.deleteRule==ForeignKeyDeleteRule::SetDefault)) {
+                out.externalCascadeWarnings<<quesail::trText(QStringLiteral("清空 %1 时，范围外子表 %2 的外键 %3 为 %4，若执行删除将波及该子表数据。"))
+                    .arg(label(fk.parent),label(fk.child),fk.name,foreignKeyDeleteRuleLabel(fk.deleteRule));
+            }
+            blockingChildKeys.insert(tableKey(fk.child,k));
             continue;
         }
         if (action==A::DeleteRows && !fk.enabled) continue;
         internal<<&fk;
         if (child!=parent) {edges[child]<<parent;++incoming[parent];}
+        else {
+            hasSelfRef=true;
+            out.selfReferenceWarnings<<quesail::trText(QStringLiteral("检测到自引用外键：%1（%2）")).arg(label(fk.child),fk.name);
+        }
+    }
+    if (!blockingChildKeys.isEmpty()) {
+        const auto expanded=expandBulkTableInventoryWithReferencingChildren(in,k);
+        QSet<QString> originalKeys;
+        for (const auto& t:in.tables) originalKeys.insert(tableKey(t,k));
+        for (const auto& t:expanded.tables)
+            if (!originalKeys.contains(tableKey(t,k))) out.externalBlockingChildren.append(t);
     }
     QVector<int> order;
     for (int i=0;i<count;++i) if (!incoming[i]) order<<i;
@@ -762,6 +876,7 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         for (int parent:edges[order[i]]) if (--incoming[parent]==0) order<<parent;
 
     const bool cyclic=order.size()!=count;
+    const bool needsCycleHandling=cyclic || (hasSelfRef && policy.selfRefNeedsCycleHandling);
     const bool sqlite=k==K::SQLite;
     const bool nativePg=pg(k) && k!=K::Doltgres;
     const bool sqlServer=k==K::SQLServer;
@@ -776,6 +891,8 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
     if (cyclic) {
         out.notes<<"检测到循环外键。";
         for (int i=0;i<count;++i) if (incoming[i]>0) order<<i;
+    } else if (hasSelfRef) {
+        out.notes<<"检测到自引用外键，将按当前数据库能力处理。";
     }
 
     if ((h2 || k==K::Access) && action==A::DeleteRows) out.transaction="JDBC_TX";
@@ -854,16 +971,26 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         add("DROP TABLE "+qualified.join(", "),out.tables);
         return out;
     }
-    if (action==A::Truncate && nativePg) {
+    if (action==A::Truncate && policy.supportsMultiTableTruncate) {
         add("TRUNCATE TABLE "+qualified.join(", "),out.tables);
         out.notes<<"同时截断计划中的表，保留序列当前值。";
         return out;
     }
     if (action==A::Truncate) {
         out.notes<<"TRUNCATE 可能重置自增值，且通常不触发 DELETE 触发器。";
-        if ((sqlServer || k==K::Db2) && !internal.isEmpty())
+        if (!internal.isEmpty() && policy.truncateFkStrategy==BulkTruncateFkStrategy::BlockRecommendDelete) {
+            out.recommendDeleteOverTruncate=true;
             out.blockers<<"当前表存在引用约束，服务器禁止 TRUNCATE。请选择 DELETE。";
+        }
     }
+
+    const bool hasToggleableExternalTruncate=action==A::Truncate && !internal.isEmpty() &&
+        policy.truncateFkStrategy==BulkTruncateFkStrategy::ExternalConstraintToggle;
+    const bool hasSessionFkTruncate=action==A::Truncate && !internal.isEmpty() &&
+        policy.truncateFkStrategy==BulkTruncateFkStrategy::SessionDisableFk;
+    const bool needsDropCyclicFk=action==A::Drop && cyclic &&
+        (sqlServer || oracle(k) || h2 || k==K::Db2 || k==K::Firebird);
+    const bool needsDeleteCycleStrategy=action==A::DeleteRows && needsCycleHandling;
 
     if ((k==K::Rqlite || k==K::CloudflareD1 || k==K::Turso) && !internal.isEmpty())
         out.blockers<<"此远程 SQLite 驱动不能保证在同一会话处理外键，请使用支持事务的连接。";
@@ -871,17 +998,21 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         out.beforeTransaction<<"PRAGMA foreign_keys=OFF";
         out.restore<<"PRAGMA foreign_keys=ON";
         out.notes<<"独立会话暂停外键检查，锁定库后重新核对依赖，再在事务中删除。";
-    } else if (sqlite && action==A::DeleteRows && cyclic) {
+    } else if (needsDeleteCycleStrategy && policy.cycleDeleteStrategy==BulkCycleDeleteStrategy::DeferInTx) {
         add("PRAGMA defer_foreign_keys=ON");
         out.notes<<"将外键检查延迟到提交。";
-    } else if ((k == K::PolarDbX || k == K::Dolt || k==K::Doltgres) && (cyclic || (action==A::Truncate && !internal.isEmpty()))) {
-        out.blockers << "此操作保留外键校验。请先处理循环外键，或使用按依赖排序的删除。";
-    } else if (isMySqlFamily(k) && k!=K::TiDB && (cyclic || (action==A::Truncate && !internal.isEmpty()))) {
-        if (p.http.enabled) out.blockers<<"循环引用需要独立会话设置，请使用直连或 SSH。";
+    } else if ((k == K::PolarDbX || k == K::Dolt || k==K::Doltgres) &&
+               (cyclic || (hasSelfRef && policy.selfRefNeedsCycleHandling && action==A::DeleteRows) ||
+                (action==A::Truncate && !internal.isEmpty()))) {
+        if (action==A::Truncate && !internal.isEmpty()) out.recommendDeleteOverTruncate=true;
+        out.blockers << "此操作保留外键校验。请先处理循环或自引用外键，或使用按依赖排序的删除。";
+    } else if (hasSessionFkTruncate ||
+               (needsDeleteCycleStrategy && policy.cycleDeleteStrategy==BulkCycleDeleteStrategy::SessionDisableFk)) {
+        if (p.http.enabled) out.blockers<<"循环引用或截断外键表需要独立会话设置，请使用直连或 SSH。";
         out.beforeTransaction<<"SET SESSION FOREIGN_KEY_CHECKS=0";
         out.restore<<"SET SESSION FOREIGN_KEY_CHECKS=1";
         out.notes<<"在独立会话中临时暂停外键检查，结束后恢复。执行期间请避免对相关表新增或修改外键。";
-    } else if (nativePg && action==A::DeleteRows && cyclic) {
+    } else if (needsDeleteCycleStrategy && policy.cycleDeleteStrategy==BulkCycleDeleteStrategy::PgDeferOrTempDrop) {
         for (const auto* fk:internal) {
             const auto source=positions.value(tableKey(fk->child,k));
             const auto target=positions.value(tableKey(fk->parent,k));
@@ -896,7 +1027,7 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         }
         add("SET CONSTRAINTS ALL DEFERRED");
         out.notes<<"在同一事务内延迟外键检查，暂时移除并按原定义重建无法延迟的循环外键。";
-    } else if (action==A::Drop && cyclic && (sqlServer || oracle(k) || h2 || k==K::Db2 || k==K::Firebird)) {
+    } else if (needsDropCyclicFk) {
         for (const auto* fk:internal) {
             const auto source=positions.value(tableKey(fk->child,k));
             const auto target=positions.value(tableKey(fk->parent,k));
@@ -905,39 +1036,49 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
             add("ALTER TABLE "+qualified[source]+" DROP CONSTRAINT "+quoteIdentifier(fk->name,k));
         }
         out.notes<<"先删除目标表内的循环外键，再删除表。";
-    } else if (action==A::DeleteRows && cyclic && sqlServer) {
+    } else if (needsDeleteCycleStrategy && policy.cycleDeleteStrategy==BulkCycleDeleteStrategy::SqlServerNocheckInTx) {
         for (const auto* fk:internal) {
             const auto source=positions.value(tableKey(fk->child,k));
             const auto target=positions.value(tableKey(fk->parent,k));
-            if (!incoming[source] || !incoming[target]) continue;
-            const auto command="ALTER TABLE "+qualified[source];
+            const bool isSelf=source==target;
+            if (!isSelf && (!incoming[source] || !incoming[target])) continue;
             const auto name=quoteIdentifier(fk->name,k);
-            out.temporaryConstraints<<qMakePair(command+" NOCHECK CONSTRAINT "+name,command+QString(fk->validated?" WITH CHECK CHECK CONSTRAINT ":" WITH NOCHECK CHECK CONSTRAINT ")+name);
+            out.temporaryConstraints<<formatConstraintToggleSql(k,qualified[source],name,fk->validated);
         }
         out.notes<<"在同一事务内暂停相关外键，清空后重新验证并启用。";
-    } else if (((action==A::DeleteRows && cyclic) || (action==A::Truncate && !internal.isEmpty())) && oracle(k)) {
+    } else if (hasToggleableExternalTruncate ||
+               (needsDeleteCycleStrategy && policy.cycleDeleteStrategy==BulkCycleDeleteStrategy::ExternalConstraintToggle)) {
+        bool hasDeferrable=false;
         for (const auto* fk:internal) {
             const auto child=positions.value(tableKey(fk->child,k));
             const auto parent=positions.value(tableKey(fk->parent,k));
-            if (!fk->enabled || (action==A::DeleteRows && (fk->deferrable || !incoming[child] || !incoming[parent]))) continue;
-            const auto command="ALTER TABLE "+qualified[child];
+            const bool isSelf=child==parent;
+            if (!fk->enabled) continue;
+            if (action==A::DeleteRows) {
+                if (!isSelf && (!incoming[child] || !incoming[parent])) continue;
+                if (fk->deferrable) { hasDeferrable=true; continue; }
+            }
             const auto name=quoteIdentifier(fk->name,k);
-            out.sessionExternalConstraints<<qMakePair(command+" DISABLE NOVALIDATE CONSTRAINT "+name,
-                command+QString(fk->validated?" ENABLE VALIDATE CONSTRAINT ":" ENABLE NOVALIDATE CONSTRAINT ")+name);
+            out.sessionExternalConstraints<<formatConstraintToggleSql(k,qualified[child],name,fk->validated);
         }
-        if (action==A::DeleteRows) add("SET CONSTRAINTS ALL DEFERRED");
-        out.notes<<"可延迟的外键会推迟检查。需要暂停的外键会在操作后恢复原状态。";
-    } else if (action==A::DeleteRows && cyclic && h2) {
+        if (action==A::DeleteRows && hasDeferrable) add("SET CONSTRAINTS ALL DEFERRED");
+        if (hasToggleableExternalTruncate) {
+            out.recommendDeleteOverTruncate=true;
+            out.notes<<"当前数据库在 TRUNCATE 前需禁用相关外键且 DDL 会隐式提交；建议优先改用 DELETE（按依赖顺序单事务清空，无需禁用外键）。";
+        } else {
+            out.notes<<"可延迟的外键会推迟检查。需要暂停的外键会在操作后恢复原状态。";
+        }
+    } else if (needsDeleteCycleStrategy && policy.cycleDeleteStrategy==BulkCycleDeleteStrategy::H2ReferentialIntegrity) {
         for (int i=0;i<count;++i) {
-            if (!incoming[i]) continue;
-            const auto command="ALTER TABLE "+qualified[i]+" SET REFERENTIAL_INTEGRITY ";
-            out.sessionExternalConstraints<<qMakePair(command+"FALSE",command+"TRUE CHECK");
+            const bool selfTable=std::any_of(internal.cbegin(),internal.cend(),[&](const auto* fk) {
+                return positions.value(tableKey(fk->child,k))==i && positions.value(tableKey(fk->parent,k))==i;
+            });
+            if (!incoming[i] && !selfTable) continue;
+            out.sessionExternalConstraints<<formatConstraintToggleSql(k,qualified[i],{},true);
         }
-        out.notes<<"仅暂停涉及循环的表的引用检查，提交后重新验证这些表。";
-    } else if (cyclic) {
-        out.blockers<<"此驱动无法在保留约束的同时自动处理这些循环外键。请先解除循环引用。";
-    } else if (action==A::Truncate && !internal.isEmpty() && (oracle(k) || h2 || k==K::DuckDb)) {
-        out.blockers<<"当前范围有外键引用。请选择 DELETE 以按依赖顺序清空。";
+        out.notes<<"仅暂停涉及循环或自引用表的引用检查，提交后重新验证这些表。";
+    } else if (cyclic || (needsDeleteCycleStrategy && policy.cycleDeleteStrategy==BulkCycleDeleteStrategy::BlockManualBreak)) {
+        out.blockers<<"此驱动无法在保留约束的同时自动处理这些循环或自引用外键。请先解除相关引用。";
     }
 
     if (!out.sessionExternalConstraints.isEmpty()) {
@@ -958,23 +1099,21 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
     return out;
 }
 
-BulkTableResult executeBulkTablePlan(const ConnectionProfile& p,const CatalogNode& scope,const BulkTablePlan& approved,const TaskContext& task) {
+BulkTableResult executeBulkTablePlanWithDatabase(Database& db,const ConnectionProfile& p,const CatalogNode& scope,const BulkTablePlan& approved,const TaskContext& task) {
     BulkTableResult result;
-    std::unique_ptr<Database> db;
-    bool active=false, committing=false;
+    bool active=false, committing=false, mutated=false;
     QString current;
     QStringList restore, restoreExternal;
     try {
         if (!approved.blockers.isEmpty() || approved.statements.isEmpty() || p.readOnly ||
             !supportsBulkTables(p.driver,scope.kind)) design::fail("该批量操作没有可执行的确认计划");
         const auto target=targetProfile(p,scope);
-        db=connectDatabase(target);
-        if (p.driver == K::Dolt) prepareDoltWrite(*db,target.database,task.cancel);
-        if (p.driver==K::Doltgres) prepareDoltgresWrite(*db,target.database,task.cancel);
-        if (p.driver == K::TdSql && approved.action == A::DeleteRows && !tdSqlSupportsDistributedTransactions(*db))
+        if (p.driver == K::Dolt) prepareDoltWrite(db,target.database,task.cancel);
+        if (p.driver==K::Doltgres) prepareDoltgresWrite(db,target.database,task.cancel);
+        if (p.driver == K::TdSql && approved.action == A::DeleteRows && !tdSqlSupportsDistributedTransactions(db))
             design::fail("批量清空需要提供分布式事务的 TDSQL MySQL 5.7 或以上版本。");
         auto verify=[&] {
-            const auto fresh=planBulkTables(target,inspect(*db,target,scope,task.cancel),approved.action);
+            const auto fresh=planBulkTables(target,inspect(db,target,scope,task.cancel,approved.includeReferencingChildren),approved.action);
             if (fresh.statements!=approved.statements || fresh.tables!=approved.tables || fresh.notes!=approved.notes ||
                 fresh.beforeTransaction!=approved.beforeTransaction || fresh.restore!=approved.restore ||
                 fresh.temporaryConstraints!=approved.temporaryConstraints ||
@@ -986,72 +1125,90 @@ BulkTableResult executeBulkTablePlan(const ConnectionProfile& p,const CatalogNod
         };
         verify();
         if (target.driver==K::Ignite2 && approved.action==A::DeleteRows) {
-            for (const auto& table:inventory(*db,target,scope,task.cancel))
-                if (!ignite2TransactionalTable(*db,table,task.cancel))
+            for (const auto& table:inventory(db,target,scope,task.cancel))
+                if (!ignite2TransactionalTable(db,table,task.cancel))
                     design::fail(quesail::trText(QStringLiteral("%1 需要启用 Calcite SQL 事务和 TRANSACTIONAL 缓存。")).arg(label(table)));
         }
-        for (const auto& sql:approved.beforeTransaction) run(*db,sql,task.cancel);
-        restore=approved.restore;
+        for (int i=0;i<approved.beforeTransaction.size();++i) {
+            current=approved.beforeTransaction[i];
+            run(db,current,task.cancel);
+            current.clear();
+            if (i==0) restore=approved.restore;
+        }
         for (const auto& rule:approved.sessionExternalConstraints) {
+            current=rule.first;
+            run(db,rule.first,task.cancel);
+            mutated=true;
+            current.clear();
             restoreExternal.prepend(rule.second);
-            run(*db,rule.first,task.cancel);
         }
         if (!approved.transaction.isEmpty()) {
-            if (approved.transaction=="JDBC_TX") db->setAutoCommit(false);
-            else run(*db,approved.transaction,task.cancel);
+            if (approved.transaction=="JDBC_TX") db.setAutoCommit(false);
+            else run(db,approved.transaction,task.cancel);
             active=true;
         }
         if (usesPostgresCatalogDdl(target.driver)) {
             // Lock exactly the reviewed objects before checking their dependency graph again.
             QStringList names;
-            const auto tables=inventory(*db,target,scope,task.cancel);
+            const auto tables=inventory(db,target,scope,task.cancel);
             for (const auto& node:tables) {
                 if (!approved.tables.contains(label(node))) design::fail("表目录已变化，请重新确认。");
                 names<<"ONLY "+quote(node,target.driver);
             }
-            if (!names.isEmpty()) run(*db,"LOCK TABLE "+names.join(", ")+" IN ACCESS EXCLUSIVE MODE",task.cancel);
+            if (!names.isEmpty()) run(db,"LOCK TABLE "+names.join(", ")+" IN ACCESS EXCLUSIVE MODE",task.cancel);
         }
         if (target.driver==K::SQLite || pg(target.driver) || ((target.driver==K::Ignite3 || target.driver==K::Ignite2) && active) ||
             !approved.beforeTransaction.isEmpty()) verify();
         if (isInterSystems(target.driver) && active) {
-            run(*db,"START TRANSACTION",task.cancel);
-            for (const auto& node:inventory(*db,target,scope,task.cancel))
-                run(*db,"LOCK TABLE "+quote(node,target.driver)+" IN EXCLUSIVE MODE WAIT 5",task.cancel);
+            run(db,"START TRANSACTION",task.cancel);
+            for (const auto& node:inventory(db,target,scope,task.cancel))
+                run(db,"LOCK TABLE "+quote(node,target.driver)+" IN EXCLUSIVE MODE WAIT 5",task.cancel);
             verify();
         }
-        for (const auto& constraint:approved.temporaryConstraints) run(*db,constraint.first,task.cancel);
+        for (const auto& constraint:approved.temporaryConstraints) {
+            current=constraint.first;
+            run(db,constraint.first,task.cancel);
+            current.clear();
+        }
         const int total=approved.statements.size();
         for (int i=0;i<total;++i) {
             current=approved.statements[i];
-            run(*db,current,task.cancel);
+            run(db,current,task.cancel);
+            if (!active) mutated=true;
             if (approved.action==A::Drop && current.startsWith("ALTER TABLE "))
                 result.constraintChanges<<current;
             current.clear();
             result.completed+=approved.affected.value(i);
             if (task.report) task.report({i+1,total,TaskUnit::Items,"正在执行已确认的语句"});
         }
-        for (auto it=approved.temporaryConstraints.crbegin();it!=approved.temporaryConstraints.crend();++it)
-            run(*db,it->second,task.cancel);
+        for (auto it=approved.temporaryConstraints.crbegin();it!=approved.temporaryConstraints.crend();++it) {
+            current=it->second;
+            run(db,it->second,task.cancel);
+            current.clear();
+        }
         if (active) {
             if (task.cancel->load()) design::fail("操作已停止");
             committing=true;
             if (approved.transaction=="JDBC_TX") {
-                const auto committed=db->transaction(TransactionAction::Commit,cancellation());
+                const auto committed=db.transaction(TransactionAction::Commit,cancellation());
                 if (!committed.error.isEmpty()) design::fail(committed.error);
-            } else run(*db,"COMMIT",cancellation());
+            } else run(db,"COMMIT",cancellation());
             committing=active=false;
+            mutated=true;
         }
     } catch (const std::exception& e) {
         result.cancelled=task.cancel->load();
         result.error=QString::fromUtf8(e.what());
         if (!current.isEmpty()) result.error+=quesail::trText(QStringLiteral("\n执行语句：%1")).arg(current);
-        result.uncertain=committing || (!active && result.cancelled && !current.isEmpty());
-        if (active && db) {
+        if (looksLikeForeignKeyViolation(result.error))
+            result.error+=quesail::trText(QStringLiteral("\n建议：目标表存在外键引用冲突，请刷新核对或将引用子表一并纳入清理范围。"));
+        result.uncertain=committing || (!active && mutated);
+        if (active) {
             try {
                 if (approved.transaction=="JDBC_TX") {
-                    const auto rolled=db->transaction(TransactionAction::Rollback,cancellation());
+                    const auto rolled=db.transaction(TransactionAction::Rollback,cancellation());
                     if (!rolled.error.isEmpty()) design::fail(rolled.error);
-                } else run(*db,"ROLLBACK",cancellation());
+                } else run(db,"ROLLBACK",cancellation());
                 result.rolledBack=!committing;
                 if (result.rolledBack) {
                     result.completed.clear();
@@ -1064,7 +1221,7 @@ BulkTableResult executeBulkTablePlan(const ConnectionProfile& p,const CatalogNod
         }
     }
     for (const auto& sql:restoreExternal) {
-        try {run(*db,sql,cancellation());}
+        try {run(db,sql,cancellation());}
         catch (const std::exception& e) {
             result.uncertain=true;
             result.error+=quesail::trText(QStringLiteral("\n外键恢复失败，请核对并执行 %1\n%2"))
@@ -1072,11 +1229,25 @@ BulkTableResult executeBulkTablePlan(const ConnectionProfile& p,const CatalogNod
         }
     }
     for (const auto& sql:restore) {
-        try {run(*db,sql,cancellation());}
+        try {run(db,sql,cancellation());}
         catch (const std::exception& e) {
             result.error+=quesail::trText(QStringLiteral("\n恢复会话设置失败：%1")).arg(QString::fromUtf8(e.what()));
         }
     }
     return result;
+}
+BulkTableResult executeBulkTablePlan(const ConnectionProfile& p,const CatalogNode& scope,const BulkTablePlan& approved,const TaskContext& task) {
+    BulkTableResult result;
+    try {
+        if (!approved.blockers.isEmpty() || approved.statements.isEmpty() || p.readOnly ||
+            !supportsBulkTables(p.driver,scope.kind)) design::fail("该批量操作没有可执行的确认计划");
+        const auto target=targetProfile(p,scope);
+        auto db=connectDatabase(target);
+        return executeBulkTablePlanWithDatabase(*db,p,scope,approved,task);
+    } catch (const std::exception& e) {
+        result.cancelled=task.cancel->load();
+        result.error=QString::fromUtf8(e.what());
+        return result;
+    }
 }
 }

@@ -1,4 +1,7 @@
 {
+  "locale": "zh_TW",
+  "module": "preferences",
+  "version": 1,
   "entries": {
     "\nJRE / JDBC 进程内存与线程排查\n": "\nJRE / JDBC 程序記憶體與執行緒排查\n",
     " engine = InnoDB default charset = utf8mb4 row_format = dynamic comment = '学生成绩'": " engine = InnoDB default charset = utf8mb4 row_format = dynamic comment = '學生成績'",
@@ -990,8 +993,5 @@
     "默认（全部数据库）": "預設（所有資料庫）",
     "鼠标悬停在表、视图、字段或函数名上时显示注释与字段结构预览卡片。": "滑鼠懸停在資料表、檢視表、欄位或函數名稱上時顯示註解與欄位結構預覽卡片。",
     "（已提交 %1 / 上限 %2）": "（已提交 %1 / 上限 %2）"
-  },
-  "locale": "zh_TW",
-  "module": "preferences",
-  "version": 1
+  }
 }

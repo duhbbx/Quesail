@@ -1,4 +1,7 @@
 {
+  "locale": "es_ES",
+  "module": "preferences",
+  "version": 1,
   "entries": {
     "\nJRE / JDBC 进程内存与线程排查\n": "\nDiagnóstico de memoria e hilos del proceso JRE / JDBC\n",
     " engine = InnoDB default charset = utf8mb4 row_format = dynamic comment = '学生成绩'": " engine = InnoDB default charset = utf8mb4 row_format = dynamic comment = 'Calificaciones de estudiantes'",
@@ -990,8 +993,5 @@
     "默认（全部数据库）": "Predeterminado (todas las bases de datos)",
     "鼠标悬停在表、视图、字段或函数名上时显示注释与字段结构预览卡片。": "Muestra tarjetas de vista previa con comentarios y estructura al pasar el cursor por tablas, vistas o columnas.",
     "（已提交 %1 / 上限 %2）": "(Confirmado %1 / Límite %2)"
-  },
-  "locale": "es_ES",
-  "module": "preferences",
-  "version": 1
+  }
 }

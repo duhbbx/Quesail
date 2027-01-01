@@ -547,7 +547,7 @@ class MainWindow final : public QMainWindow {
     SqlServerIndexedViewPane *openSqlServerIndexedViewPane(const QString &id, const quesail::CatalogNode &,
                                                            bool existing, const QJsonObject &restore = {});
     bool bulkTableBusy_ = false;
-    void bulkTableDialog(const QString &, const quesail::CatalogNode &, bool drop);
+    void bulkTableDialog(const QString &, const quesail::CatalogNode &, bool drop, bool preferTruncate = false);
     void tableTaskDialog(QTreeWidgetItem *, quesail::TableAction,
                          const QString &option = {}, bool withData = true, bool cascade = false);
     void tableTaskDialog(const QString &id, quesail::CatalogNode, quesail::TableAction,

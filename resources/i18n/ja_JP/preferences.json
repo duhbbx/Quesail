@@ -1,4 +1,7 @@
 {
+  "locale": "ja_JP",
+  "module": "preferences",
+  "version": 1,
   "entries": {
     "\nJRE / JDBC 进程内存与线程排查\n": "\nJRE / JDBC プロセスのメモリとスレッドのトラブルシューティング\n",
     " engine = InnoDB default charset = utf8mb4 row_format = dynamic comment = '学生成绩'": " engine = InnoDB default charset = utf8mb4 row_format = dynamic comment = '学生の成績'",
@@ -990,8 +993,5 @@
     "默认（全部数据库）": "既定（すべてのデータベース）",
     "鼠标悬停在表、视图、字段或函数名上时显示注释与字段结构预览卡片。": "テーブル・ビュー・列・関数名にホバーすると、コメントと列定義のプレビューを表示します。",
     "（已提交 %1 / 上限 %2）": "（コミット済み %1 / 上限 %2）"
-  },
-  "locale": "ja_JP",
-  "module": "preferences",
-  "version": 1
+  }
 }

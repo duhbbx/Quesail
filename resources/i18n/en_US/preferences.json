@@ -1,4 +1,7 @@
 {
+  "locale": "en_US",
+  "module": "preferences",
+  "version": 1,
   "entries": {
     "\nJRE / JDBC 进程内存与线程排查\n": "\nJRE / JDBC Process Memory & Thread Troubleshooting\n",
     " engine = InnoDB default charset = utf8mb4 row_format = dynamic comment = '学生成绩'": " engine = InnoDB default charset = utf8mb4 row_format = dynamic comment = 'Student Grades'",
@@ -990,8 +993,5 @@
     "默认（全部数据库）": "Default (all databases)",
     "鼠标悬停在表、视图、字段或函数名上时显示注释与字段结构预览卡片。": "Show comments and column structure preview cards when hovering over tables, views, columns, or functions.",
     "（已提交 %1 / 上限 %2）": "(Committed %1 / Limit %2)"
-  },
-  "locale": "en_US",
-  "module": "preferences",
-  "version": 1
+  }
 }

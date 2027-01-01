@@ -182,6 +182,9 @@ quesail_add_core_test(quesail-data-edit-coverage-tests quesail-data-edit-coverag
     SOURCES tests/data_edit_coverage_test.cpp
     INCLUDES src/core
     TIMEOUT 60)
+quesail_add_core_test(quesail-bulk-table-clear-policy-tests quesail-bulk-table-clear-policy
+    SOURCES tests/bulk_table_clear_policy_test.cpp
+    TIMEOUT 60)
 quesail_add_core_test(quesail-top20-live-regression-tests quesail-top20-live-regression
     SOURCES tests/top20_live_regression_test.cpp
     LIBS ${QUESAIL_QT}::Network
