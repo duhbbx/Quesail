@@ -9,6 +9,11 @@ namespace quesail::desktop {
 EditorLspSession::EditorLspSession(sql::lsp::LspServerOptions options)
     : server_(std::move(options)) {}
 
+EditorLspSession::~EditorLspSession() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  docVersions_.clear();
+}
+
 EditorLspSession &EditorLspSession::shared() {
   static EditorLspSession instance;
   return instance;

@@ -20,6 +20,7 @@ namespace quesail::desktop {
 class EditorLspSession {
 public:
   explicit EditorLspSession(sql::lsp::LspServerOptions options = {});
+  ~EditorLspSession();
 
   EditorLspSession(const EditorLspSession &) = delete;
   EditorLspSession &operator=(const EditorLspSession &) = delete;

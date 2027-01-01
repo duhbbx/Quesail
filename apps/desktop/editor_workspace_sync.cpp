@@ -7,7 +7,9 @@
 #include "quesail/sql/optimizer/query_graph.hpp"
 #include <QRunnable>
 #include <QThreadPool>
+#include <condition_variable>
 #include <functional>
+#include <mutex>
 #include <utility>
 
 namespace quesail::desktop {
@@ -36,32 +38,85 @@ std::uint64_t hashDeclarationBlocks(const std::string &sql,
 
 class LspSyncRunnable final : public QRunnable {
 public:
-  explicit LspSyncRunnable(std::function<void()> fn) : fn_(std::move(fn)) {
+  LspSyncRunnable(std::function<void()> fn,
+                  std::mutex *stateMutex,
+                  std::condition_variable *idleCv,
+                  int *inFlight,
+                  bool *stopping)
+      : fn_(std::move(fn)),
+        stateMutex_(stateMutex),
+        idleCv_(idleCv),
+        inFlight_(inFlight),
+        stopping_(stopping) {
     setAutoDelete(true);
   }
   void run() override {
-    try {
-      if (fn_) fn_();
-    } catch (...) {
+    bool shouldRun = false;
+    {
+      std::lock_guard<std::mutex> lock(*stateMutex_);
+      shouldRun = !(*stopping_);
+    }
+    if (shouldRun) {
+      try {
+        if (fn_) fn_();
+      } catch (...) {
+      }
+    }
+    {
+      std::lock_guard<std::mutex> lock(*stateMutex_);
+      --(*inFlight_);
+      if (*inFlight_ == 0)
+        idleCv_->notify_all();
     }
   }
 
 private:
   std::function<void()> fn_;
+  std::mutex *stateMutex_;
+  std::condition_variable *idleCv_;
+  int *inFlight_;
+  bool *stopping_;
+};
+
+struct LspSyncPool {
+  QThreadPool pool;
+  std::mutex stateMutex;
+  std::condition_variable idleCv;
+  int inFlight = 0;
+  bool stopping = false;
+
+  LspSyncPool() {
+    pool.setMaxThreadCount(1);
+    pool.setStackSize(quesail::sql::compiler::workerStackBytes);
+    pool.setExpiryTimeout(10000);
+  }
+
+  ~LspSyncPool() {
+    {
+      std::unique_lock<std::mutex> lock(stateMutex);
+      stopping = true;
+      idleCv.wait(lock, [this] { return inFlight == 0; });
+    }
+    pool.waitForDone();
+  }
+
+  void submit(std::function<void()> task) {
+    {
+      std::lock_guard<std::mutex> lock(stateMutex);
+      if (stopping)
+        return;
+      ++inFlight;
+    }
+    pool.start(new LspSyncRunnable(std::move(task), &stateMutex, &idleCv, &inFlight, &stopping));
+  }
 };
 
 void enqueueLspSync(std::function<void()> task) {
-  // Ensure EditorLspSession::shared() outlives the serialized sync pool.
+  // Ensure EditorLspSession::shared() is constructed before syncPool so
+  // ~LspSyncPool() drains all workers before ~EditorLspSession() runs.
   (void)EditorLspSession::shared();
-  static QThreadPool syncPool;
-  static bool initialized = [] {
-    syncPool.setMaxThreadCount(1);
-    syncPool.setStackSize(quesail::sql::compiler::workerStackBytes);
-    syncPool.setExpiryTimeout(10000);
-    return true;
-  }();
-  Q_UNUSED(initialized);
-  syncPool.start(new LspSyncRunnable(std::move(task)));
+  static LspSyncPool syncPool;
+  syncPool.submit(std::move(task));
 }
 
 void mirrorDocumentToLspAsync(std::string uri,

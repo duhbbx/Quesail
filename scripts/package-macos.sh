@@ -5,7 +5,7 @@ cd "$project_dir"
 build_dir="${QUESAIL_BUILD_DIR:-build}"
 package_dir="${QUESAIL_PACKAGE_DIR:-$project_dir/dist}"
 duckdb_root="$(sed -n 's/^QUESAIL_DUCKDB_ROOT:PATH=//p' "$build_dir/CMakeCache.txt")"
-build_targets=(quesail quesail-cli)
+build_targets=(quesail quesail-cli quesail-driver-host)
 if [[ -n "$duckdb_root" ]]; then
   build_targets+=(quesail-duckdb-worker)
 fi
@@ -61,9 +61,9 @@ fi
 if [[ -d "$mongoc_config" ]]; then
   deploy_args+=("-libpath=$(cd "$mongoc_config/../.." && pwd)")
 fi
-# Add Homebrew prefixes for native drivers (libssh2, libpq, mysql-client, openssl, zstd) and QtSvg.
+# Add Homebrew prefixes for native drivers (libssh2, libpq, mysql-client, unixodbc, hiredis, openssl, zstd) and QtSvg.
 for brew_prefix in /opt/homebrew/opt /usr/local/opt; do
-  for pkg in qtsvg mysql-client mariadb-connector-c libpq libssh2 openssl@3 zstd brotli; do
+  for pkg in qtsvg mysql-client mariadb-connector-c libpq unixodbc hiredis libssh2 openssl@3 openssl@4 zstd brotli; do
     if [[ -d "$brew_prefix/$pkg/lib" ]]; then
       deploy_args+=("-libpath=$brew_prefix/$pkg/lib")
     fi
@@ -79,6 +79,25 @@ if [[ -n "${QUESAIL_MACOS_EXTRA_LIBPATHS:-}" ]]; then
 fi
 quesail_cli="$stage_dir/Contents/MacOS/quesail-cli"
 other_binaries=("-executable=$quesail_cli")
+quesail_driver_host=""
+driver_host_binaries=()
+if [[ -f "$build_dir/quesail-driver-host" ]]; then
+  quesail_driver_host="$stage_dir/Contents/MacOS/quesail-driver-host"
+  ditto "$build_dir/quesail-driver-host" "$quesail_driver_host"
+  other_binaries+=("-executable=$quesail_driver_host")
+  driver_host_binaries+=("$quesail_driver_host")
+fi
+driver_plugins=()
+if [[ -d "$build_dir/plugins/drivers" ]]; then
+  mkdir -p "$stage_dir/Contents/PlugIns/drivers"
+  ditto "$build_dir/plugins/drivers" "$stage_dir/Contents/PlugIns/drivers"
+  for dp in "$stage_dir/Contents/PlugIns/drivers"/*.dylib; do
+    if [[ -f "$dp" ]]; then
+      driver_plugins+=("$dp")
+      other_binaries+=("-executable=$dp")
+    fi
+  done
+fi
 quesail_binary="$stage_dir/Contents/MacOS/quesail"
 frameworks_dir="$stage_dir/Contents/Frameworks"
 mkdir -p "$frameworks_dir"
@@ -97,15 +116,25 @@ if [[ -f "$build_dir/firebird/lib/libfbclient.dylib" ]] &&
 fi
 build_rpath="$(cd "$build_dir" && pwd -P)"
 for rpath in "$build_rpath" "$build_dir" "$build_rpath/firebird/lib"; do
-  for binary in "$quesail_binary" "$quesail_cli" ${shared_core_libs[@]+"${shared_core_libs[@]}"}; do
+  for binary in "$quesail_binary" "$quesail_cli" ${driver_host_binaries[@]+"${driver_host_binaries[@]}"} ${shared_core_libs[@]+"${shared_core_libs[@]}"} ${driver_plugins[@]+"${driver_plugins[@]}"}; do
     while otool -l "$binary" | grep -F "path $rpath " >/dev/null; do
       install_name_tool -delete_rpath "$rpath" "$binary"
     done
   done
 done
-for binary in "$quesail_binary" "$quesail_cli"; do
+for binary in "$quesail_binary" "$quesail_cli" ${driver_host_binaries[@]+"${driver_host_binaries[@]}"}; do
   if ! otool -l "$binary" | grep -F "path @executable_path/../Frameworks " >/dev/null; then
     install_name_tool -add_rpath "@executable_path/../Frameworks" "$binary"
+  fi
+done
+for dp in ${driver_plugins[@]+"${driver_plugins[@]}"}; do
+  for old_rpath in "@loader_path/../.." "@loader_path/.."; do
+    while otool -l "$dp" | grep -F "path $old_rpath " >/dev/null; do
+      install_name_tool -delete_rpath "$old_rpath" "$dp"
+    done
+  done
+  if ! otool -l "$dp" | grep -F "path @loader_path/../../Frameworks " >/dev/null; then
+    install_name_tool -add_rpath "@loader_path/../../Frameworks" "$dp"
   fi
 done
 for shared_lib in ${shared_core_libs[@]+"${shared_core_libs[@]}"}; do
@@ -132,7 +161,7 @@ for fw_dylib in "$frameworks_dir"/*.dylib; do
     install_name_tool -id "@rpath/$(basename "$fw_dylib")" "$fw_dylib"
   fi
 done
-for binary in "$quesail_binary" "$quesail_cli" ${shared_core_libs[@]+"${shared_core_libs[@]}"} "$frameworks_dir"/*.dylib; do
+for binary in "$quesail_binary" "$quesail_cli" ${driver_host_binaries[@]+"${driver_host_binaries[@]}"} ${shared_core_libs[@]+"${shared_core_libs[@]}"} ${driver_plugins[@]+"${driver_plugins[@]}"} "$frameworks_dir"/*.dylib; do
   [[ -f "$binary" ]] || continue
   if otool -L "$binary" | grep -F "$build_rpath" >/dev/null; then
     echo "ERROR: $binary still references build path $build_rpath" >&2
@@ -283,6 +312,8 @@ if [[ "${QUESAIL_ARCHIVE_LOCAL_DSYM:-1}" == 1 ]] && command -v dsymutil >/dev/nu
   echo "Archived local macOS dSYM bundles under $dsym_dir"
 fi
 for strip_target in "$stage_dir/Contents/MacOS/quesail" "$stage_dir/Contents/MacOS/quesail-cli" \
+                    ${driver_host_binaries[@]+"${driver_host_binaries[@]}"} \
+                    ${driver_plugins[@]+"${driver_plugins[@]}"} \
                     "$stage_dir/Contents/Frameworks"/libquesail_*.dylib; do
   if [[ -f "$strip_target" ]]; then
     strip -x "$strip_target"

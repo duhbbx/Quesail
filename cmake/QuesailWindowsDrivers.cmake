@@ -118,6 +118,7 @@ function(quesail_setup_bundled_windows_mariadb)
         set_target_properties(libmariadb PROPERTIES
             RUNTIME_OUTPUT_DIRECTORY_${_cfg_upper} "${CMAKE_BINARY_DIR}")
     endforeach()
+    target_sources(quesail_core PRIVATE src/drivers/mysql.cpp)
     target_link_libraries(quesail_core PRIVATE libmariadb)
     target_include_directories(quesail_core PRIVATE
         "${quesail_mariadb_SOURCE_DIR}/include"

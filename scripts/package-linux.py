@@ -74,6 +74,19 @@ def _stage_portable_tree(build_dir: Path, app: Path, run_smoke: bool = True) -> 
         target.mkdir(parents=True, exist_ok=True)
         shutil.copy2(jdbc / "quesail-jdbc-bridge.jar", target)
     libraries = set(linked_libraries(executable)) | set(linked_libraries(cli))
+    driver_host = build_dir / "quesail-driver-host"
+    if driver_host.is_file():
+        shutil.copy2(driver_host, app / "bin/quesail-driver-host")
+        strip_binary(app / "bin/quesail-driver-host")
+        libraries.update(linked_libraries(driver_host))
+    driver_plugins_src = build_dir / "plugins/drivers"
+    if driver_plugins_src.is_dir():
+        driver_plugins_dst = app / "lib/quesail/plugins/drivers"
+        driver_plugins_dst.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(driver_plugins_src, driver_plugins_dst, dirs_exist_ok=True)
+        for plugin in sorted(driver_plugins_dst.glob("*.so")):
+            strip_binary(plugin)
+            libraries.update(linked_libraries(plugin))
     for name in ("libqxcb.so", "libqoffscreen.so", "libqwayland-egl.so", "libqwayland-generic.so", "libqwayland.so"):
         plugin = qt_plugins / "platforms" / name
         if plugin.is_file():
