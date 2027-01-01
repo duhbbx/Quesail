@@ -7179,5 +7179,5 @@ void UiTest::sqlIdeProblemsRenameAndLintSettings() {
     pane->editor->undo();
     QCOMPARE(pane->editor->toPlainText(), cteSql);
 }
-
-QTEST_MAIN(UiTest)
+#include "qt_test_shard.hpp"
+QUESAIL_SHARDED_QTEST_MAIN(UiTest)

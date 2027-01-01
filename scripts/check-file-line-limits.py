@@ -463,6 +463,31 @@ def run_check(mode: str, diff_base: str | None) -> int:
     return 0
 
 
+def cmd_top(limit_count: int, include_tests: bool) -> int:
+    limits, _, baseline = load_active_config(staged=False)
+    rows: list[tuple[int, str, int, int | None]] = []
+    for path in tracked_source_files():
+        cat = classify_file(path)
+        if cat is None or (cat == "cpp_test" and not include_tests):
+            continue
+        abs_path = ROOT / path
+        if not abs_path.is_file():
+            continue
+        nlines = count_lines_bytes(abs_path.read_bytes())
+        rows.append((nlines, path, limits[cat], baseline.get(path)))
+
+    rows.sort(key=lambda item: (-item[0], item[1]))
+    top_rows = rows[: max(1, limit_count)]
+    print(f"{'Lines':>6}  {'Limit':>5}  {'Baseline':>8}  {'Over':>6}  Path")
+    print(f"{'-' * 6}  {'-' * 5}  {'-' * 8}  {'-' * 6}  {'-' * 40}")
+    for nlines, path, limit, cap in top_rows:
+        cap_str = str(cap) if cap is not None else "-"
+        over = nlines - limit
+        over_str = f"+{over}" if over > 0 else "0"
+        print(f"{nlines:>6}  {limit:>5}  {cap_str:>8}  {over_str:>6}  {path}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Check source file line limits with a ratchet baseline.")
     group = parser.add_mutually_exclusive_group()
@@ -472,6 +497,8 @@ def main() -> int:
     group.add_argument("--all", action="store_true", help="Check all tracked and untracked source files.")
     group.add_argument("--init-from-head", action="store_true", help="Generate initial baseline JSON from HEAD.")
     group.add_argument("--ratchet", action="store_true", help="Tighten baseline entries from current working tree.")
+    group.add_argument("--top", type=int, default=0, metavar="N", help="Show the top N largest source files.")
+    parser.add_argument("--include-tests", action="store_true", help="Include cpp_test files in --top output.")
     args = parser.parse_args()
 
     try:
@@ -479,6 +506,8 @@ def main() -> int:
             return cmd_init_from_head()
         if args.ratchet:
             return cmd_ratchet()
+        if args.top > 0:
+            return cmd_top(args.top, args.include_tests)
         if args.staged:
             return run_check("staged", None)
         if args.all:

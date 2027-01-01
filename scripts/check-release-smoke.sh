@@ -223,8 +223,8 @@ else
   if [[ "$MODE" == "default" ]]; then
     echo "==> Running SQL test suites..."
     ctest --test-dir "$BUILD_DIR" --output-on-failure -L sql || true
-    echo "==> Running quesail-ui (offscreen)..."
-    QT_QPA_PLATFORM=offscreen ctest --test-dir "$BUILD_DIR" --output-on-failure -R '^quesail-ui$'
+    echo "==> Running quesail-ui shards in parallel (offscreen)..."
+    QT_QPA_PLATFORM=offscreen ctest --test-dir "$BUILD_DIR" --output-on-failure -j4 -R '^quesail-ui-shard-'
   fi
 fi
 

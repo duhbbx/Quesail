@@ -25,7 +25,7 @@ function(quesail_add_core_test target_name test_name)
 endfunction()
 
 function(quesail_add_desktop_test target_name test_name)
-    cmake_parse_arguments(ARG "PCH" "TIMEOUT;ENVIRONMENT" "SOURCES;QRC;LIBS;DEPS;LABELS" ${ARGN})
+    cmake_parse_arguments(ARG "PCH" "TIMEOUT;ENVIRONMENT;SHARDS" "SOURCES;QRC;LIBS;DEPS;LABELS" ${ARGN})
     if(NOT ARG_QRC)
         set(ARG_QRC resources/branding/quesail.qrc ${quesail_icon_resources})
     endif()
@@ -43,15 +43,30 @@ function(quesail_add_desktop_test target_name test_name)
     if(ARG_DEPS)
         add_dependencies(${target_name} ${ARG_DEPS})
     endif()
-    add_test(NAME ${test_name} COMMAND ${target_name})
-    set_tests_properties(${test_name} PROPERTIES LABELS "${ARG_LABELS}")
     if(ARG_ENVIRONMENT)
-        set_tests_properties(${test_name} PROPERTIES ENVIRONMENT "${ARG_ENVIRONMENT}")
+        set(_quesail_test_env "${ARG_ENVIRONMENT}")
     else()
-        set_tests_properties(${test_name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+        set(_quesail_test_env "QT_QPA_PLATFORM=offscreen")
     endif()
-    if(ARG_TIMEOUT)
-        set_tests_properties(${test_name} PROPERTIES TIMEOUT ${ARG_TIMEOUT})
+    if(ARG_SHARDS AND ARG_SHARDS GREATER 1)
+        foreach(_shard_idx RANGE 1 ${ARG_SHARDS})
+            set(_shard_name "${test_name}-shard-${_shard_idx}")
+            add_test(NAME ${_shard_name} COMMAND ${target_name} --shard ${_shard_idx}/${ARG_SHARDS})
+            set_tests_properties(${_shard_name} PROPERTIES
+                LABELS "${ARG_LABELS}"
+                ENVIRONMENT "${_quesail_test_env}")
+            if(ARG_TIMEOUT)
+                set_tests_properties(${_shard_name} PROPERTIES TIMEOUT ${ARG_TIMEOUT})
+            endif()
+        endforeach()
+    else()
+        add_test(NAME ${test_name} COMMAND ${target_name})
+        set_tests_properties(${test_name} PROPERTIES
+            LABELS "${ARG_LABELS}"
+            ENVIRONMENT "${_quesail_test_env}")
+        if(ARG_TIMEOUT)
+            set_tests_properties(${test_name} PROPERTIES TIMEOUT ${ARG_TIMEOUT})
+        endif()
     endif()
 endfunction()
 
@@ -824,7 +839,8 @@ quesail_add_desktop_test(quesail-ui-tests quesail-ui
         tests/ui_test_part3.cpp
         tests/ui_test_part4.cpp
     PCH
-    TIMEOUT 420)
+    SHARDS 4
+    TIMEOUT 180)
 if(QUESAIL_WITH_JDBC)
     add_dependencies(quesail-ui-tests quesail-jdbc)
 endif()
