@@ -210,6 +210,8 @@ struct MigrationCheckpoint {
     QString taskId;
     QString sourceProfileId;
     QString targetProfileId;
+    QString sourceDatabase;
+    QString targetDatabase;
     QStringList sourceSchemas;
     QString targetSchema;
     QString updatedAt;

@@ -978,7 +978,7 @@ void DataTransferPane::testExecuteTargetObjectDdl() {
     if (ddl.isEmpty())
         return;
 
-    const auto dstProfile = authenticateProfile(currentProfileId(Side::Target));
+    const auto dstProfile = authenticateEndpointProfile(Side::Target);
     if (!dstProfile)
         return;
 
@@ -1408,10 +1408,10 @@ void DataTransferPane::retrySinglePendingError() {
 
     savePendingDdlRewrite();
 
-    const auto srcProfile = authenticateProfile(currentProfileId(Side::Source));
+    const auto srcProfile = authenticateEndpointProfile(Side::Source);
     if (!srcProfile)
         return;
-    const auto dstProfile = authenticateProfile(currentProfileId(Side::Target));
+    const auto dstProfile = authenticateEndpointProfile(Side::Target);
     if (!dstProfile)
         return;
 
@@ -1509,10 +1509,10 @@ void DataTransferPane::batchRetryPendingErrors() {
         return;
     }
 
-    const auto srcProfile = authenticateProfile(currentProfileId(Side::Source));
+    const auto srcProfile = authenticateEndpointProfile(Side::Source);
     if (!srcProfile)
         return;
-    const auto dstProfile = authenticateProfile(currentProfileId(Side::Target));
+    const auto dstProfile = authenticateEndpointProfile(Side::Target);
     if (!dstProfile)
         return;
 

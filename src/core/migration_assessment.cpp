@@ -142,8 +142,7 @@ qint64 scalarInt64(Database &db, const QString &sql, const Cancellation &cancel,
 
 bool isExcludedSystemSchema(DatabaseKind kind, const QString &name) {
     const QString upper = name.trimmed().toUpper();
-    if (upper.isEmpty())
-        return true;
+    if (upper.isEmpty()) return true;
 
     if (isMySqlFamily(kind)) {
         return upper == QLatin1String("INFORMATION_SCHEMA") || upper == QLatin1String("MYSQL") ||
@@ -151,7 +150,8 @@ bool isExcludedSystemSchema(DatabaseKind kind, const QString &name) {
                upper == QLatin1String("__RECYCLE_BIN__");
     }
     if (isPostgresFamily(kind)) {
-        return upper == QLatin1String("INFORMATION_SCHEMA") || upper.startsWith(QStringLiteral("PG_"));
+        static const QSet<QString> kGaussSys = {QStringLiteral("BLOCKCHAIN"), QStringLiteral("CSTORE"), QStringLiteral("DB4AI"), QStringLiteral("DBE_PERF"), QStringLiteral("DBE_PLDEBUGGER"), QStringLiteral("DBE_PLDEVELOPER"), QStringLiteral("DBE_SQL_UTIL"), QStringLiteral("PKG_SERVICE"), QStringLiteral("SNAPSHOT"), QStringLiteral("SQLADVISOR")};
+        return upper == QLatin1String("INFORMATION_SCHEMA") || upper.startsWith(QStringLiteral("PG_")) || (usesGaussCatalog(kind) && kGaussSys.contains(upper));
     }
     if (kind == K::SQLServer) {
         return upper == QLatin1String("SYS") || upper == QLatin1String("INFORMATION_SCHEMA") ||

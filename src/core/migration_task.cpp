@@ -1223,6 +1223,10 @@ bool saveMigrationTask(const QString &taskDir, const MigrationTaskRecord &record
     root.insert(QStringLiteral("title"), trimmedTitle);
     root.insert(QStringLiteral("sourceProfileId"), record.sourceProfileId);
     root.insert(QStringLiteral("targetProfileId"), record.targetProfileId);
+    if (!record.sourceDatabase.isEmpty())
+        root.insert(QStringLiteral("sourceDatabase"), record.sourceDatabase);
+    if (!record.targetDatabase.isEmpty())
+        root.insert(QStringLiteral("targetDatabase"), record.targetDatabase);
     root.insert(QStringLiteral("sourceName"), record.sourceName);
     root.insert(QStringLiteral("targetName"), record.targetName);
     root.insert(QStringLiteral("sourceSchemas"), QJsonArray::fromStringList(record.sourceSchemas));
@@ -1291,6 +1295,8 @@ bool loadMigrationTask(const QString &taskDir, const QString &taskId, MigrationT
     out.title = root.value(QStringLiteral("title")).toString();
     out.sourceProfileId = root.value(QStringLiteral("sourceProfileId")).toString();
     out.targetProfileId = root.value(QStringLiteral("targetProfileId")).toString();
+    out.sourceDatabase = root.value(QStringLiteral("sourceDatabase")).toString();
+    out.targetDatabase = root.value(QStringLiteral("targetDatabase")).toString();
     out.sourceName = root.value(QStringLiteral("sourceName")).toString();
     out.targetName = root.value(QStringLiteral("targetName")).toString();
     out.sourceSchemas = stringListFromJsonArray(root.value(QStringLiteral("sourceSchemas")).toArray());

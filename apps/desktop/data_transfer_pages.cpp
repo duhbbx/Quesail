@@ -424,83 +424,7 @@ void DataTransferPane::buildPageConnectAssess() {
     layout->setSpacing(8);
 
     // 1. Endpoints & Schema Discovery Card
-    auto *endpointCard = new QFrame(page);
-    endpointCard->setObjectName(QStringLiteral("transferEndpointCard"));
-    quesail::ui::styleCardPanel(endpointCard);
-    auto *grid = new QGridLayout(endpointCard);
-    grid->setContentsMargins(12, 10, 12, 10);
-    grid->setHorizontalSpacing(8);
-    grid->setVerticalSpacing(8);
-
-    auto *srcConnLbl = new QLabel(QStringLiteral("源连接"), endpointCard);
-    srcConnLbl->setStyleSheet(QStringLiteral("font-weight:600;"));
-    sourceConnSelect_ = new quesail::ui::Select(endpointCard);
-    sourceConnSelect_->setObjectName(QStringLiteral("transferSourceConnection"));
-    configureFixedElidedSelect(sourceConnSelect_, 220);
-    sourceConnSelect_->enableTextFilter();
-    sourceConnSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
-
-    auto *srcSchemaLbl = new QLabel(QStringLiteral("源 Schema"), endpointCard);
-    sourceSchemaSelect_ = new quesail::ui::ContextSelect(endpointCard);
-    sourceSchemaSelect_->setObjectName(QStringLiteral("transferSourceSchemaSelect"));
-    sourceSchemaSelect_->setEditable(false);
-    sourceSchemaSelect_->setSearchPlaceholder(QStringLiteral("搜索 Schema"));
-    configureFixedElidedSelect(sourceSchemaSelect_, 200);
-
-    multiSchemaButton_ = new quesail::ui::Button(QStringLiteral("多 Schema (0)"),
-                                                 QStringLiteral("transferMultiSchemaBtn"),
-                                                 endpointCard);
-    multiSchemaMenu_ = quesail::ui::attachToolbarMenu(multiSchemaButton_, Qt::AlignLeft);
-    connect(multiSchemaMenu_, &QMenu::aboutToShow, this, [this] { if (discoveredSourceSchemas_.isEmpty()) rebuildMultiSchemaMenu(); });
-
-    swapButton_ = new quesail::ui::Button(QStringLiteral("交换"),
-                                          QStringLiteral("swapTransferEndpoints"),
-                                          quesail::ui::QuickActionIcon::Compare,
-                                          endpointCard);
-
-    auto *dstConnLbl = new QLabel(QStringLiteral("目标连接"), endpointCard);
-    dstConnLbl->setStyleSheet(QStringLiteral("font-weight:600;"));
-    targetConnSelect_ = new quesail::ui::Select(endpointCard);
-    targetConnSelect_->setObjectName(QStringLiteral("transferTargetConnection"));
-    configureFixedElidedSelect(targetConnSelect_, 220);
-    targetConnSelect_->enableTextFilter();
-    targetConnSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
-
-    auto *dstSchemaLbl = new QLabel(QStringLiteral("目标 Schema"), endpointCard);
-    targetSchemaSelect_ = new quesail::ui::ContextSelect(endpointCard);
-    targetSchemaSelect_->setObjectName(QStringLiteral("transferTargetSchemaSelect"));
-    targetSchemaSelect_->setEditable(false);
-    targetSchemaSelect_->setSearchPlaceholder(QStringLiteral("搜索 Schema"));
-    configureFixedElidedSelect(targetSchemaSelect_, 200);
-
-    newTargetSchemaButton_ = new quesail::ui::Button(QStringLiteral("新建目标 Schema"),
-                                                     QStringLiteral("transferNewTargetSchema"),
-                                                     quesail::ui::QuickActionIcon::Add,
-                                                     endpointCard);
-
-    targetStatusBadge_ = quesail::ui::makeBadgeLabel(QStringLiteral("未选择"), QStringLiteral("neutral"), endpointCard);
-    targetStatusBadge_->setObjectName(QStringLiteral("transferTargetStatusBadge"));
-
-    grid->addWidget(srcConnLbl, 0, 0);
-    grid->addWidget(sourceConnSelect_, 0, 1);
-    grid->addWidget(srcSchemaLbl, 0, 2);
-    grid->addWidget(sourceSchemaSelect_, 0, 3);
-    grid->addWidget(multiSchemaButton_, 0, 4);
-
-    grid->addWidget(dstConnLbl, 1, 0);
-    grid->addWidget(targetConnSelect_, 1, 1);
-    grid->addWidget(dstSchemaLbl, 1, 2);
-    grid->addWidget(targetSchemaSelect_, 1, 3);
-    grid->addWidget(newTargetSchemaButton_, 1, 4);
-    auto *dstRight = new QHBoxLayout;
-    dstRight->setContentsMargins(0, 0, 0, 0);
-    dstRight->setSpacing(6);
-    dstRight->addWidget(targetStatusBadge_);
-    dstRight->addWidget(swapButton_);
-    grid->addLayout(dstRight, 1, 5);
-
-    grid->setColumnStretch(6, 1);
-    layout->addWidget(endpointCard);
+    layout->addWidget(buildTransferEndpointCard(page));
 
     // 2. Checkpoint Resume Card
     checkpointCard_ = new QFrame(page);
@@ -716,8 +640,16 @@ void DataTransferPane::buildPageConnectAssess() {
                                                                           : SchemaDiscoveryScope::SourceOnly);
     });
     connect(&quesail::ui::ScopeCatalogService::instance(), &quesail::ui::ScopeCatalogService::profileAuthenticated, this, [this](const QString &pid) {
-        const bool isSrc = (!pid.isEmpty() && pid == currentProfileId(Side::Source) && discoveredSourceSchemas_.isEmpty());
-        const bool isDst = (!pid.isEmpty() && pid == currentProfileId(Side::Target) && discoveredTargetSchemas_.isEmpty());
+        if (pid.isEmpty())
+            return;
+        const bool matchSrc = (pid == currentProfileId(Side::Source));
+        const bool matchDst = (pid == currentProfileId(Side::Target));
+        if (matchSrc && sideUsesDatabaseSelector(Side::Source) && discoveredSourceDatabases_.isEmpty())
+            fetchEndpointDatabasesAsync(Side::Source, {}, false);
+        if (matchDst && sideUsesDatabaseSelector(Side::Target) && discoveredTargetDatabases_.isEmpty())
+            fetchEndpointDatabasesAsync(Side::Target, {}, false);
+        const bool isSrc = (matchSrc && discoveredSourceSchemas_.isEmpty());
+        const bool isDst = (matchDst && discoveredTargetSchemas_.isEmpty());
         if (isSrc || isDst) scheduleAutoLoadSchemasIfReady((isSrc && isDst) ? SchemaDiscoveryScope::Both : (isSrc ? SchemaDiscoveryScope::SourceOnly : SchemaDiscoveryScope::TargetOnly));
     });
     connect(targetConnSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
@@ -3061,7 +2993,7 @@ void DataTransferPane::loadTaskRecordIntoUi(const quesail::MigrationTaskRecord &
 
     if (!record.sourceProfileId.isEmpty() && sourceConnSelect_->findData(record.sourceProfileId) >= 0) {
         const QString firstSchema = record.sourceSchemas.isEmpty() ? QString{} : record.sourceSchemas.first();
-        setSourceSelection(record.sourceProfileId, firstSchema);
+        setSourceSelection(record.sourceProfileId, firstSchema, record.sourceDatabase);
         checkedSourceSchemas_.clear();
         for (const QString &s : record.sourceSchemas) {
             if (s.trimmed().isEmpty())
@@ -3076,15 +3008,7 @@ void DataTransferPane::loadTaskRecordIntoUi(const quesail::MigrationTaskRecord &
         syncMultiSchemaButtonLabel();
     }
     if (!record.targetProfileId.isEmpty() && targetConnSelect_->findData(record.targetProfileId) >= 0) {
-        QSignalBlocker b1(targetConnSelect_);
-        targetConnSelect_->setCurrentIndex(targetConnSelect_->findData(record.targetProfileId));
-        customTargetSchema_ = record.targetSchema;
-        QSignalBlocker b2(targetSchemaSelect_);
-        targetSchemaSelect_->clear();
-        if (!record.targetSchema.isEmpty()) {
-            targetSchemaSelect_->addItem(quesail::ui::objectIcon(QStringLiteral("schema")),
-                                         record.targetSchema, record.targetSchema);
-        }
+        setTargetSelection(record.targetProfileId, record.targetSchema, record.targetDatabase);
         if (record.targetPortrait.databaseKind != quesail::DatabaseKind::Unknown) {
             applyBadgeStyle(targetStatusBadge_,
                             record.targetPortrait.exists ? QStringLiteral("已存在") : QStringLiteral("将自动创建"),

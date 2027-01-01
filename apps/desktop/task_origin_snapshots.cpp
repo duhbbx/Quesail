@@ -323,6 +323,8 @@ QJsonObject dataTransferSnapshotToJson(const DataTransferSnapshot &s) {
         {QStringLiteral("migrationTaskId"), s.migrationTaskId},
         {QStringLiteral("sourceProfileId"), s.sourceProfileId},
         {QStringLiteral("targetProfileId"), s.targetProfileId},
+        {QStringLiteral("sourceDatabase"), s.sourceDatabase},
+        {QStringLiteral("targetDatabase"), s.targetDatabase},
         {QStringLiteral("sourceSchema"), s.sourceSchema},
         {QStringLiteral("targetSchema"), s.targetSchema},
         {QStringLiteral("pageIndex"), s.pageIndex}
@@ -336,6 +338,8 @@ std::optional<DataTransferSnapshot> dataTransferSnapshotFromJson(const QJsonObje
     s.migrationTaskId = obj.value(QStringLiteral("migrationTaskId")).toString();
     s.sourceProfileId = obj.value(QStringLiteral("sourceProfileId")).toString();
     s.targetProfileId = obj.value(QStringLiteral("targetProfileId")).toString();
+    s.sourceDatabase = obj.value(QStringLiteral("sourceDatabase")).toString();
+    s.targetDatabase = obj.value(QStringLiteral("targetDatabase")).toString();
     s.sourceSchema = obj.value(QStringLiteral("sourceSchema")).toString();
     s.targetSchema = obj.value(QStringLiteral("targetSchema")).toString();
     s.pageIndex = qBound(0, obj.value(QStringLiteral("pageIndex")).toInt(0), 4);
@@ -701,6 +705,8 @@ quesail::TaskSpec DataTransferPane::buildBackgroundTaskSpec(const QString &title
     snap.migrationTaskId = currentTask_.taskId;
     snap.sourceProfileId = sourceConnSelect_ ? sourceConnSelect_->currentData().toString() : QString{};
     snap.targetProfileId = targetConnSelect_ ? targetConnSelect_->currentData().toString() : QString{};
+    snap.sourceDatabase = selectedDatabase(Side::Source);
+    snap.targetDatabase = selectedDatabase(Side::Target);
     const auto srcSchemas = selectedSourceSchemas();
     if (!srcSchemas.isEmpty())
         snap.sourceSchema = srcSchemas.front();
@@ -728,8 +734,8 @@ bool DataTransferPane::restoreFromTaskSnapshot(const QJsonObject &snapshot) {
     const bool hasDst = profiles_ && quesail::ui::hasProfile(*profiles_, snap->targetProfileId);
     if (!hasSrc && !hasDst)
         return false;
-    if (hasSrc) setSourceSelection(snap->sourceProfileId, snap->sourceSchema);
-    if (hasDst) setTargetSelection(snap->targetProfileId, snap->targetSchema);
+    if (hasSrc) setSourceSelection(snap->sourceProfileId, snap->sourceSchema, snap->sourceDatabase);
+    if (hasDst) setTargetSelection(snap->targetProfileId, snap->targetSchema, snap->targetDatabase);
     return true;
 }
 

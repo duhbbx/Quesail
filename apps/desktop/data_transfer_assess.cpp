@@ -43,6 +43,7 @@ void DataTransferPane::populateConnections() {
 
 void DataTransferPane::onConnectionChanged(Side side) {
     const auto profileOpt = findProfile(currentProfileId(side));
+    syncEndpointDatabaseControls(side);
     if (side == Side::Source) {
         discoveredSourceSchemas_.clear();
         sourceSchemaSummaries_.clear();
@@ -98,22 +99,25 @@ void DataTransferPane::onConnectionChanged(Side side) {
             applyBadgeStyle(targetStatusBadge_, QStringLiteral("未选择"), QStringLiteral("neutral"));
         }
     }
-    syncSelectToolTip(side == Side::Source ? sourceSchemaSelect_ : targetSchemaSelect_);
-    updateActionStates();
+    syncSelectToolTip(side == Side::Source ? sourceSchemaSelect_ : targetSchemaSelect_); updateActionStates(); fetchEndpointDatabasesAsync(side);
 }
 
 void DataTransferPane::loadSourceSchemas(bool autoAssess) {
     if (busy_ || externalBusy_)
         return;
 
-    const auto srcProfile = authenticateProfile(currentProfileId(Side::Source));
+    const auto srcProfile = authenticateEndpointProfile(Side::Source);
     if (!srcProfile)
         return;
+    if (sideUsesDatabaseSelector(Side::Source) && discoveredSourceDatabases_.isEmpty())
+        fetchEndpointDatabasesAsync(Side::Source, {}, false);
 
     std::optional<quesail::ConnectionProfile> dstProfile;
     const QString dstId = currentProfileId(Side::Target);
     if (canAutoLoadMigrationProfileSilently(findProfile(dstId)))
-        dstProfile = authenticateProfile(dstId);
+        dstProfile = authenticateEndpointProfile(Side::Target);
+    if (dstProfile && sideUsesDatabaseSelector(Side::Target) && discoveredTargetDatabases_.isEmpty())
+        fetchEndpointDatabasesAsync(Side::Target, {}, false);
 
     cancelBackgroundSchemaDiscovery();
     setTaskBusy(true);
@@ -126,8 +130,7 @@ void DataTransferPane::loadSourceSchemas(bool autoAssess) {
         try {
             out->srcSchemas = quesail::discoverMigrationSchemas(src, cancel);
             if (dstProfile && !(cancel && cancel->load()))
-                out->dstSchemas = (dstProfile->id == src.id) ? out->srcSchemas
-                                                             : quesail::discoverMigrationSchemas(*dstProfile, cancel);
+                out->dstSchemas = (dstProfile->id == src.id && dstProfile->database == src.database) ? out->srcSchemas : quesail::discoverMigrationSchemas(*dstProfile, cancel);
         } catch (const std::exception &e) { out->error = QString::fromUtf8(e.what()); }
         catch (...) { out->error = quesail::trText(QStringLiteral("未知内部异常")); }
     });
@@ -160,8 +163,10 @@ void DataTransferPane::loadSourceSchemas(bool autoAssess) {
 
 void DataTransferPane::loadTargetSchemas(const QString &preferredSchema) {
     if (busy_ || externalBusy_) return;
-    const auto dstProfile = authenticateProfile(currentProfileId(Side::Target));
+    const auto dstProfile = authenticateEndpointProfile(Side::Target);
     if (!dstProfile) return;
+    if (sideUsesDatabaseSelector(Side::Target) && discoveredTargetDatabases_.isEmpty())
+        fetchEndpointDatabasesAsync(Side::Target, {}, false);
     cancelBackgroundSchemaDiscovery();
     setTaskBusy(true);
     activeCancel_ = quesail::cancellation();
@@ -223,9 +228,9 @@ void DataTransferPane::startBackgroundSchemaDiscovery(SchemaDiscoveryScope scope
     std::optional<quesail::ConnectionProfile> srcProfile;
     std::optional<quesail::ConnectionProfile> dstProfile;
     if (wantSrc && canAutoLoadMigrationProfileSilently(findProfile(currentProfileId(Side::Source))))
-        srcProfile = authenticateProfile(currentProfileId(Side::Source));
+        srcProfile = authenticateEndpointProfile(Side::Source);
     if (wantDst && canAutoLoadMigrationProfileSilently(findProfile(currentProfileId(Side::Target))))
-        dstProfile = authenticateProfile(currentProfileId(Side::Target));
+        dstProfile = authenticateEndpointProfile(Side::Target);
     if (!srcProfile && !dstProfile)
         return;
     cancelBackgroundSchemaDiscovery();
@@ -238,36 +243,24 @@ void DataTransferPane::startBackgroundSchemaDiscovery(SchemaDiscoveryScope scope
     };
     auto out = std::make_shared<Outcome>();
     QPointer<DataTransferPane> guarded(this);
-    const QString srcId = srcProfile ? srcProfile->id : QString{};
-    const QString dstId = dstProfile ? dstProfile->id : QString{};
+    const QString srcId = srcProfile ? srcProfile->id : QString{}, dstId = dstProfile ? dstProfile->id : QString{};
+    const QString srcDb = srcProfile ? srcProfile->database : QString{}, dstDb = dstProfile ? dstProfile->database : QString{};
     auto *thread = QThread::create([srcProfile, dstProfile, cancel, out] {
         try {
-            if (srcProfile && !(cancel && cancel->load()))
-                out->srcSchemas = quesail::discoverMigrationSchemas(*srcProfile, cancel);
-            if (dstProfile && !(cancel && cancel->load()))
-                out->dstSchemas = (srcProfile && dstProfile->id == srcProfile->id)
-                                      ? out->srcSchemas
-                                      : quesail::discoverMigrationSchemas(*dstProfile, cancel);
+            if (srcProfile && !(cancel && cancel->load())) out->srcSchemas = quesail::discoverMigrationSchemas(*srcProfile, cancel);
+            if (dstProfile && !(cancel && cancel->load())) out->dstSchemas = (srcProfile && dstProfile->id == srcProfile->id && dstProfile->database == srcProfile->database) ? out->srcSchemas : quesail::discoverMigrationSchemas(*dstProfile, cancel);
         } catch (...) {}
     });
     schemaDiscoveryThread_ = thread;
-    connect(thread, &QThread::finished, this, [this, guarded, gen, thread, out, srcId, dstId] {
-        if (!guarded)
-            return;
-        if (schemaDiscoveryThread_ == thread) {
-            schemaDiscoveryThread_.clear();
-            schemaDiscoveryCancel_.reset();
+    connect(thread, &QThread::finished, this, [this, guarded, gen, thread, out, srcId, dstId, srcDb, dstDb] {
+        if (!guarded) return;
+        if (schemaDiscoveryThread_ == thread) { schemaDiscoveryThread_.clear(); schemaDiscoveryCancel_.reset(); }
+        if (gen != schemaDiscoveryGeneration_) return;
+        if (!srcId.isEmpty() && currentProfileId(Side::Source) == srcId && (!sideUsesDatabaseSelector(Side::Source) || selectedDatabase(Side::Source) == srcDb) && !out->srcSchemas.isEmpty()) {
+            sourceSchemaSummaries_ = out->srcSchemas; populateSourceSchemaSelector(sourceSchemaSelect_, sourceSchemaSummaries_, discoveredSourceSchemas_, checkedSourceSchemas_);
+            rebuildMultiSchemaMenu(); syncMultiSchemaButtonLabel();
         }
-        if (gen != schemaDiscoveryGeneration_)
-            return;
-        if (!srcId.isEmpty() && currentProfileId(Side::Source) == srcId && !out->srcSchemas.isEmpty()) {
-            sourceSchemaSummaries_ = out->srcSchemas;
-            populateSourceSchemaSelector(sourceSchemaSelect_, sourceSchemaSummaries_,
-                                         discoveredSourceSchemas_, checkedSourceSchemas_);
-            rebuildMultiSchemaMenu();
-            syncMultiSchemaButtonLabel();
-        }
-        if (!dstId.isEmpty() && currentProfileId(Side::Target) == dstId && !out->dstSchemas.isEmpty()) {
+        if (!dstId.isEmpty() && currentProfileId(Side::Target) == dstId && (!sideUsesDatabaseSelector(Side::Target) || selectedDatabase(Side::Target) == dstDb) && !out->dstSchemas.isEmpty()) {
             discoveredTargetSchemas_.clear();
             for (const auto &s : out->dstSchemas)
                 discoveredTargetSchemas_ << s.name;
@@ -304,7 +297,7 @@ void DataTransferPane::refreshTargetInspection() {
         return;
     }
 
-    const auto authProfile = authenticateProfile(dstProfileOpt->id);
+    const auto authProfile = authenticateEndpointProfile(Side::Target);
     if (!authProfile)
         return;
 
@@ -498,31 +491,18 @@ void DataTransferPane::swapSides() {
     if (busy_ || externalBusy_)
         return;
 
-    const QString srcId = currentProfileId(Side::Source);
-    const QString dstId = currentProfileId(Side::Target);
+    const QString srcId = currentProfileId(Side::Source), dstId = currentProfileId(Side::Target);
+    const QString srcDb = selectedDatabase(Side::Source), dstDb = selectedDatabase(Side::Target);
     const QString srcSchema = selectedSourceSchemas().isEmpty() ? QString{} : selectedSourceSchemas().first();
     const QString dstSchema = selectedTargetSchema();
-
     {
-        QSignalBlocker b1(sourceConnSelect_);
-        QSignalBlocker b2(targetConnSelect_);
-        const int sIdx = sourceConnSelect_->findData(dstId);
-        const int tIdx = targetConnSelect_->findData(srcId);
-        if (sIdx >= 0)
-            sourceConnSelect_->setCurrentIndex(sIdx);
-        if (tIdx >= 0)
-            targetConnSelect_->setCurrentIndex(tIdx);
+        QSignalBlocker b1(sourceConnSelect_), b2(targetConnSelect_);
+        if (const int sIdx = sourceConnSelect_->findData(dstId); sIdx >= 0) sourceConnSelect_->setCurrentIndex(sIdx);
+        if (const int tIdx = targetConnSelect_->findData(srcId); tIdx >= 0) targetConnSelect_->setCurrentIndex(tIdx);
     }
-
-    onConnectionChanged(Side::Source);
-    onConnectionChanged(Side::Target);
-    if (!dstSchema.isEmpty())
-        setSourceSelection(dstId, dstSchema);
-    if (!srcSchema.isEmpty())
-        setTargetSelection(srcId, srcSchema);
-    invalidateAssessmentResults();
-    updateActionStates();
-    scheduleAutoLoadSchemasIfReady(SchemaDiscoveryScope::Both);
+    setSourceSelection(dstId, dstSchema, dstDb);
+    setTargetSelection(srcId, srcSchema, srcDb);
+    invalidateAssessmentResults(); updateActionStates(); scheduleAutoLoadSchemasIfReady(SchemaDiscoveryScope::Both);
 }
 
 // ============================================================================
@@ -569,17 +549,17 @@ void DataTransferPane::handleAssessNextClicked() {
 
 void DataTransferPane::collectPortraitAndStrategy(bool advanceToPage2) {
     if (busy_ || externalBusy_ || isTaskArchived()) return;
-    const auto srcProfile = authenticateProfile(currentProfileId(Side::Source));
+    const auto srcProfile = authenticateEndpointProfile(Side::Source);
     if (!srcProfile) return;
     const auto dstProfileOpt = findProfile(currentProfileId(Side::Target));
     const quesail::DatabaseKind targetKind = dstProfileOpt ? dstProfileOpt->driver : srcProfile->driver;
     std::optional<quesail::ConnectionProfile> dstAuthProfile;
     if (advanceToPage2) {
         if (!dstProfileOpt) return;
-        dstAuthProfile = authenticateProfile(dstProfileOpt->id);
+        dstAuthProfile = authenticateEndpointProfile(Side::Target);
         if (!dstAuthProfile) return;
     } else if (canAutoLoadMigrationProfileSilently(dstProfileOpt)) {
-        dstAuthProfile = authenticateProfile(dstProfileOpt->id);
+        dstAuthProfile = authenticateEndpointProfile(Side::Target);
     }
     const QStringList schemas = selectedSourceSchemas();
     const QString targetSchema = selectedTargetSchema();
@@ -671,7 +651,7 @@ void DataTransferPane::collectTargetPortraitAsync() {
     if (busy_ || externalBusy_ || isTaskArchived())
         return;
 
-    const auto dstProfile = authenticateProfile(currentProfileId(Side::Target));
+    const auto dstProfile = authenticateEndpointProfile(Side::Target);
     if (!dstProfile)
         return;
 
@@ -762,9 +742,9 @@ void DataTransferPane::onIndexOverheadChanged() {
 
 void DataTransferPane::runPreChecksAsync(bool advanceToPage2) {
     if (busy_ || externalBusy_ || isTaskArchived()) return;
-    const auto srcProfile = authenticateProfile(currentProfileId(Side::Source));
+    const auto srcProfile = authenticateEndpointProfile(Side::Source);
     if (!srcProfile) return;
-    const auto dstProfile = authenticateProfile(currentProfileId(Side::Target));
+    const auto dstProfile = authenticateEndpointProfile(Side::Target);
     if (!dstProfile) return;
     const QStringList srcSchemas = selectedSourceSchemas();
     const QString dstSchema = selectedTargetSchema();
@@ -1070,14 +1050,15 @@ void DataTransferPane::resumeSelectedCheckpoint() {
     currentCheckpoint_ = ckpt;
     if (!ckpt.sourceProfileId.isEmpty()) {
         setSourceSelection(ckpt.sourceProfileId,
-                           ckpt.sourceSchemas.isEmpty() ? QString{} : ckpt.sourceSchemas.first());
+                           ckpt.sourceSchemas.isEmpty() ? QString{} : ckpt.sourceSchemas.first(),
+                           ckpt.sourceDatabase);
         checkedSourceSchemas_.clear();
         for (const QString &s : ckpt.sourceSchemas)
             checkedSourceSchemas_.insert(s);
         syncMultiSchemaButtonLabel();
     }
     if (!ckpt.targetProfileId.isEmpty())
-        setTargetSelection(ckpt.targetProfileId, ckpt.targetSchema);
+        setTargetSelection(ckpt.targetProfileId, ckpt.targetSchema, ckpt.targetDatabase);
     setCurrentPageIndex(PageExecutionMonitor);
     startMigration(true);
 }
@@ -1285,10 +1266,10 @@ void DataTransferPane::planObjectsAsync(bool advanceToPreview) {
     if (busy_ || externalBusy_ || isTaskArchived())
         return;
 
-    const auto srcProfile = authenticateProfile(currentProfileId(Side::Source));
+    const auto srcProfile = authenticateEndpointProfile(Side::Source);
     if (!srcProfile)
         return;
-    const auto dstProfile = authenticateProfile(currentProfileId(Side::Target));
+    const auto dstProfile = authenticateEndpointProfile(Side::Target);
     if (!dstProfile)
         return;
 
@@ -1843,7 +1824,7 @@ void DataTransferPane::runAiBatchAutoHealAsync(bool automaticAfterMigration) {
         return;
 
     const auto srcOpt = lastSourceProfile_ ? lastSourceProfile_ : findProfile(currentProfileId(Side::Source));
-    const auto dstOpt = authenticateProfile(currentProfileId(Side::Target));
+    const auto dstOpt = authenticateEndpointProfile(Side::Target);
     if (!dstOpt)
         return;
     if (dstOpt->readOnly) {
@@ -2029,7 +2010,7 @@ void DataTransferPane::runAdversarialRefineForActiveObjectAsync() {
         return;
 
     const auto srcOpt = lastSourceProfile_ ? lastSourceProfile_ : findProfile(currentProfileId(Side::Source));
-    const auto dstOpt = authenticateProfile(currentProfileId(Side::Target));
+    const auto dstOpt = authenticateEndpointProfile(Side::Target);
     if (!srcOpt || !dstOpt)
         return;
 
@@ -2140,7 +2121,7 @@ void DataTransferPane::runAiPreConvertManualObjectsAsync() {
         return;
 
     const auto srcOpt = lastSourceProfile_ ? lastSourceProfile_ : findProfile(currentProfileId(Side::Source));
-    const auto dstOpt = authenticateProfile(currentProfileId(Side::Target));
+    const auto dstOpt = authenticateEndpointProfile(Side::Target);
     if (!srcOpt || !dstOpt)
         return;
 

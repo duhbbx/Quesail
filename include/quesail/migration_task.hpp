@@ -60,6 +60,8 @@ struct MigrationTaskRecord {
     QString title;
     QString sourceProfileId;
     QString targetProfileId;
+    QString sourceDatabase;
+    QString targetDatabase;
     QString sourceName;
     QString targetName;
     QStringList sourceSchemas;

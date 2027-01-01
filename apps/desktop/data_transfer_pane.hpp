@@ -60,8 +60,8 @@ public:
     QJsonObject sessionState() const override { return {}; }
     void setBusy(bool busy) override;
     void refreshConnections();
-    void setSourceSelection(const QString &profileId, const QString &schema = {});
-    void setTargetSelection(const QString &profileId, const QString &schema = {});
+    void setSourceSelection(const QString &profileId, const QString &schema = {}, const QString &database = {});
+    void setTargetSelection(const QString &profileId, const QString &schema = {}, const QString &database = {});
     void setPreferredTransferMode(quesail::DataTransferMode mode) { preferredTransferMode_ = mode; }
     quesail::DataTransferMode preferredTransferMode() const { return preferredTransferMode_; }
     quesail::TaskSpec buildBackgroundTaskSpec(const QString &title, const QString &scope) const;
@@ -119,6 +119,14 @@ private:
 
     void populateConnections();
     enum class SchemaDiscoveryScope { Both, SourceOnly, TargetOnly };
+    QFrame *buildTransferEndpointCard(QWidget *parent);
+    bool sideUsesDatabaseSelector(Side side) const;
+    QString selectedDatabase(Side side) const;
+    quesail::ConnectionProfile applySelectedDatabase(const quesail::ConnectionProfile &profile, Side side) const;
+    std::optional<quesail::ConnectionProfile> authenticateEndpointProfile(Side side);
+    void syncEndpointDatabaseControls(Side side, const QString &preferredDatabase = {});
+    void fetchEndpointDatabasesAsync(Side side, const QString &preferredDatabase = {}, bool reloadSchemasAfter = false);
+    void onDatabaseChanged(Side side);
     void onConnectionChanged(Side side);
     void loadSourceSchemas(bool autoAssess = false);
     void loadTargetSchemas(const QString &preferredSchema = {});
@@ -342,15 +350,25 @@ private:
 
     // Page 1: Connect & Assess
     quesail::ui::Select *sourceConnSelect_ = nullptr;
+    QLabel *sourceDbLabel_ = nullptr;
+    quesail::ui::ContextSelect *sourceDbSelect_ = nullptr;
+    QLabel *sourceSchemaLabel_ = nullptr;
     quesail::ui::ContextSelect *sourceSchemaSelect_ = nullptr;
     quesail::ui::Button *multiSchemaButton_ = nullptr;
     QMenu *multiSchemaMenu_ = nullptr;
     QSet<QString> checkedSourceSchemas_;
     quesail::ui::Button *swapButton_ = nullptr;
     quesail::ui::Select *targetConnSelect_ = nullptr;
+    QLabel *targetDbLabel_ = nullptr;
+    quesail::ui::ContextSelect *targetDbSelect_ = nullptr;
+    QLabel *targetSchemaLabel_ = nullptr;
     quesail::ui::ContextSelect *targetSchemaSelect_ = nullptr;
     quesail::ui::Button *newTargetSchemaButton_ = nullptr;
     QLabel *targetStatusBadge_ = nullptr;
+    QStringList discoveredSourceDatabases_;
+    QStringList discoveredTargetDatabases_;
+    quint64 sourceDbFetchSeq_ = 0;
+    quint64 targetDbFetchSeq_ = 0;
     QStringList discoveredSourceSchemas_;
     QVector<quesail::MigrationSchemaSummary> sourceSchemaSummaries_;
     QStringList discoveredTargetSchemas_;

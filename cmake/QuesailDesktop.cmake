@@ -265,6 +265,7 @@ endif()
 
 set(quesail_desktop_transfer_sources
     apps/desktop/data_transfer_assess.cpp
+    apps/desktop/data_transfer_databases.cpp
     apps/desktop/data_transfer_models.cpp
     apps/desktop/data_transfer_pages.cpp
     apps/desktop/data_transfer_pane.cpp

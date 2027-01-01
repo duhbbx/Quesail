@@ -622,10 +622,9 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
 
     if (checkpoint) {
         checkpoint->taskId = report.taskId;
-        checkpoint->sourceProfileId = source.id;
-        checkpoint->targetProfileId = target.id;
-        checkpoint->sourceSchemas = plan.sourceSchemas;
-        checkpoint->targetSchema = plan.targetSchema;
+        checkpoint->sourceProfileId = source.id; checkpoint->targetProfileId = target.id;
+        checkpoint->sourceDatabase = source.database; checkpoint->targetDatabase = target.database;
+        checkpoint->sourceSchemas = plan.sourceSchemas; checkpoint->targetSchema = plan.targetSchema;
     }
 
     auto persistCheckpoint = [&]() {
@@ -2583,13 +2582,10 @@ bool saveMigrationCheckpoint(const QString &checkpointDir, const MigrationCheckp
 
     QJsonObject root;
     root.insert(QStringLiteral("taskId"), checkpoint.taskId);
-    root.insert(QStringLiteral("sourceProfileId"), checkpoint.sourceProfileId);
-    root.insert(QStringLiteral("targetProfileId"), checkpoint.targetProfileId);
-    root.insert(QStringLiteral("sourceSchemas"), QJsonArray::fromStringList(checkpoint.sourceSchemas));
-    root.insert(QStringLiteral("targetSchema"), checkpoint.targetSchema);
-    root.insert(QStringLiteral("updatedAt"),
-                checkpoint.updatedAt.isEmpty() ? QDateTime::currentDateTimeUtc().toString(Qt::ISODate)
-                                               : checkpoint.updatedAt);
+    root.insert(QStringLiteral("sourceProfileId"), checkpoint.sourceProfileId); root.insert(QStringLiteral("targetProfileId"), checkpoint.targetProfileId);
+    root.insert(QStringLiteral("sourceDatabase"), checkpoint.sourceDatabase); root.insert(QStringLiteral("targetDatabase"), checkpoint.targetDatabase);
+    root.insert(QStringLiteral("sourceSchemas"), QJsonArray::fromStringList(checkpoint.sourceSchemas)); root.insert(QStringLiteral("targetSchema"), checkpoint.targetSchema);
+    root.insert(QStringLiteral("updatedAt"), checkpoint.updatedAt.isEmpty() ? QDateTime::currentDateTimeUtc().toString(Qt::ISODate) : checkpoint.updatedAt);
 
     QStringList compList(checkpoint.completedObjects.cbegin(), checkpoint.completedObjects.cend());
     std::sort(compList.begin(), compList.end());
@@ -2646,10 +2642,9 @@ bool loadMigrationCheckpoint(const QString &checkpointDir, const QString &taskId
 
     out = MigrationCheckpoint{};
     out.taskId = root.value(QStringLiteral("taskId")).toString();
-    out.sourceProfileId = root.value(QStringLiteral("sourceProfileId")).toString();
-    out.targetProfileId = root.value(QStringLiteral("targetProfileId")).toString();
-    out.targetSchema = root.value(QStringLiteral("targetSchema")).toString();
-    out.updatedAt = root.value(QStringLiteral("updatedAt")).toString();
+    out.sourceProfileId = root.value(QStringLiteral("sourceProfileId")).toString(); out.targetProfileId = root.value(QStringLiteral("targetProfileId")).toString();
+    out.sourceDatabase = root.value(QStringLiteral("sourceDatabase")).toString(); out.targetDatabase = root.value(QStringLiteral("targetDatabase")).toString();
+    out.targetSchema = root.value(QStringLiteral("targetSchema")).toString(); out.updatedAt = root.value(QStringLiteral("updatedAt")).toString();
 
     for (const auto &v : root.value(QStringLiteral("sourceSchemas")).toArray())
         out.sourceSchemas.append(v.toString());

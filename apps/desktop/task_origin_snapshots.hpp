@@ -97,6 +97,8 @@ struct DataTransferSnapshot {
     QString migrationTaskId;
     QString sourceProfileId;
     QString targetProfileId;
+    QString sourceDatabase;
+    QString targetDatabase;
     QString sourceSchema;
     QString targetSchema;
     int pageIndex = 0;

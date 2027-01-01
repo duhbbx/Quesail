@@ -51,59 +51,6 @@ void DataTransferPane::refreshConnections() {
     updateActionStates();
 }
 
-void DataTransferPane::setSourceSelection(const QString &profileId, const QString &schema) {
-    const int idx = sourceConnSelect_->findData(profileId);
-    if (idx >= 0) {
-        QSignalBlocker b(sourceConnSelect_);
-        sourceConnSelect_->setCurrentIndex(idx);
-    }
-    if (!schema.isEmpty()) {
-        QSignalBlocker b(sourceSchemaSelect_);
-        int sIdx = sourceSchemaSelect_->findData(schema);
-        if (sIdx < 0) {
-            sourceSchemaSelect_->addItem(quesail::ui::objectIcon(QStringLiteral("schema")), schema, schema);
-            sIdx = sourceSchemaSelect_->count() - 1;
-        }
-        sourceSchemaSelect_->setCurrentIndex(sIdx);
-        checkedSourceSchemas_.clear();
-        checkedSourceSchemas_.insert(schema);
-        syncMultiSchemaButtonLabel();
-    } else {
-        onConnectionChanged(Side::Source);
-    }
-    syncSelectToolTip(sourceConnSelect_); syncSelectToolTip(sourceSchemaSelect_);
-    updateActionStates();
-}
-
-void DataTransferPane::setTargetSelection(const QString &profileId, const QString &schema) {
-    const int idx = targetConnSelect_->findData(profileId);
-    if (idx >= 0) {
-        QSignalBlocker b(targetConnSelect_);
-        targetConnSelect_->setCurrentIndex(idx);
-    }
-    if (!schema.isEmpty()) {
-        customTargetSchema_ = schema;
-        QSignalBlocker b(targetSchemaSelect_);
-        int tIdx = targetSchemaSelect_->findData(schema);
-        if (tIdx < 0) {
-            targetSchemaSelect_->addItem(quesail::ui::objectIcon(QStringLiteral("schema")), schema, schema);
-            tIdx = targetSchemaSelect_->count() - 1;
-        }
-        targetSchemaSelect_->setCurrentIndex(tIdx);
-        applyBadgeStyle(targetStatusBadge_,
-                        discoveredTargetSchemas_.contains(schema, Qt::CaseInsensitive)
-                            ? QStringLiteral("已存在")
-                            : QStringLiteral("将自动创建"),
-                        discoveredTargetSchemas_.contains(schema, Qt::CaseInsensitive)
-                            ? QStringLiteral("success")
-                            : QStringLiteral("warning"));
-    } else {
-        onConnectionChanged(Side::Target);
-    }
-    syncSelectToolTip(targetConnSelect_); syncSelectToolTip(targetSchemaSelect_);
-    updateActionStates();
-}
-
 int DataTransferPane::currentPageIndex() const {
     return pageStack_ ? pageStack_->currentIndex() : 0;
 }
@@ -139,10 +86,10 @@ void DataTransferPane::startMigration(bool fromCheckpoint) {
     if (busy_ || externalBusy_ || isTaskArchived())
         return;
 
-    const auto srcProfile = authenticateProfile(currentProfileId(Side::Source));
+    const auto srcProfile = authenticateEndpointProfile(Side::Source);
     if (!srcProfile)
         return;
-    const auto dstProfile = authenticateProfile(currentProfileId(Side::Target));
+    const auto dstProfile = authenticateEndpointProfile(Side::Target);
     if (!dstProfile)
         return;
 
@@ -696,10 +643,10 @@ void DataTransferPane::remigrateSelectedTable() {
     if (ans != QMessageBox::Yes)
         return;
 
-    const auto srcProfile = authenticateProfile(currentProfileId(Side::Source));
+    const auto srcProfile = authenticateEndpointProfile(Side::Source);
     if (!srcProfile)
         return;
-    const auto dstProfile = authenticateProfile(currentProfileId(Side::Target));
+    const auto dstProfile = authenticateEndpointProfile(Side::Target);
     if (!dstProfile)
         return;
 
@@ -1124,10 +1071,10 @@ void DataTransferPane::runVerificationAsync() {
     if (busy_ || externalBusy_ || isTaskArchived())
         return;
 
-    const auto srcProfile = authenticateProfile(currentProfileId(Side::Source));
+    const auto srcProfile = authenticateEndpointProfile(Side::Source);
     if (!srcProfile)
         return;
-    const auto dstProfile = authenticateProfile(currentProfileId(Side::Target));
+    const auto dstProfile = authenticateEndpointProfile(Side::Target);
     if (!dstProfile)
         return;
 
@@ -1446,11 +1393,13 @@ void DataTransferPane::syncCurrentTaskSnapshot() {
     const auto dstOpt = lastTargetProfile_ ? lastTargetProfile_ : findProfile(currentProfileId(Side::Target));
     if (srcOpt) {
         currentTask_.sourceProfileId = srcOpt->id;
+        currentTask_.sourceDatabase = selectedDatabase(Side::Source);
         currentTask_.sourceName = srcOpt->name.isEmpty() ? srcOpt->database : srcOpt->name;
         currentTask_.sourceDriver = srcOpt->driver;
     }
     if (dstOpt) {
         currentTask_.targetProfileId = dstOpt->id;
+        currentTask_.targetDatabase = selectedDatabase(Side::Target);
         currentTask_.targetName = dstOpt->name.isEmpty() ? dstOpt->database : dstOpt->name;
         currentTask_.targetDriver = dstOpt->driver;
     }
@@ -1601,6 +1550,8 @@ quesail::MigrationTaskPlan DataTransferPane::buildTaskSnapshotFromUi() const {
     }
     plan.sourceProfileId = currentProfileId(Side::Source);
     plan.targetProfileId = currentProfileId(Side::Target);
+    plan.sourceDatabase = selectedDatabase(Side::Source);
+    plan.targetDatabase = selectedDatabase(Side::Target);
     plan.sourceSchemas = selectedSourceSchemas();
     plan.targetSchema = selectedTargetSchema();
     plan.selectionMode = static_cast<quesail::ObjectSelectionMode>(selectionModeSelect_->currentData().toInt());

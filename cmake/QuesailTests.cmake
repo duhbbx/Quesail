@@ -267,6 +267,10 @@ quesail_add_desktop_test(quesail-data-generator-context-tests quesail-data-gener
     SOURCES tests/data_generator_context_test.cpp
     PCH
     TIMEOUT 30)
+quesail_add_desktop_test(quesail-data-transfer-database-scope-tests quesail-data-transfer-database-scope
+    SOURCES tests/data_transfer_database_scope_test.cpp
+    PCH
+    TIMEOUT 30)
 quesail_add_desktop_test(quesail-status-label-tests quesail-status-label
     SOURCES tests/status_label_test.cpp
     PCH
