@@ -39,6 +39,10 @@ set(quesail_dba_sources
     src/core/consul_dba.cpp
     src/core/zookeeper_dba.cpp
     src/core/apollo_dba.cpp
+    src/core/dameng_dba_ops.cpp
+    src/core/oracle_dba_ops.cpp
+    src/core/sqlserver_dba_ops.cpp
+    src/core/doris_governance.cpp
 )
 
 add_library(quesail_dba STATIC ${quesail_dba_sources})

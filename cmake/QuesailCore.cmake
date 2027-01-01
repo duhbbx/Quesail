@@ -239,11 +239,8 @@ set(quesail_core_sources
     src/core/mariadb_backup.cpp
     src/core/mariadb_rbac.cpp
     src/core/dameng_dba.cpp
-    src/core/dameng_dba_ops.cpp
     src/core/oracle_dba.cpp
-    src/core/oracle_dba_ops.cpp
     src/core/sqlserver_dba.cpp
-    src/core/sqlserver_dba_ops.cpp
     src/core/cluster_endpoints.cpp
     src/core/cluster_broadcast.cpp
     src/core/cluster_drift.cpp
@@ -258,7 +255,6 @@ set(quesail_core_sources
     src/core/doris_storage_ops.cpp
     src/core/doris_profile_analyzer.cpp
     src/core/doris_ingest_wizard.cpp
-    src/core/doris_governance.cpp
     src/core/database_storage_usage.cpp
     src/core/engine_registry.cpp
     src/core/engine_dialect_profile.cpp

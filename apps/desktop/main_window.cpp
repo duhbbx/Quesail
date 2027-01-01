@@ -49,7 +49,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     else try { preferences_ = loadApplicationSettings(quesail::localStorePath(dataDirectory_)); }
     catch (const std::exception &e) { preferencesWarning = QString::fromUtf8(e.what()); }
 
-    quesail::ui::setExportDirectory(*this, preferences_.exportDirectory);
+    quesail::ui::setExportDirectory(*this, preferences_.exportDirectory); applyDriverIsolationSetting(preferences_.isolateHighRiskNativeDrivers);
     {
         const QString piiPath = QDir(dataDirectory_).filePath(QStringLiteral("pii-masking.json"));
         quesail::PiiMaskingConfig loadedPii;

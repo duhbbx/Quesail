@@ -21,11 +21,6 @@
 
 namespace quesail {
 
-#ifdef QUESAIL_HAS_ORACLE
-void changeOracleExpiredPasswordNative(const ConnectionProfile &p,
-                                       const QString &oldPassword,
-                                       const QString &newPassword);
-#endif
 #ifdef QUESAIL_HAS_OCEANBASE_ORACLE
 bool oceanBaseOracleClientAvailable();
 void changeOceanBaseOracleExpiredPasswordNative(const ConnectionProfile &p,
@@ -306,13 +301,9 @@ PasswordChangeResult changeExpiredDatabasePassword(const ConnectionProfile &prof
                 return out;
             }
 #endif
-#ifdef QUESAIL_HAS_ORACLE
-            changeOracleExpiredPasswordNative(p, p.password, newPassword);
+            changeOracleExpiredPasswordDispatch(p, p.password, newPassword);
             out.succeeded = true;
             return out;
-#else
-            throw std::runtime_error(trText(QStringLiteral("此构建未包含 Oracle 客户端驱动。")).toUtf8().constData());
-#endif
         }
         if (isMySqlProtocolEngine(kind)) {
             changeMySqlExpiredPasswordDispatch(p, p.password, newPassword);

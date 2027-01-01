@@ -242,7 +242,21 @@ private slots:
         (void)reg.sqlServerOdbcDriver(SqlServerOdbcDriver::Automatic);
         const auto drivers = driverRegistry();
         QVERIFY(!drivers.isEmpty());
+#ifdef QUESAIL_ORACLE_PLUGIN_ENABLED
+        QVERIFY(reg.hasPluginId(QStringLiteral("quesail.driver.oracle")));
+        QVERIFY(!reg.isPluginLoaded(QStringLiteral("quesail.driver.oracle")));
 #endif
+#endif
+    }
+
+    void driverIsolationHostToggleSwitchesMode() {
+        const auto guard = qScopeGuard([] { resetNativeDriverIsolationHost(); });
+        resetNativeDriverIsolationHost();
+        QVERIFY(!activeNativeDriverIsolationHost()->isOutOfProcess());
+        registerNativeDriverIsolationHost(std::make_shared<OutOfProcessDriverHost>());
+        QVERIFY(activeNativeDriverIsolationHost()->isOutOfProcess());
+        resetNativeDriverIsolationHost();
+        QVERIFY(!activeNativeDriverIsolationHost()->isOutOfProcess());
     }
 };
 

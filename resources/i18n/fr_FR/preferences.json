@@ -1,7 +1,4 @@
 {
-  "locale": "fr_FR",
-  "module": "preferences",
-  "version": 1,
   "entries": {
     "\nJRE / JDBC 进程内存与线程排查\n": "\nDiagnostic mémoire et threads du processus JRE / JDBC\n",
     " engine = InnoDB default charset = utf8mb4 row_format = dynamic comment = '学生成绩'": " engine = InnoDB default charset = utf8mb4 row_format = dynamic comment = 'Notes des étudiants'",
@@ -326,6 +323,7 @@
     "在每个 JOIN 关键字前另起一行。": "Commence chaque clause JOIN sur une nouvelle ligne.",
     "在水印文案后附加当前连接名称与登录用户名。": "Ajoute le nom de la connexion et l'utilisateur après le texte du filigrane.",
     "在水印文案末尾附加当前时间（yyyy-MM-dd HH:mm）。": "Ajoute l'horodatage actuel (yyyy-MM-dd HH:mm) à la fin du filigrane.",
+    "在独立子进程中隔离高风险原生驱动": "Isoler les pilotes natifs à haut risque dans un sous-processus distinct",
     "在结果与数据表列头显示字段注释": "Afficher les commentaires de colonne dans les en-têtes de résultats et de tables",
     "在编辑器中用橙色波浪线和行号标记提示存在风险的语句。": "Signale les instructions risquées par un soulignement ondulé orange et un repère de marge.",
     "在编辑器停止输入后自动后台预查已连接查询的潜在影响范围。": "Analyse automatiquement l'impact potentiel en arrière-plan après une pause de saisie.",
@@ -992,5 +990,8 @@
     "默认（全部数据库）": "Par défaut (toutes les bases)",
     "鼠标悬停在表、视图、字段或函数名上时显示注释与字段结构预览卡片。": "Affiche les commentaires et la structure des colonnes au survol d'une table, vue, colonne ou fonction.",
     "（已提交 %1 / 上限 %2）": "(Validé %1 / Limite %2)"
-  }
+  },
+  "locale": "fr_FR",
+  "module": "preferences",
+  "version": 1
 }

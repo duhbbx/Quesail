@@ -1509,6 +1509,7 @@
     "未找到 GCP ADC 凭据文件": "未找到 GCP ADC 凭据文件",
     "未找到 Linux perf 命令，请安装 linux-tools / perf 后重试，或使用 ./scripts/profile-flamegraph.sh。": "未找到 Linux perf 命令，请安装 linux-tools / perf 后重试，或使用 ./scripts/profile-flamegraph.sh。",
     "未找到 MySQL 原生驱动插件": "未找到 MySQL 原生驱动插件",
+    "未找到 Oracle 原生驱动插件": "未找到 Oracle 原生驱动插件",
     "未找到 PostgreSQL 原生驱动插件": "未找到 PostgreSQL 原生驱动插件",
     "未找到 SQLCipher 动态库（libsqlcipher）。请安装 SQLCipher（例如 macOS: brew install sqlcipher）或在 SQLite 连接高级设置中指定动态库路径。": "未找到 SQLCipher 动态库（libsqlcipher）。请安装 SQLCipher（例如 macOS: brew install sqlcipher）或在 SQLite 连接高级设置中指定动态库路径。",
     "未找到支持该数据库的驱动插件": "未找到支持该数据库的驱动插件",

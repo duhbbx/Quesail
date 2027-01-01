@@ -991,11 +991,7 @@ QVector<PriorityEngineReadiness> inspectDeferredPriorityEnginesReadiness(const Q
         const CustomJdbcDriverSpec *customSpec = findMatchingCustomSpec(customSpecs, customKeywords);
 
         if (kind == DatabaseKind::Oracle) {
-#ifdef QUESAIL_HAS_ORACLE
-            const bool hasNativeOciCompiled = compiled.contains(DatabaseKind::Oracle);
-#else
-            const bool hasNativeOciCompiled = false;
-#endif
+            const bool hasNativeOciCompiled = hasNativeDriverCompiled(DatabaseKind::Oracle);
             const bool hasInstantClient = checkOracleInstantClientHint();
             const bool hasManagedJdbc = (check.reason == MissingDriverReason::None);
             item.driverReady = hasManagedJdbc || (hasNativeOciCompiled && hasInstantClient) || (customSpec != nullptr);

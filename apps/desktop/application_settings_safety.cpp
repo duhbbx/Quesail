@@ -4,6 +4,8 @@
 #include "components.hpp"
 #include "env_watermark_overlay.hpp"
 #include "preferences_widgets.hpp"
+#include "quesail/driver_host_client.hpp"
+#include "quesail/driver_isolation.hpp"
 #include "quesail/i18n.hpp"
 
 #include <QAction>
@@ -17,6 +19,16 @@
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QVBoxLayout>
+#include <memory>
+
+void applyDriverIsolationSetting(bool enabled) {
+    if (enabled) {
+        quesail::registerNativeDriverIsolationHost(
+            std::make_shared<quesail::OutOfProcessDriverHost>());
+    } else {
+        quesail::resetNativeDriverIsolationHost();
+    }
+}
 
 SqlSafetySettingsSectionHandle buildSqlSafetySettingsSection(
     quesail::ui::PreferenceForm *safety,
@@ -50,6 +62,7 @@ SqlSafetySettingsSectionHandle buildSqlSafetySettingsSection(
     auto *safetyUnmeasured = safetyToggle("范围无法预查时也要求确认", "settingsSqlSafetyUnmeasured", risk.confirmUnmeasured);
     auto *dropNameConfirm = safetyToggle("删除对象时要求输入名称确认", "settingsRequireNameConfirmOnDrop", settings.requireNameConfirmOnDrop);
     auto *checkExtDepsOnSave = safetyToggle("保存表结构前检查跨表外部依赖", "settingsCheckExternalDepsOnTableSave", settings.checkExternalDepsOnTableSave);
+    auto *isolateDrivers = safetyToggle("在独立子进程中隔离高风险原生驱动", "settingsIsolateHighRiskNativeDrivers", settings.isolateHighRiskNativeDrivers);
 
     safety->section("预查阈值");
     auto *safetyRows = safetyNumber("匹配行数达到", "settingsSqlSafetyRows", risk.rowThreshold, 1, 10000, " 行");
@@ -250,6 +263,7 @@ SqlSafetySettingsSectionHandle buildSqlSafetySettingsSection(
             safetyUnmeasured->setChecked(r.confirmUnmeasured);
             dropNameConfirm->setChecked(next.requireNameConfirmOnDrop);
             checkExtDepsOnSave->setChecked(next.checkExternalDepsOnTableSave);
+            isolateDrivers->setChecked(next.isolateHighRiskNativeDrivers);
             safetyRows->setValue(r.rowThreshold);
             safetyPercent->setValue(r.percentThreshold);
             safetyTimeout->setValue(r.timeoutMs);
@@ -276,6 +290,7 @@ SqlSafetySettingsSectionHandle buildSqlSafetySettingsSection(
         };
         target.requireNameConfirmOnDrop = dropNameConfirm->isChecked();
         target.checkExternalDepsOnTableSave = checkExtDepsOnSave->isChecked();
+        target.isolateHighRiskNativeDrivers = isolateDrivers->isChecked();
         target.productionWatermark = readDraft();
         if (appLockSection.commit)
             appLockSection.commit(target);

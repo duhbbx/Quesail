@@ -156,7 +156,8 @@ struct ApplicationSettings {
          sqlEditorWordWrap = false, autoTriggerAutocomplete = true,
          insertSpaceAfterCompletion = false, trimPastedCellWhitespace = false,
          keepQuickLookWindowOnAppSwitch = false, showResultRowNumbers = true,
-         requireNameConfirmOnDrop = true, checkExternalDepsOnTableSave = true;
+         requireNameConfirmOnDrop = true, checkExternalDepsOnTableSave = true,
+         isolateHighRiskNativeDrivers = false;
     int navigatorRowHeightPx = 24;
     int navigatorFontSizePt = 13;
     QString defaultTablePropertiesTab = QStringLiteral("ddl");
@@ -288,6 +289,7 @@ private:
     std::unique_ptr<State> state_;
 };
 
+void applyDriverIsolationSetting(bool enabled);
 bool editApplicationSettings(QWidget *, const QString &path, quesail::sql::compiler::Dialect, const QString &sample,
                              int category = 0, QHash<QString, quesail::AiProfileSecrets> *aiSessionSecrets = nullptr,
                              AgentMcpRuntime *mcpRuntime = nullptr,

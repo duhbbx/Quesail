@@ -82,7 +82,7 @@
     "src/core/connection_options.cpp": 2926,
     "src/core/data_edit.cpp": 4356,
     "src/core/data_transfer.cpp": 1650,
-    "src/core/database.cpp": 2048,
+    "src/core/database.cpp": 2035,
     "src/core/database_tools.cpp": 3290,
     "src/core/debugger.cpp": 2142,
     "src/core/document_commands.cpp": 1760,

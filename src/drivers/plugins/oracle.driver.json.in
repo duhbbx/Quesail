@@ -1,0 +1,10 @@
+{
+  "abiVersion": 1,
+  "pluginId": "quesail.driver.oracle",
+  "displayName": "Oracle Native Driver (ODPI-C / OCI)",
+  "pluginVersion": "1.0.0",
+  "library": "@PLUGIN_LIBRARY_FILE@",
+  "drivers": [
+    "oracle"
+  ]
+}

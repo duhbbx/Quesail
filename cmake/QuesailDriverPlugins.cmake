@@ -119,6 +119,23 @@ if(QUESAIL_REDIS_PLUGIN_ENABLED)
     list(APPEND _quesail_built_plugins quesail_driver_redis)
 endif()
 
+if(QUESAIL_ORACLE_PLUGIN_ENABLED)
+    set(_quesail_oracle_plugin_libs quesail_odpi ${QUESAIL_QT}::Network)
+    if(QUESAIL_QT STREQUAL "Qt6")
+        list(APPEND _quesail_oracle_plugin_libs Qt6::Core5Compat)
+    endif()
+    quesail_add_driver_plugin(quesail_driver_oracle
+        "${QUESAIL_DRIVER_PLUGINS_DIR}"
+        "${CMAKE_SOURCE_DIR}/src/drivers/plugins/oracle.driver.json.in"
+        OUTPUT_NAME "quesail_driver_oracle"
+        SOURCES
+            src/drivers/plugins/oracle_driver_plugin.cpp
+            src/drivers/oracle.cpp
+        DEFS QUESAIL_HAS_ORACLE=1
+        LIBS ${_quesail_oracle_plugin_libs})
+    list(APPEND _quesail_built_plugins quesail_driver_oracle)
+endif()
+
 if(_quesail_built_plugins)
     add_custom_target(quesail_driver_plugins ALL DEPENDS ${_quesail_built_plugins})
 endif()

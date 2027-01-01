@@ -85,9 +85,6 @@ void configureSqliteCompiler(sql::compiler::LanguageOptions &options) {
     options.sqliteBinaryJsonWalk = modules.binary;
 }
 
-#ifdef QUESAIL_HAS_ORACLE
-std::unique_ptr<Database> connectOracle(const ConnectionProfile&);
-#endif
 QueryResult Database::transaction(TransactionAction action,const Cancellation& cancel){return execute(action==TransactionAction::Begin?"BEGIN":action==TransactionAction::Commit?"COMMIT":"ROLLBACK",{},cancel);}
 QueryResult Database::executeDefinition(const QString& query,QueryLimits limits,const Cancellation& cancel,
                                         const QVector<QVariant>& values) {
@@ -483,9 +480,7 @@ QVector<DatabaseKind> availableDrivers() {
     if (hasPostgresNativeDriver()) out << DatabaseKind::PostgreSQL << DatabaseKind::PolarDbPostgres << DatabaseKind::CockroachDb << DatabaseKind::YugabyteDb;
     if (hasMySqlNativeDriver()) out << DatabaseKind::MySQL << DatabaseKind::OceanBase << DatabaseKind::MariaDB << DatabaseKind::TiDB << DatabaseKind::PolarDbMySql << DatabaseKind::Doris << DatabaseKind::StarRocks;
     if (hasSqlServerNativeDriver()) out << DatabaseKind::SQLServer;
-#ifdef QUESAIL_HAS_ORACLE
-    out << DatabaseKind::Oracle;
-#endif
+    if (hasOracleNativeDriver()) out << DatabaseKind::Oracle;
 #ifdef QUESAIL_HAS_OCEANBASE_ORACLE
     if (oceanBaseOracleClientAvailable()) out << DatabaseKind::OceanBaseOracle;
 #endif
@@ -597,11 +592,7 @@ bool hasNativeDriverCompiled(DatabaseKind kind) {
     case DatabaseKind::SQLServer:
         return hasSqlServerNativeDriver();
     case DatabaseKind::Oracle:
-#ifdef QUESAIL_HAS_ORACLE
-        return true;
-#else
-        return false;
-#endif
+        return hasOracleNativeDriver();
     case DatabaseKind::OceanBaseOracle:
 #ifdef QUESAIL_HAS_OCEANBASE_ORACLE
         return oceanBaseOracleClientAvailable();
@@ -1039,11 +1030,7 @@ std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolated
 #ifdef QUESAIL_HAS_JDBC
         if (oracleUsesJdbcThin(p)) return connectOracleJdbc(p, isolatedProcess);
 #endif
-#ifdef QUESAIL_HAS_ORACLE
-        return openNativeDriverWithIsolationSeam(p, [&] { return connectOracle(p); });
-#else
-        fail("此构建未包含 Oracle 本地客户端适配器，请使用免客户端 JDBC Thin 模式");
-#endif
+        return openNativeDriverWithIsolationSeam(p, [&] { return openOracleNative(p); });
     }
     if (isRedisFamily(p.driver) && hasRedisNativeDriver())
         return openNativeDriverWithIsolationSeam(p, [&] { return openRedisNative(p); });

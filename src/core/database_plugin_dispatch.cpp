@@ -29,6 +29,12 @@ void changeSqlServerExpiredPasswordOdbc(const ConnectionProfile &,
 std::unique_ptr<Database> connectRedis(const ConnectionProfile &);
 bool redisDriverAvailable();
 #endif
+#ifdef QUESAIL_HAS_ORACLE
+std::unique_ptr<Database> connectOracle(const ConnectionProfile &);
+void changeOracleExpiredPasswordNative(const ConnectionProfile &,
+                                       const QString &,
+                                       const QString &);
+#endif
 
 namespace {
 
@@ -74,6 +80,16 @@ bool hasRedisNativeDriver() {
     return redisDriverAvailable();
 #elif defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
     return DriverPluginRegistry::instance().isDriverAvailable(DatabaseKind::Redis);
+#else
+    return false;
+#endif
+}
+
+bool hasOracleNativeDriver() {
+#if defined(QUESAIL_HAS_ORACLE)
+    return true;
+#elif defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS) && defined(QUESAIL_HAS_ORACLE_PLUGIN)
+    return DriverPluginRegistry::instance().hasPluginId(QStringLiteral("quesail.driver.oracle"));
 #else
     return false;
 #endif
@@ -150,6 +166,22 @@ std::unique_ptr<Database> openRedisNative(const ConnectionProfile &profile) {
 #endif
 }
 
+std::unique_ptr<Database> openOracleNative(const ConnectionProfile &profile) {
+#if defined(QUESAIL_HAS_ORACLE)
+    return connectOracle(profile);
+#elif defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS) && defined(QUESAIL_HAS_ORACLE_PLUGIN)
+    QString err;
+    if (auto db = DriverPluginRegistry::instance().createDatabaseByPluginId(
+            QStringLiteral("quesail.driver.oracle"), profile, &err)) {
+        return db;
+    }
+    throwMissingPlugin(trText(QStringLiteral("未找到 Oracle 原生驱动插件")), err);
+#else
+    Q_UNUSED(profile);
+    throwMissingPlugin(trText(QStringLiteral("此构建未包含 Oracle 本地客户端适配器，请使用免客户端 JDBC Thin 模式")), {});
+#endif
+}
+
 void changeSqlServerExpiredPasswordDispatch(const ConnectionProfile &profile,
                                             const QString &oldPassword,
                                             const QString &newPassword) {
@@ -177,6 +209,21 @@ void changeMySqlExpiredPasswordDispatch(const ConnectionProfile &profile,
     Q_UNUSED(oldPassword);
     Q_UNUSED(newPassword);
     throwMissingPlugin(trText(QStringLiteral("此构建未包含 MySQL 客户端驱动。")), {});
+#endif
+}
+
+void changeOracleExpiredPasswordDispatch(const ConnectionProfile &profile,
+                                         const QString &oldPassword,
+                                         const QString &newPassword) {
+#if defined(QUESAIL_HAS_ORACLE)
+    changeOracleExpiredPasswordNative(profile, oldPassword, newPassword);
+#elif defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS) && defined(QUESAIL_HAS_ORACLE_PLUGIN)
+    DriverPluginRegistry::instance().changeOracleExpiredPassword(profile, oldPassword, newPassword);
+#else
+    Q_UNUSED(profile);
+    Q_UNUSED(oldPassword);
+    Q_UNUSED(newPassword);
+    throwMissingPlugin(trText(QStringLiteral("此构建未包含 Oracle 客户端驱动。")), {});
 #endif
 }
 

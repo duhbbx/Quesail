@@ -1,7 +1,4 @@
 {
-  "locale": "en_US",
-  "module": "preferences",
-  "version": 1,
   "entries": {
     "\nJRE / JDBC 进程内存与线程排查\n": "\nJRE / JDBC Process Memory & Thread Troubleshooting\n",
     " engine = InnoDB default charset = utf8mb4 row_format = dynamic comment = '学生成绩'": " engine = InnoDB default charset = utf8mb4 row_format = dynamic comment = 'Student Grades'",
@@ -326,6 +323,7 @@
     "在每个 JOIN 关键字前另起一行。": "Start each JOIN clause on a new line.",
     "在水印文案后附加当前连接名称与登录用户名。": "Append the current connection name and username after the watermark text.",
     "在水印文案末尾附加当前时间（yyyy-MM-dd HH:mm）。": "Append the current timestamp (yyyy-MM-dd HH:mm) at the end of the watermark text.",
+    "在独立子进程中隔离高风险原生驱动": "Isolate high-risk native drivers in a separate subprocess",
     "在结果与数据表列头显示字段注释": "Show Column Comments in Result and Table Headers",
     "在编辑器中用橙色波浪线和行号标记提示存在风险的语句。": "Highlight risky statements with amber squiggly underlines and gutter markers in the editor.",
     "在编辑器停止输入后自动后台预查已连接查询的潜在影响范围。": "Automatically probe potential impact scope in the background after typing pauses on connected editors.",
@@ -992,5 +990,8 @@
     "默认（全部数据库）": "Default (all databases)",
     "鼠标悬停在表、视图、字段或函数名上时显示注释与字段结构预览卡片。": "Show comments and column structure preview cards when hovering over tables, views, columns, or functions.",
     "（已提交 %1 / 上限 %2）": "(Committed %1 / Limit %2)"
-  }
+  },
+  "locale": "en_US",
+  "module": "preferences",
+  "version": 1
 }

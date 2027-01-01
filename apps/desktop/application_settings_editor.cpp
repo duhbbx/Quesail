@@ -1318,7 +1318,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
         categories->setCurrentRow(mcpSettingsCategory);
         return false;
       }
-      saveApplicationSettings(state.path, settings);
+      saveApplicationSettings(state.path, settings); applyDriverIsolationSetting(settings.isolateHighRiskNativeDrivers);
       quesail::ui::EditorVimController::applyVimModeToAllEditors(settings.vimModeEnabled);
       state.settings = settings;
       state.committedThemeMode = settings.themeMode;

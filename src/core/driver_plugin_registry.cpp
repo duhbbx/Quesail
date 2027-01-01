@@ -710,4 +710,23 @@ void DriverPluginRegistry::changeMySqlExpiredPassword(const ConnectionProfile &p
     }
 }
 
+void DriverPluginRegistry::changeOracleExpiredPassword(const ConnectionProfile &profile,
+                                                       const QString &oldPassword,
+                                                       const QString &newPassword) {
+    const QByteArray oldUtf8 = oldPassword.toUtf8();
+    const QByteArray newUtf8 = newPassword.toUtf8();
+    QuesailExpiredPasswordHookArgs args{};
+    args.connectionProfilePtr = &profile;
+    args.oldPasswordUtf8 = oldUtf8.constData();
+    args.newPasswordUtf8 = newUtf8.constData();
+    QString err;
+    if (!invokeHookByPluginId(QStringLiteral("quesail.driver.oracle"),
+                              "changeExpiredPassword", &args, nullptr, &err)) {
+        const QString msg = err.isEmpty()
+            ? trText(QStringLiteral("此构建未包含 Oracle 客户端驱动。"))
+            : err;
+        throw std::runtime_error(msg.toUtf8().constData());
+    }
+}
+
 } // namespace quesail

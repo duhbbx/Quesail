@@ -1,7 +1,4 @@
 {
-  "locale": "de_DE",
-  "module": "preferences",
-  "version": 1,
   "entries": {
     "\nJRE / JDBC 进程内存与线程排查\n": "\nSpeicher- und Thread-Fehlerbehebung für JRE- / JDBC-Prozesse\n",
     " engine = InnoDB default charset = utf8mb4 row_format = dynamic comment = '学生成绩'": " engine = InnoDB default charset = utf8mb4 row_format = dynamic comment = 'Schülernoten'",
@@ -326,6 +323,7 @@
     "在每个 JOIN 关键字前另起一行。": "Beginnt jede JOIN-Klausel in einer neuen Zeile.",
     "在水印文案后附加当前连接名称与登录用户名。": "Hängt den aktuellen Verbindungsnamen und Benutzernamen an den Wasserzeichentext an.",
     "在水印文案末尾附加当前时间（yyyy-MM-dd HH:mm）。": "Hängt den aktuellen Zeitstempel (yyyy-MM-dd HH:mm) an das Wasserzeichen an.",
+    "在独立子进程中隔离高风险原生驱动": "Hochrisiko-Nativtreiber in einem separaten Unterprozess isolieren",
     "在结果与数据表列头显示字段注释": "Spaltenkommentare in Ergebnis- und Tabellenköpfen anzeigen",
     "在编辑器中用橙色波浪线和行号标记提示存在风险的语句。": "Markiert riskante Anweisungen im Editor mit orangefarbenen Wellenlinien und Randmarkierungen.",
     "在编辑器停止输入后自动后台预查已连接查询的潜在影响范围。": "Prüft nach Eingabepause im Hintergrund automatisch die mögliche Auswirkung verbundener Abfragen.",
@@ -992,5 +990,8 @@
     "默认（全部数据库）": "Standard (alle Datenbanken)",
     "鼠标悬停在表、视图、字段或函数名上时显示注释与字段结构预览卡片。": "Zeigt beim Überfahren von Tabellen, Views, Spalten oder Funktionen eine Vorschaukarte mit Kommentaren.",
     "（已提交 %1 / 上限 %2）": "(Festgeschrieben %1 / Limit %2)"
-  }
+  },
+  "locale": "de_DE",
+  "module": "preferences",
+  "version": 1
 }

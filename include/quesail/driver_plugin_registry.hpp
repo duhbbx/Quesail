@@ -80,6 +80,9 @@ public:
     void changeMySqlExpiredPassword(const ConnectionProfile &profile,
                                     const QString &oldPassword,
                                     const QString &newPassword);
+    void changeOracleExpiredPassword(const ConnectionProfile &profile,
+                                     const QString &oldPassword,
+                                     const QString &newPassword);
 
 private:
     DriverPluginRegistry();
