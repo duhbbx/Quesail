@@ -16,6 +16,7 @@
 
 #include <QBuffer>
 #include <QElapsedTimer>
+#include <QRegularExpression>
 #include <QScopeGuard>
 #include <QThread>
 #include <cmath>
@@ -360,6 +361,11 @@ inline void verifyExtendedSqlGoldenJourneys(Database& db,
 
         QString restoreSql = dumped;
         restoreSql.replace(tblA, rName, Qt::CaseInsensitive);
+        if (kind == DatabaseKind::SQLServer) {
+            restoreSql.remove(QRegularExpression(
+                QStringLiteral("\\bCONSTRAINT\\s+\\[PK__[^\\]]+\\]\\s+"),
+                QRegularExpression::CaseInsensitiveOption));
+        }
         const QStringList stmts = restoreSql.split(QLatin1Char(';'), Qt::SkipEmptyParts);
         int executedCreate = 0;
         for (int i = 0; i < int(stmts.size()); ++i) {
@@ -385,7 +391,8 @@ inline void verifyExtendedSqlGoldenJourneys(Database& db,
         const QString selSql = QStringLiteral("SELECT * FROM %1").arg(qTblA);
         if (statementSupportsExecutionPlan(kind, selSql)) {
             const QString planSchema = (isMySqlFamily(kind) || isAnalyticalMySql(kind) ||
-                                        kind == DatabaseKind::SQLite || kind == DatabaseKind::ClickHouse)
+                                        kind == DatabaseKind::SQLite || kind == DatabaseKind::ClickHouse ||
+                                        kind == DatabaseKind::SQLServer)
                 ? QString()
                 : schema;
             const auto planRes = readQueryPlan(scoped, selSql, lim, cancel, {}, planSchema);

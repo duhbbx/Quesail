@@ -50,7 +50,7 @@ bool isOracleOrDameng(DatabaseKind kind) {
 ConnectionProfile scopedProfile(const ConnectionProfile &profile, const QString &schema) {
     ConnectionProfile scoped = profile;
     scoped.advanced.initialSql.clear();
-    if (isMySqlFamily(scoped.driver) && !schema.trimmed().isEmpty())
+    if ((isMySqlFamily(scoped.driver) || isAnalyticalMySql(scoped.driver)) && !schema.trimmed().isEmpty())
         scoped.database = schema.trimmed();
     return scoped;
 }
@@ -61,7 +61,7 @@ QString effectiveSchemaName(const ConnectionProfile &profile, const QString &sch
         return trimmed;
     if (isSqliteFamily(profile.driver))
         return QStringLiteral("main");
-    if (isMySqlFamily(profile.driver))
+    if (isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver))
         return profile.database.trimmed();
     if (isPostgresFamily(profile.driver))
         return QStringLiteral("public");
@@ -1285,7 +1285,7 @@ TargetSchemaInspection inspectTargetSchemaWithDb(Database &dbRef, const Connecti
         return inspection;
     }
 
-    if (isMySqlFamily(k)) {
+    if (isMySqlFamily(k) || isAnalyticalMySql(k)) {
         inspection.canAutoCreate = !effective.isEmpty();
         if (!effective.isEmpty()) {
             inspection.createSchemaSql = QStringLiteral("CREATE DATABASE IF NOT EXISTS %1")

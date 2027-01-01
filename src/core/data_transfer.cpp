@@ -953,7 +953,7 @@ QString mapColumnTypeBetweenDialects(const QString &sourceType, DatabaseKind sou
     const TypeMapping *m = &kGeneric;
     if (isSqliteFamily(targetKind))
         m = &kSqlite;
-    else if (isMySqlFamily(targetKind))
+    else if (isMySqlFamily(targetKind) || isAnalyticalMySql(targetKind))
         m = &kMySql;
     else if (isPostgresFamily(targetKind))
         m = &kPostgres;

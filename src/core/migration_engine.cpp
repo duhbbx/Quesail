@@ -24,7 +24,7 @@ QString effectiveSchemaName(const ConnectionProfile &profile, const QString &sch
     const QString trimmed = schema.trimmed();
     if (!trimmed.isEmpty())
         return trimmed;
-    if (isMySqlFamily(profile.driver))
+    if (isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver))
         return profile.database;
     if (isSqliteFamily(profile.driver))
         return QStringLiteral("main");
@@ -37,14 +37,14 @@ QString effectiveSchemaName(const ConnectionProfile &profile, const QString &sch
 
 ConnectionProfile scopedProfileForSchema(const ConnectionProfile &profile, const QString &schema) {
     ConnectionProfile scoped = profile;
-    if (isMySqlFamily(scoped.driver) && !schema.trimmed().isEmpty())
+    if ((isMySqlFamily(scoped.driver) || isAnalyticalMySql(scoped.driver)) && !schema.trimmed().isEmpty())
         scoped.database = schema.trimmed();
     scoped.advanced.initialSql.clear();
     return scoped;
 }
 
 QString sqlStringLiteral(QString text, DatabaseKind driver) {
-    if (isMySqlFamily(driver))
+    if (isMySqlFamily(driver) || isAnalyticalMySql(driver))
         text.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
     text.replace(QLatin1Char('\''), QStringLiteral("''"));
     return QStringLiteral("'") + text + QStringLiteral("'");
@@ -91,7 +91,7 @@ QVariant normalizeValueForTarget(const QVariant &value, const TableColumn &targe
 }
 
 bool supportsMultiRowInsert(DatabaseKind kind) {
-    return isSqliteFamily(kind) || isMySqlFamily(kind) || isPostgresFamily(kind) || kind == K::DuckDb;
+    return isSqliteFamily(kind) || isMySqlFamily(kind) || isAnalyticalMySql(kind) || isPostgresFamily(kind) || kind == K::DuckDb;
 }
 
 bool supportsOnConflictUpsert(DatabaseKind kind) {
@@ -234,7 +234,7 @@ bool targetObjectExists(Database &dstDb, const ConnectionProfile &scopedDst, Mig
     CatalogNode node;
     node.kind = migrationObjectKindKey(kind);
     node.object = node.name = name;
-    if (isMySqlFamily(k))
+    if (isMySqlFamily(k) || isAnalyticalMySql(k))
         node.database = effSchema;
     else
         node.schema = effSchema;
@@ -279,7 +279,7 @@ bool targetObjectExists(Database &dstDb, const ConnectionProfile &scopedDst, Mig
             }
         }
 
-        if (isMySqlFamily(k)) {
+        if (isMySqlFamily(k) || isAnalyticalMySql(k)) {
             QString q;
             const QString dbLit = sqlStringLiteral(effSchema, k);
             const QString nameLit = sqlStringLiteral(name, k);
@@ -1018,7 +1018,7 @@ MigrationTaskPlan planMigrationTask(const ConnectionProfile &source, const QStri
 
             tp.targetDefinition.node.kind = QStringLiteral("table");
             tp.targetDefinition.node.object = tp.targetDefinition.node.name = obj.targetName;
-            if (isMySqlFamily(target.driver)) {
+            if (isMySqlFamily(target.driver) || isAnalyticalMySql(target.driver)) {
                 tp.targetDefinition.node.database = plan.targetSchema;
                 tp.targetDefinition.node.schema.clear();
             } else {

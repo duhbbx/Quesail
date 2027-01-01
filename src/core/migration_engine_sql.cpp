@@ -3250,7 +3250,7 @@ TableSplitDdl buildSplitTableDdl(const ConnectionProfile &target, const TableDef
             if (isSqliteFamily(k)) {
                 obj.referenceSchema.clear();
                 obj.referenceDatabase.clear();
-            } else if (isMySqlFamily(k)) {
+            } else if (isMySqlFamily(k) || isAnalyticalMySql(k)) {
                 if (obj.referenceSchema.trimmed().isEmpty()) {
                     obj.referenceSchema = !obj.referenceDatabase.trimmed().isEmpty()
                                               ? obj.referenceDatabase.trimmed()
@@ -3274,7 +3274,7 @@ TableSplitDdl buildSplitTableDdl(const ConnectionProfile &target, const TableDef
                 keptInline.push_back(obj);
         }
         baseDef.objects = std::move(keptInline);
-        if (k == K::ClickHouse) for (auto &col : baseDef.columns) if (col.primaryKey > 0) col.nullable = false;
+        if (k == K::ClickHouse || isAnalyticalMySql(k)) for (auto &col : baseDef.columns) if (col.primaryKey > 0) col.nullable = false;
         try {
             split.baseTableSql = createTableSql(target, baseDef).trimmed();
         } catch (const std::exception &) {
@@ -3771,7 +3771,7 @@ void reapplyColumnLengthPolicy(const ConnectionProfile &target, MigrationTaskPla
         const QString effTargetName = obj.targetName.trimmed().isEmpty() ? obj.name : obj.targetName.trimmed();
         defForDdl.node.kind = QStringLiteral("table");
         defForDdl.node.object = defForDdl.node.name = effTargetName;
-        if (isMySqlFamily(target.driver)) {
+        if (isMySqlFamily(target.driver) || isAnalyticalMySql(target.driver)) {
             defForDdl.node.database = effSchema;
             defForDdl.node.schema.clear();
         } else {

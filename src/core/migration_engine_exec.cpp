@@ -150,7 +150,7 @@ void writeBatchRowsWithPolicy(Database &dstDb, const ConnectionProfile &target, 
     }
 
     bool useTransaction = false;
-    if (transactionPerChunk) {
+    if (transactionPerChunk && !isAnalyticalMySql(k)) {
         try {
             const auto tx = dstDb.transaction(TransactionAction::Begin, cancel);
             if (tx.cancelled || (cancel && cancel->load()))
@@ -1249,7 +1249,7 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                     TableDefinition syncedDef = obj.tablePlan.targetDefinition;
                     syncedDef.node.kind = QStringLiteral("table");
                     syncedDef.node.object = syncedDef.node.name = effectiveTargetName;
-                    if (isMySqlFamily(target.driver)) {
+                    if (isMySqlFamily(target.driver) || isAnalyticalMySql(target.driver)) {
                         syncedDef.node.database = effTargetSchema;
                         syncedDef.node.schema.clear();
                     } else {
@@ -1285,7 +1285,7 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                         TableDefinition renamedDef = obj.tablePlan.targetDefinition;
                         renamedDef.node.kind = QStringLiteral("table");
                         renamedDef.node.object = renamedDef.node.name = effectiveTargetName;
-                        if (isMySqlFamily(target.driver)) {
+                        if (isMySqlFamily(target.driver) || isAnalyticalMySql(target.driver)) {
                             renamedDef.node.database = effTargetSchema;
                             renamedDef.node.schema.clear();
                         } else {
@@ -1308,7 +1308,7 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                         if (obj.kind == MigrationObjectKind::Table && !obj.tablePlan.targetDefinition.columns.isEmpty()) {
                             TableDefinition renamedDef = obj.tablePlan.targetDefinition;
                             renamedDef.node.object = renamedDef.node.name = effectiveTargetName;
-                            if (isMySqlFamily(target.driver)) {
+                            if (isMySqlFamily(target.driver) || isAnalyticalMySql(target.driver)) {
                                 renamedDef.node.database = effTargetSchema;
                                 renamedDef.node.schema.clear();
                             } else {
@@ -1602,7 +1602,7 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                 }
                 targetDef.node.kind = QStringLiteral("table");
                 targetDef.node.object = targetDef.node.name = effectiveTargetName;
-                if (isMySqlFamily(target.driver)) {
+                if (isMySqlFamily(target.driver) || isAnalyticalMySql(target.driver)) {
                     targetDef.node.database = effTargetSchema;
                     targetDef.node.schema.clear();
                 } else {
@@ -1665,7 +1665,7 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
 
                     if (plan.dataConflict == DataConflictPolicy::TruncateAndInsert) {
                         const QString qTarget = tableQualifiedName(scopedDst, targetDef.node);
-                        const QueryResult delRes = workerDstDb.execute((scopedDst.driver == K::ClickHouse ? QStringLiteral("TRUNCATE TABLE ") : QStringLiteral("DELETE FROM ")) + qTarget, {}, cancel);
+                        const QueryResult delRes = workerDstDb.execute(((scopedDst.driver == K::ClickHouse || isAnalyticalMySql(scopedDst.driver)) ? QStringLiteral("TRUNCATE TABLE ") : QStringLiteral("DELETE FROM ")) + qTarget, {}, cancel);
                         if (delRes.cancelled || isCancelled()) {
                             atomicCancelled.store(true);
                             return;

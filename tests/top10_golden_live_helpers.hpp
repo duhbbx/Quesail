@@ -180,6 +180,7 @@ inline void verifySqlGoldenJourneys(Database& db,
         schema = activeDb;
         scoped.database = activeDb;
         execBestEffort(db, QStringLiteral("CREATE DATABASE IF NOT EXISTS %1").arg(quoteIdentifier(activeDb, kind)), cancel);
+        execBestEffort(db, QStringLiteral("USE %1").arg(quoteIdentifier(activeDb, kind)), cancel);
         dropTempDbSql = QStringLiteral("DROP DATABASE IF EXISTS %1").arg(quoteIdentifier(activeDb, kind));
     }
     const QString qTblA = qualifyTable(kind, schema, tblA);
@@ -606,8 +607,12 @@ inline void verifySqlGoldenJourneys(Database& db,
         }
         if (failedCount > 0)
             return QStringLiteral("migration failedObjects=%1 (%2)").arg(failedCount).arg(firstErr);
+        if (firstErr.isEmpty() && !report.errors.isEmpty())
+            firstErr = report.errors.first().rawMessage;
         if (report.totalMigratedRows < 3)
-            return QStringLiteral("expected >=3 migrated rows, got %1").arg(report.totalMigratedRows);
+            return QStringLiteral("expected >=3 migrated rows, got %1%2")
+                .arg(report.totalMigratedRows)
+                .arg(firstErr.isEmpty() ? QString{} : (QStringLiteral(" (") + firstErr + QLatin1Char(')')));
         return {};
     });
 

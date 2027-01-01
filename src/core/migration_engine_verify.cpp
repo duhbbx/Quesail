@@ -174,7 +174,7 @@ PostMigrationVerification runPostMigrationVerification(const ConnectionProfile &
             if (dstNode.object.isEmpty()) {
                 dstNode.kind = QStringLiteral("table");
                 dstNode.object = dstNode.name = tgtName;
-                if (isMySqlFamily(target.driver))
+                if (isMySqlFamily(target.driver) || isAnalyticalMySql(target.driver))
                     dstNode.database = effectiveSchemaName(target, plan.targetSchema);
                 else
                     dstNode.schema = effectiveSchemaName(target, plan.targetSchema);
@@ -541,7 +541,7 @@ PostMigrationVerification runPostMigrationVerification(const ConnectionProfile &
                         CatalogNode vNode;
                         vNode.kind = migrationObjectKindKey(obj.kind);
                         vNode.object = vNode.name = tgtName;
-                        if (isMySqlFamily(tk))
+                        if (isMySqlFamily(tk) || isAnalyticalMySql(tk))
                             vNode.database = effTargetSchema;
                         else
                             vNode.schema = effTargetSchema;
@@ -562,7 +562,7 @@ PostMigrationVerification runPostMigrationVerification(const ConnectionProfile &
                                     CatalogNode srcView;
                                     srcView.kind = vNode.kind;
                                     srcView.object = srcView.name = obj.name;
-                                    if (isMySqlFamily(source.driver))
+                                    if (isMySqlFamily(source.driver) || isAnalyticalMySql(source.driver))
                                         srcView.database = schema;
                                     else
                                         srcView.schema = schema;

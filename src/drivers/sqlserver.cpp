@@ -111,6 +111,12 @@ public:
             if (!SQL_SUCCEEDED(status)) native::fail(diagnostic(SQL_HANDLE_STMT,stmt));
         };
         const auto handleExecStatus = [&](SQLRETURN status) -> std::optional<QueryResult> {
+            if (status == SQL_NO_DATA) {
+                QueryResult noData;
+                if (limits.collectServerOutput)
+                    infoMessages.applyTo(noData);
+                return noData;
+            }
             if (status == SQL_SUCCESS_WITH_INFO) {
                 if (limits.collectServerOutput)
                     collectOdbcInfoMessages(stmt, infoMessages);
