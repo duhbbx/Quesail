@@ -1,4 +1,5 @@
 #include "quesail/migration_assessment.hpp"
+#include "migration_assessment_internal.hpp"
 #include "quesail/i18n.hpp"
 
 #include "quesail/catalog.hpp"
@@ -101,24 +102,15 @@ QueryResult safeExecute(Database &db, const QString &sql, const Cancellation &ca
 QueryResult safeExecuteBoundOrLiteral(Database &db, const QString &boundSql, const QVector<QVariant> &args,
                                       const QString &literalSql, const Cancellation &cancel,
                                       QueryLimits limits = {2000, 8 * 1024 * 1024, 64 * 1024}) {
-    if (isCancelled(cancel)) {
-        QueryResult out;
-        out.cancelled = true;
-        return out;
-    }
+    if (isCancelled(cancel)) { QueryResult out; out.cancelled = true; return out; }
     if (!args.isEmpty()) {
         try {
             QueryResult out = db.executeBound(boundSql, args, limits, cancel);
-            if (isCancelled(cancel))
-                out.cancelled = true;
-            return out;
+            if (isCancelled(cancel)) out.cancelled = true;
+            if (out.error.isEmpty() || out.cancelled || literalSql.isEmpty()) return out;
         } catch (const std::exception &e) {
-            const QString msg = QString::fromUtf8(e.what());
-            if (!msg.contains(QStringLiteral("未实现参数绑定"))) {
-                QueryResult err;
-                err.error = msg;
-                return err;
-            }
+            if (isCancelled(cancel)) { QueryResult out; out.cancelled = true; return out; }
+            if (literalSql.isEmpty()) { QueryResult err; err.error = QString::fromUtf8(e.what()); return err; }
         }
     }
     return safeExecute(db, literalSql, cancel, limits);
@@ -226,27 +218,33 @@ QVector<MigrationSchemaSummary> discoverViaLoadCatalog(Database &db, const Conne
         return summary;
     };
 
+    const bool singleLevelDbAsSchema = isSqliteFamily(profile.driver) || isMySqlFamily(profile.driver) ||
+                                       isAnalyticalMySql(profile.driver) || profile.driver == K::ClickHouse ||
+                                       profile.driver == K::Databend;
+    const bool filterToActiveDb = !singleLevelDbAsSchema;
+    QString activeDb = profile.database.trimmed();
+    if (isPostgresFamily(profile.driver) && activeDb.isEmpty())
+        activeDb = scalarString(db, QStringLiteral("SELECT current_database()"), cancel);
     for (const auto &node : res.nodes) {
-        if (isCancelled(cancel))
-            break;
-        if (isSystemCatalogNode(profile.driver, node) || isExcludedSystemSchema(profile.driver, node.name))
-            continue;
+        if (isCancelled(cancel)) break;
+        if (isSystemCatalogNode(profile.driver, node) || isExcludedSystemSchema(profile.driver, node.name)) continue;
         if (node.kind == QLatin1String("schema")) {
             out.push_back(summarizeContainer(node));
         } else if (node.kind == QLatin1String("database")) {
-            const CatalogResult children = loadCatalog(db, profile, node, cancel);
+            const QString nodeDb = !node.database.trimmed().isEmpty() ? node.database.trimmed() : node.name.trimmed();
+            if (filterToActiveDb && !activeDb.isEmpty() && nodeDb.compare(activeDb, Qt::CaseInsensitive) != 0) continue;
+            CatalogResult children;
+            try { children = loadCatalog(db, profile, node, cancel); } catch (const std::exception &) { continue; }
+            if (children.cancelled || isCancelled(cancel) || !children.error.isEmpty()) continue;
             bool hasSchemaChildren = false;
             for (const auto &child : children.nodes) {
                 if (child.kind == QLatin1String("schema")) {
                     hasSchemaChildren = true;
-                    if (!isSystemCatalogNode(profile.driver, child) &&
-                        !isExcludedSystemSchema(profile.driver, child.name)) {
+                    if (!isSystemCatalogNode(profile.driver, child) && !isExcludedSystemSchema(profile.driver, child.name))
                         out.push_back(summarizeContainer(child));
-                    }
                 }
             }
-            if (!hasSchemaChildren)
-                out.push_back(summarizeContainer(node));
+            if (!hasSchemaChildren) out.push_back(summarizeContainer(node));
         }
     }
     return out;
@@ -1243,6 +1241,19 @@ QVector<MigrationSchemaSummary> discoverMigrationSchemas(const ConnectionProfile
 
 TargetSchemaInspection inspectTargetSchema(const ConnectionProfile &target, const QString &schema,
                                            const Cancellation &cancel) {
+    if (isCancelled(cancel)) {
+        TargetSchemaInspection inspection;
+        inspection.schemaName = effectiveSchemaName(target, schema);
+        return inspection;
+    }
+    // Connect without scoping to missing MySQL database so existence check succeeds even when DB doesn't exist.
+    auto dbPtr = connectDatabase(scopedProfile(target, {}));
+    return migration_detail::inspectTargetSchemaWithDb(*dbPtr, target, schema, cancel);
+}
+
+namespace migration_detail {
+TargetSchemaInspection inspectTargetSchemaWithDb(Database &dbRef, const ConnectionProfile &target,
+                                                 const QString &schema, const Cancellation &cancel) {
     TargetSchemaInspection inspection;
     const QString effective = effectiveSchemaName(target, schema);
     inspection.schemaName = effective;
@@ -1250,8 +1261,7 @@ TargetSchemaInspection inspectTargetSchema(const ConnectionProfile &target, cons
         return inspection;
 
     const K k = target.driver;
-    // Connect without scoping to missing MySQL database so existence check succeeds even when DB doesn't exist.
-    auto db = connectDatabase(scopedProfile(target, {}));
+    Database *db = &dbRef;
 
     if (isSqliteFamily(k)) {
         inspection.schemaName = effective.isEmpty() ? QStringLiteral("main") : effective;
@@ -1330,43 +1340,22 @@ TargetSchemaInspection inspectTargetSchema(const ConnectionProfile &target, cons
             inspection.createSchemaSql = QStringLiteral("CREATE SCHEMA %1").arg(sqlDoubleQuoted(effective));
         }
 
+        const QString ph = usesNativePostgres(k) ? QStringLiteral("$1") : QStringLiteral("?");
         const QueryResult check = safeExecuteBoundOrLiteral(
-            *db,
-            QStringLiteral("SELECT nspname FROM pg_catalog.pg_namespace WHERE nspname = $1"),
-            {effective},
-            QStringLiteral("SELECT nspname FROM pg_catalog.pg_namespace WHERE nspname = %1")
-                .arg(sqlSingleLiteral(effective)),
-            cancel,
-            {4, 16384, 1024});
+            *db, QStringLiteral("SELECT nspname FROM pg_catalog.pg_namespace WHERE nspname = %1").arg(ph), {effective},
+            QStringLiteral("SELECT nspname FROM pg_catalog.pg_namespace WHERE nspname = %1").arg(sqlSingleLiteral(effective)),
+            cancel, {4, 16384, 1024});
         if (check.error.isEmpty()) {
             inspection.exists = !check.rows.isEmpty();
             if (inspection.exists) {
                 const QueryResult objs = safeExecuteBoundOrLiteral(
-                    *db,
-                    QStringLiteral("SELECT c.relname FROM pg_catalog.pg_class c "
-                                   "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
-                                   "WHERE n.nspname = $1 AND c.relkind IN ('r','p','v','m','f','S') ORDER BY c.relname"),
-                    {effective},
-                    QStringLiteral("SELECT c.relname FROM pg_catalog.pg_class c "
-                                   "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
-                                   "WHERE n.nspname = %1 AND c.relkind IN ('r','p','v','m','f','S') ORDER BY c.relname")
-                        .arg(sqlSingleLiteral(effective)),
-                    cancel);
-                if (objs.error.isEmpty()) {
-                    for (const auto &row : objs.rows)
-                        inspection.existingObjects.append(row.value(0).toString());
-                }
+                    *db, QStringLiteral("SELECT c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = %1 AND c.relkind IN ('r','p','v','m','f','S') ORDER BY c.relname").arg(ph), {effective},
+                    QStringLiteral("SELECT c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = %1 AND c.relkind IN ('r','p','v','m','f','S') ORDER BY c.relname").arg(sqlSingleLiteral(effective)), cancel);
+                if (objs.error.isEmpty())
+                    for (const auto &row : objs.rows) inspection.existingObjects.append(row.value(0).toString());
                 const QueryResult procs = safeExecuteBoundOrLiteral(
-                    *db,
-                    QStringLiteral("SELECT DISTINCT p.proname FROM pg_catalog.pg_proc p "
-                                   "JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace "
-                                   "WHERE n.nspname = $1 ORDER BY p.proname"),
-                    {effective},
-                    QStringLiteral("SELECT DISTINCT p.proname FROM pg_catalog.pg_proc p "
-                                   "JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace "
-                                   "WHERE n.nspname = %1 ORDER BY p.proname")
-                        .arg(sqlSingleLiteral(effective)),
-                    cancel);
+                    *db, QStringLiteral("SELECT DISTINCT p.proname FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = %1 ORDER BY p.proname").arg(ph), {effective},
+                    QStringLiteral("SELECT DISTINCT p.proname FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = %1 ORDER BY p.proname").arg(sqlSingleLiteral(effective)), cancel);
                 if (procs.error.isEmpty()) {
                     for (const auto &row : procs.rows)
                         inspection.existingObjects.append(row.value(0).toString());
@@ -1480,6 +1469,7 @@ TargetSchemaInspection inspectTargetSchema(const ConnectionProfile &target, cons
     }
     return inspection;
 }
+} // namespace migration_detail
 
 QString ensureTargetSchemaExists(const ConnectionProfile &target, const QString &schema,
                                  const Cancellation &cancel) {

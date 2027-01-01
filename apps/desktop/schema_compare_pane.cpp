@@ -474,9 +474,8 @@ SchemaComparePane::SchemaComparePane(
         return sel;
     };
 
-    auto *endpointGrid = new QGridLayout;
-    endpointGrid->setHorizontalSpacing(8);
-    endpointGrid->setVerticalSpacing(6);
+    auto *endpointBar = new QHBoxLayout; endpointBar->setSpacing(8);
+    auto *endpointRows = new QVBoxLayout; endpointRows->setSpacing(6);
 
     auto *srcLabel = new QLabel(QStringLiteral("源端"), topCard_);
     srcLabel->setStyleSheet(QStringLiteral("font-weight:600;"));
@@ -509,19 +508,15 @@ SchemaComparePane::SchemaComparePane(
     targetSchemaSelect_ = makeEditableNsSelect(QStringLiteral("schemaTargetSchema"),
                                                QStringLiteral("Schema"));
 
-    endpointGrid->addWidget(srcLabel, 0, 0);
-    endpointGrid->addWidget(sourceConnSelect_, 0, 1);
-    endpointGrid->addWidget(sourceDbSelect_, 0, 2);
-    endpointGrid->addWidget(sourceSchemaSelect_, 0, 3);
-    endpointGrid->addWidget(dstLabel, 1, 0);
-    endpointGrid->addWidget(targetConnSelect_, 1, 1);
-    endpointGrid->addWidget(targetDbSelect_, 1, 2);
-    endpointGrid->addWidget(targetSchemaSelect_, 1, 3);
-    endpointGrid->addWidget(swapButton_, 0, 4, 2, 1, Qt::AlignVCenter);
-    endpointGrid->setColumnStretch(1, 3);
-    endpointGrid->setColumnStretch(2, 2);
-    endpointGrid->setColumnStretch(3, 2);
-    cardLayout->addLayout(endpointGrid);
+    auto *srcRow = new QHBoxLayout; srcRow->setSpacing(8);
+    srcRow->addWidget(srcLabel); srcRow->addWidget(sourceConnSelect_, 3);
+    srcRow->addWidget(sourceDbSelect_, 2); srcRow->addWidget(sourceSchemaSelect_, 2);
+    auto *dstRow = new QHBoxLayout; dstRow->setSpacing(8);
+    dstRow->addWidget(dstLabel); dstRow->addWidget(targetConnSelect_, 3);
+    dstRow->addWidget(targetDbSelect_, 2); dstRow->addWidget(targetSchemaSelect_, 2);
+    endpointRows->addLayout(srcRow); endpointRows->addLayout(dstRow);
+    endpointBar->addLayout(endpointRows, 1); endpointBar->addWidget(swapButton_, 0, Qt::AlignVCenter);
+    cardLayout->addLayout(endpointBar);
 
     auto *optionRow = new QHBoxLayout;
     optionRow->setSpacing(12);

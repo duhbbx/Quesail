@@ -184,7 +184,9 @@ void SchemaComparePane::updateEndpointFieldStates(Side side) {
         return;
 
     const CompareNamespaceSupport sup = profOpt ? namespaceSupportFor(*profOpt) : CompareNamespaceSupport{false, false};
+    dbSel->setVisible(sup.hasDatabase);
     dbSel->setEnabled(!locked && sup.hasDatabase);
+    schemaSel->setVisible(sup.hasSchema);
     schemaSel->setEnabled(!locked && sup.hasSchema);
 
     if (auto *le = dbSel->lineEdit()) {

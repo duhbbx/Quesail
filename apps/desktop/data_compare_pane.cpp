@@ -442,9 +442,8 @@ DataComparePane::DataComparePane(
         return sel;
     };
 
-    auto *endpointGrid = new QGridLayout;
-    endpointGrid->setHorizontalSpacing(8);
-    endpointGrid->setVerticalSpacing(6);
+    auto *endpointBar = new QHBoxLayout; endpointBar->setSpacing(8);
+    auto *endpointRows = new QVBoxLayout; endpointRows->setSpacing(6);
 
     auto *sourceBadge = quesail::ui::makeBadgeLabel(QStringLiteral("源端"), QStringLiteral("dev"), topCard);
     sourceConnection_ = new quesail::ui::Select(topCard);
@@ -473,22 +472,15 @@ DataComparePane::DataComparePane(
     swapSidesButton_ = new quesail::ui::Button(QStringLiteral("交换"), QStringLiteral("swapDataCompareSides"),
                                                quesail::ui::QuickActionIcon::Compare, topCard);
 
-    endpointGrid->addWidget(sourceBadge, 0, 0);
-    endpointGrid->addWidget(sourceConnection_, 0, 1);
-    endpointGrid->addWidget(sourceDb_, 0, 2);
-    endpointGrid->addWidget(sourceSchema_, 0, 3);
-    endpointGrid->addWidget(sourceTable_, 0, 4);
-    endpointGrid->addWidget(targetBadge, 1, 0);
-    endpointGrid->addWidget(targetConnection_, 1, 1);
-    endpointGrid->addWidget(targetDb_, 1, 2);
-    endpointGrid->addWidget(targetSchema_, 1, 3);
-    endpointGrid->addWidget(targetTable_, 1, 4);
-    endpointGrid->addWidget(swapSidesButton_, 0, 5, 2, 1, Qt::AlignVCenter);
-    endpointGrid->setColumnStretch(1, 3);
-    endpointGrid->setColumnStretch(2, 2);
-    endpointGrid->setColumnStretch(3, 2);
-    endpointGrid->setColumnStretch(4, 3);
-    topLayout->addLayout(endpointGrid);
+    auto *srcRow = new QHBoxLayout; srcRow->setSpacing(8);
+    srcRow->addWidget(sourceBadge); srcRow->addWidget(sourceConnection_, 3);
+    srcRow->addWidget(sourceDb_, 2); srcRow->addWidget(sourceSchema_, 2); srcRow->addWidget(sourceTable_, 3);
+    auto *dstRow = new QHBoxLayout; dstRow->setSpacing(8);
+    dstRow->addWidget(targetBadge); dstRow->addWidget(targetConnection_, 3);
+    dstRow->addWidget(targetDb_, 2); dstRow->addWidget(targetSchema_, 2); dstRow->addWidget(targetTable_, 3);
+    endpointRows->addLayout(srcRow); endpointRows->addLayout(dstRow);
+    endpointBar->addLayout(endpointRows, 1); endpointBar->addWidget(swapSidesButton_, 0, Qt::AlignVCenter);
+    topLayout->addLayout(endpointBar);
 
     auto *optionsRow = new QHBoxLayout;
     optionsRow->setSpacing(10);

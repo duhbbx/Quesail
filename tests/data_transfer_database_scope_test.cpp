@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "data_compare_pane.hpp"
 #include "data_transfer_pane.hpp"
 #include "catalog_surface_spec.hpp"
 #include "components.hpp"
 #include "quesail/migration_task.hpp"
+#include "schema_compare_pane.hpp"
 #include "task_origin_snapshots.hpp"
 
 #include <QApplication>
@@ -167,6 +169,127 @@ private slots:
         swapBtn->click();
         QCOMPARE(srcDb->currentData().toString(), QStringLiteral("test_copy"));
         QCOMPARE(dstDb->currentData().toString(), QStringLiteral("test"));
+    }
+
+    void singleLevelSourceWithTwoLevelTargetHasNoBlankGap() {
+        QVector<ConnectionProfile> profiles{
+            makeProfile(QStringLiteral("mysql-src"), QStringLiteral("mysql-wire"),
+                        DatabaseKind::MySQL, QStringLiteral("forge-test_copy")),
+            makeProfile(QStringLiteral("og-dst"), QStringLiteral("openGauss 5.0"),
+                        DatabaseKind::OpenGauss, QStringLiteral("test")),
+        };
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        DataTransferPane pane(&profiles, [](const QString &) -> std::optional<ConnectionProfile> { return std::nullopt; }, dir.path());
+        pane.resize(1100, 720);
+        pane.show();
+        pane.setSourceSelection(QStringLiteral("mysql-src"), QStringLiteral("forge-test_copy"));
+        pane.setTargetSelection(QStringLiteral("og-dst"), QStringLiteral("forge-test_copy"), QStringLiteral("test"));
+        QCoreApplication::processEvents();
+
+        auto *srcDb = pane.findChild<QComboBox *>(QStringLiteral("transferSourceDatabaseSelect"));
+        auto *dstDb = pane.findChild<QComboBox *>(QStringLiteral("transferTargetDatabaseSelect"));
+        auto *srcConn = pane.findChild<QComboBox *>(QStringLiteral("transferSourceConnection"));
+        auto *dstConn = pane.findChild<QComboBox *>(QStringLiteral("transferTargetConnection"));
+        auto *srcSchemaLbl = pane.findChild<QLabel *>(QStringLiteral("transferSourceSchemaLabel"));
+        auto *dstSchemaLbl = pane.findChild<QLabel *>(QStringLiteral("transferTargetSchemaLabel"));
+        auto *swapBtn = pane.findChild<QToolButton *>(QStringLiteral("swapTransferEndpoints"));
+        QVERIFY(srcDb && dstDb && srcConn && dstConn && srcSchemaLbl && dstSchemaLbl && swapBtn);
+
+        QVERIFY(srcDb->isHidden());
+        QVERIFY(!dstDb->isHidden());
+        QVERIFY2(srcSchemaLbl->geometry().left() - srcConn->geometry().right() <= 24,
+                 qPrintable(QStringLiteral("Unexpected blank gap in source row: %1")
+                                .arg(srcSchemaLbl->geometry().left() - srcConn->geometry().right())));
+
+        swapBtn->click();
+        QCoreApplication::processEvents();
+        QVERIFY(!srcDb->isHidden());
+        QVERIFY(dstDb->isHidden());
+        QVERIFY2(dstSchemaLbl->geometry().left() - dstConn->geometry().right() <= 24,
+                 qPrintable(QStringLiteral("Unexpected blank gap in target row: %1")
+                                .arg(dstSchemaLbl->geometry().left() - dstConn->geometry().right())));
+    }
+
+    void schemaAndDataCompareSingleVsTwoLevelHaveNoBlankGap() {
+        QVector<ConnectionProfile> profiles{
+            makeProfile(QStringLiteral("ora-src"), QStringLiteral("oracle-src"),
+                        DatabaseKind::Oracle, QStringLiteral("ORCL")),
+            makeProfile(QStringLiteral("og-dst"), QStringLiteral("openGauss 5.0"),
+                        DatabaseKind::OpenGauss, QStringLiteral("test")),
+        };
+
+        // 1. SchemaComparePane (Oracle hides database selector; OpenGauss shows both)
+        {
+            SchemaComparePane pane(&profiles, {}, {});
+            pane.resize(1100, 720);
+            pane.show();
+            pane.setSourceSelection(QStringLiteral("ora-src"), QStringLiteral("APP"));
+            pane.setTargetSelection(QStringLiteral("og-dst"), QStringLiteral("forge-test_copy"), QStringLiteral("test"));
+            QCoreApplication::processEvents();
+
+            auto *srcConn = pane.findChild<QComboBox *>(QStringLiteral("schemaSourceConnection"));
+            auto *srcDb = pane.findChild<QComboBox *>(QStringLiteral("schemaSourceDatabase"));
+            auto *srcSchema = pane.findChild<QComboBox *>(QStringLiteral("schemaSourceSchema"));
+            auto *dstConn = pane.findChild<QComboBox *>(QStringLiteral("schemaTargetConnection"));
+            auto *dstDb = pane.findChild<QComboBox *>(QStringLiteral("schemaTargetDatabase"));
+            auto *dstSchema = pane.findChild<QComboBox *>(QStringLiteral("schemaTargetSchema"));
+            auto *swapBtn = pane.findChild<QToolButton *>(QStringLiteral("swapSchemaSides"));
+            QVERIFY(srcConn && srcDb && srcSchema && dstConn && dstDb && dstSchema && swapBtn);
+
+            QVERIFY(srcDb->isHidden());
+            QVERIFY(!srcSchema->isHidden());
+            QVERIFY(!dstDb->isHidden());
+            QVERIFY(!dstSchema->isHidden());
+            QVERIFY2(srcSchema->geometry().left() - srcConn->geometry().right() <= 24,
+                     qPrintable(QStringLiteral("SchemaCompare source row gap: %1")
+                                    .arg(srcSchema->geometry().left() - srcConn->geometry().right())));
+
+            swapBtn->click();
+            QCoreApplication::processEvents();
+            QVERIFY(!srcDb->isHidden());
+            QVERIFY(dstDb->isHidden());
+            QVERIFY(!dstSchema->isHidden());
+            QVERIFY2(dstSchema->geometry().left() - dstConn->geometry().right() <= 24,
+                     qPrintable(QStringLiteral("SchemaCompare target row gap: %1")
+                                    .arg(dstSchema->geometry().left() - dstConn->geometry().right())));
+        }
+
+        // 2. DataComparePane (Oracle hides database selector; OpenGauss shows both)
+        {
+            DataComparePane pane(&profiles, {}, {});
+            pane.resize(1100, 720);
+            pane.show();
+            pane.setSourceSelection(QStringLiteral("ora-src"), QString(), QStringLiteral("APP"));
+            pane.setTargetSelection(QStringLiteral("og-dst"), QStringLiteral("test"), QStringLiteral("forge-test_copy"));
+            QCoreApplication::processEvents();
+
+            auto *srcConn = pane.findChild<QComboBox *>(QStringLiteral("dataSourceConnection"));
+            auto *srcDb = pane.findChild<QComboBox *>(QStringLiteral("dataSourceDatabase"));
+            auto *srcSchema = pane.findChild<QComboBox *>(QStringLiteral("dataSourceSchema"));
+            auto *dstConn = pane.findChild<QComboBox *>(QStringLiteral("dataTargetConnection"));
+            auto *dstDb = pane.findChild<QComboBox *>(QStringLiteral("dataTargetDatabase"));
+            auto *dstSchema = pane.findChild<QComboBox *>(QStringLiteral("dataTargetSchema"));
+            auto *swapBtn = pane.findChild<QToolButton *>(QStringLiteral("swapDataCompareSides"));
+            QVERIFY(srcConn && srcDb && srcSchema && dstConn && dstDb && dstSchema && swapBtn);
+
+            QVERIFY(srcDb->isHidden());
+            QVERIFY(!srcSchema->isHidden());
+            QVERIFY(!dstDb->isHidden());
+            QVERIFY(!dstSchema->isHidden());
+            QVERIFY2(srcSchema->geometry().left() - srcConn->geometry().right() <= 24,
+                     qPrintable(QStringLiteral("DataCompare source row gap: %1")
+                                    .arg(srcSchema->geometry().left() - srcConn->geometry().right())));
+
+            swapBtn->click();
+            QCoreApplication::processEvents();
+            QVERIFY(!srcDb->isHidden());
+            QVERIFY(dstDb->isHidden());
+            QVERIFY(!dstSchema->isHidden());
+            QVERIFY2(dstSchema->geometry().left() - dstConn->geometry().right() <= 24,
+                     qPrintable(QStringLiteral("DataCompare target row gap: %1")
+                                    .arg(dstSchema->geometry().left() - dstConn->geometry().right())));
+        }
     }
 };
 

@@ -310,7 +310,9 @@ void DataComparePane::updateEndpointFieldStates(Side side) {
         return;
 
     const DataCompareNamespaceSupport sup = profOpt ? namespaceSupportFor(*profOpt) : DataCompareNamespaceSupport{false, false};
+    dbSel->setVisible(sup.hasDatabase);
     dbSel->setEnabled(!locked && sup.hasDatabase);
+    schemaSel->setVisible(sup.hasSchema);
     schemaSel->setEnabled(!locked && sup.hasSchema);
     if (tableSel) {
         const bool single = (mode_ == CompareMode::SingleTable);

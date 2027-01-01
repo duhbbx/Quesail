@@ -12,10 +12,9 @@ QFrame *DataTransferPane::buildTransferEndpointCard(QWidget *parent) {
     auto *endpointCard = new QFrame(parent);
     endpointCard->setObjectName(QStringLiteral("transferEndpointCard"));
     quesail::ui::styleCardPanel(endpointCard);
-    auto *grid = new QGridLayout(endpointCard);
-    grid->setContentsMargins(12, 10, 12, 10);
-    grid->setHorizontalSpacing(8);
-    grid->setVerticalSpacing(8);
+    auto *cardLayout = new QVBoxLayout(endpointCard);
+    cardLayout->setContentsMargins(12, 10, 12, 10);
+    cardLayout->setSpacing(8);
 
     auto *srcConnLbl = new QLabel(QStringLiteral("源连接"), endpointCard);
     srcConnLbl->setStyleSheet(QStringLiteral("font-weight:600;"));
@@ -33,6 +32,7 @@ QFrame *DataTransferPane::buildTransferEndpointCard(QWidget *parent) {
     configureFixedElidedSelect(sourceDbSelect_, 160);
 
     sourceSchemaLabel_ = new QLabel(QStringLiteral("源 Schema"), endpointCard);
+    sourceSchemaLabel_->setObjectName(QStringLiteral("transferSourceSchemaLabel"));
     sourceSchemaSelect_ = new quesail::ui::ContextSelect(endpointCard);
     sourceSchemaSelect_->setObjectName(QStringLiteral("transferSourceSchemaSelect"));
     sourceSchemaSelect_->setEditable(false);
@@ -69,6 +69,7 @@ QFrame *DataTransferPane::buildTransferEndpointCard(QWidget *parent) {
     configureFixedElidedSelect(targetDbSelect_, 160);
 
     targetSchemaLabel_ = new QLabel(QStringLiteral("目标 Schema"), endpointCard);
+    targetSchemaLabel_->setObjectName(QStringLiteral("transferTargetSchemaLabel"));
     targetSchemaSelect_ = new quesail::ui::ContextSelect(endpointCard);
     targetSchemaSelect_->setObjectName(QStringLiteral("transferTargetSchemaSelect"));
     targetSchemaSelect_->setEditable(false);
@@ -83,30 +84,37 @@ QFrame *DataTransferPane::buildTransferEndpointCard(QWidget *parent) {
     targetStatusBadge_ = quesail::ui::makeBadgeLabel(QStringLiteral("未选择"), QStringLiteral("neutral"), endpointCard);
     targetStatusBadge_->setObjectName(QStringLiteral("transferTargetStatusBadge"));
 
-    grid->addWidget(srcConnLbl, 0, 0);
-    grid->addWidget(sourceConnSelect_, 0, 1);
-    grid->addWidget(sourceDbLabel_, 0, 2);
-    grid->addWidget(sourceDbSelect_, 0, 3);
-    grid->addWidget(sourceSchemaLabel_, 0, 4);
-    grid->addWidget(sourceSchemaSelect_, 0, 5);
-    grid->addWidget(multiSchemaButton_, 0, 6);
+    const int connLblW = qMax(srcConnLbl->sizeHint().width(), dstConnLbl->sizeHint().width());
+    srcConnLbl->setMinimumWidth(connLblW);
+    dstConnLbl->setMinimumWidth(connLblW);
 
-    grid->addWidget(dstConnLbl, 1, 0);
-    grid->addWidget(targetConnSelect_, 1, 1);
-    grid->addWidget(targetDbLabel_, 1, 2);
-    grid->addWidget(targetDbSelect_, 1, 3);
-    grid->addWidget(targetSchemaLabel_, 1, 4);
-    grid->addWidget(targetSchemaSelect_, 1, 5);
-    grid->addWidget(newTargetSchemaButton_, 1, 6);
+    auto *srcRow = new QHBoxLayout;
+    srcRow->setContentsMargins(0, 0, 0, 0);
+    srcRow->setSpacing(8);
+    srcRow->addWidget(srcConnLbl);
+    srcRow->addWidget(sourceConnSelect_);
+    srcRow->addWidget(sourceDbLabel_);
+    srcRow->addWidget(sourceDbSelect_);
+    srcRow->addWidget(sourceSchemaLabel_);
+    srcRow->addWidget(sourceSchemaSelect_);
+    srcRow->addWidget(multiSchemaButton_);
+    srcRow->addStretch(1);
+    cardLayout->addLayout(srcRow);
 
-    auto *dstRight = new QHBoxLayout;
-    dstRight->setContentsMargins(0, 0, 0, 0);
-    dstRight->setSpacing(6);
-    dstRight->addWidget(targetStatusBadge_);
-    dstRight->addWidget(swapButton_);
-    grid->addLayout(dstRight, 1, 7);
-
-    grid->setColumnStretch(8, 1);
+    auto *dstRow = new QHBoxLayout;
+    dstRow->setContentsMargins(0, 0, 0, 0);
+    dstRow->setSpacing(8);
+    dstRow->addWidget(dstConnLbl);
+    dstRow->addWidget(targetConnSelect_);
+    dstRow->addWidget(targetDbLabel_);
+    dstRow->addWidget(targetDbSelect_);
+    dstRow->addWidget(targetSchemaLabel_);
+    dstRow->addWidget(targetSchemaSelect_);
+    dstRow->addWidget(newTargetSchemaButton_);
+    dstRow->addWidget(targetStatusBadge_);
+    dstRow->addWidget(swapButton_);
+    dstRow->addStretch(1);
+    cardLayout->addLayout(dstRow);
 
     sourceDbLabel_->setVisible(false);
     sourceDbSelect_->setVisible(false);
