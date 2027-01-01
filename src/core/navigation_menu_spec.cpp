@@ -163,7 +163,6 @@ SqlConnectionCapabilities sqlConnectionCapabilities(DatabaseKind d) {
     c.canServerAccounts = accountEngine(d) != AccountEngine::None;
     c.canServerDashboard = supportsServerDashboard(d);
     c.canBatchCompile = supportsBatchCompile(d);
-    c.canSyncMetadata = !isCommandDatabase(d);
     return c;
 }
 
@@ -213,7 +212,6 @@ QVector<NodeAction> buildConnectionActions(DatabaseKind d, bool opened) {
     a << A::DbaTools;
     if (c.canBatchCompile) a << A::BatchCompileInvalid;
     if (c.canSearchDatabase) a << A::SearchDatabase;
-    if (c.canSyncMetadata) a << A::SyncMetadata;
     if (opened) a << A::Separator << A::Disconnect;
     return a << A::Separator << A::MoveConnection << A::Separator << A::Refresh;
 }

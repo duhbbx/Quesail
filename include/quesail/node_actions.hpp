@@ -1090,7 +1090,7 @@ inline QVector<NodeAction> rawNodeActions(const CatalogNode& n,bool opened=false
         const auto refresh = actions.indexOf(A::Refresh);
         actions.insert(refresh < 0 ? actions.size() : refresh, A::BatchCompileInvalid);
     }
-    if ((n.kind == "database" || n.kind == "schema" || n.kind == "redisDatabase") && !actions.contains(A::CopyConnectionInfo)) { const auto copyAt = actions.indexOf(A::CopyName); actions.insert(copyAt >= 0 ? copyAt + 1 : actions.size(), A::CopyConnectionInfo); } if ((n.kind == "database" || n.kind == "schema") && !isCommandDatabase(driver) && !actions.contains(A::SyncMetadata)) { const auto refAt = actions.indexOf(A::Refresh); actions.insert(refAt >= 0 ? refAt : actions.size(), A::SyncMetadata); }
+    if ((n.kind == "database" || n.kind == "schema" || n.kind == "redisDatabase") && !actions.contains(A::CopyConnectionInfo)) { const auto copyAt = actions.indexOf(A::CopyName); actions.insert(copyAt >= 0 ? copyAt + 1 : actions.size(), A::CopyConnectionInfo); }
     return actions;
 }
 inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown) { return sanitizeNodeActions(rawNodeActions(n,opened,driver),n.kind,driver); }

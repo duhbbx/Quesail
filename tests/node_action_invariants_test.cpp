@@ -310,7 +310,7 @@ private slots:
             const auto connCaps = sqlConnectionCapabilities(drv);
             const auto connMenu = nodeActions(QStringLiteral("connection"), true, drv);
             for (const A expected : {A::ViewConnection, A::EditConnection, A::NewQuery, A::DbaTools,
-                                     A::SyncMetadata, A::Disconnect, A::Refresh}) {
+                                     A::Disconnect, A::Refresh}) {
                 if (!connMenu.contains(expected))
                     failures << QStringLiteral("%1 | connection missing %2").arg(entry.name, nodeActionName(expected));
             }

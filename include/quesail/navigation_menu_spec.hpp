@@ -18,7 +18,6 @@ struct SqlConnectionCapabilities {
     bool canServerAccounts = false;
     bool canServerDashboard = false;
     bool canBatchCompile = false;
-    bool canSyncMetadata = false;
 };
 
 struct SqlNamespaceCapabilities {

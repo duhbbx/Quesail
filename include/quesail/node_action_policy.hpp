@@ -42,7 +42,7 @@ enum class NodeAction {
     VectorCommands, EtcdKeyCommands, ZooKeeperCommands, ConsulAclCommands, NacosCommands,
     KafkaCommands, PulsarCommands, RocketMqCommands, RabbitMqCommands, NatsCommands,
     ArtemisCommands, SqsCommands, ServiceBusCommands, PubSubCommands, MqttCommands,
-    SalesforceQuery, ViewDependencies, ViewDependents, SyncMetadata
+    SalesforceQuery, ViewDependencies, ViewDependents
 };
 
 enum class NodeRole : quint32 {
