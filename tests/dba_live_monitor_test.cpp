@@ -113,6 +113,15 @@ private slots:
         QVERIFY(parseDbaTelemetryCacheHit(cacheRes, hit));
         QVERIFY(qAbs(hit - 99.45) < 0.001);
 
+        // MySQL 8.4 SHOW GLOBAL STATUS two-column fallback
+        QueryResult mysqlStatusCache;
+        mysqlStatusCache.columns = QStringList{QStringLiteral("Variable_name"), QStringLiteral("Value")};
+        mysqlStatusCache.rows.append(QVector<QVariant>{QStringLiteral("Innodb_buffer_pool_read_requests"), QStringLiteral("990")});
+        mysqlStatusCache.rows.append(QVector<QVariant>{QStringLiteral("Innodb_buffer_pool_reads"), QStringLiteral("10")});
+        double mysqlHit = 0.0;
+        QVERIFY(parseDbaTelemetryCacheHit(mysqlStatusCache, mysqlHit));
+        QVERIFY(qAbs(mysqlHit - 99.0) < 0.001);
+
         QueryResult lagRes;
         lagRes.columns = QStringList{QStringLiteral("replication_lag_sec")};
         lagRes.rows.append(QVector<QVariant>{3.2});

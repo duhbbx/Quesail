@@ -534,29 +534,27 @@ void prepareTableForCreate(TableDefinition &tbl, const ConnectionProfile &target
     tbl.exists = false;
     tbl.node.database = target.database;
     if (isMySqlFamily(target.driver)) {
-        if (!targetSchema.isEmpty())
-            tbl.node.database = targetSchema;
+        if (!targetSchema.isEmpty()) tbl.node.database = targetSchema;
         tbl.node.schema.clear();
-    } else if (target.driver == K::SQLite) {
-        tbl.node.schema = targetSchema.isEmpty() ? QStringLiteral("main") : targetSchema;
     } else {
-        tbl.node.schema = targetSchema;
+        tbl.node.schema = target.driver == K::SQLite
+            ? (targetSchema.isEmpty() ? QStringLiteral("main") : targetSchema) : targetSchema;
     }
-    for (auto &col : tbl.columns)
-        col.originalName.clear();
+    for (auto &col : tbl.columns) col.originalName.clear();
+    if (tbl.primaryKeySystemGenerated || isSystemGeneratedConstraintName(target.driver, tbl.primaryKeyName))
+        { tbl.primaryKeyName.clear(); tbl.primaryKeySystemGenerated = false; }
     for (auto &obj : tbl.objects) {
         obj.originalName.clear();
-        if (obj.kind != TableObjectKind::Trigger)
-            obj.sql.clear();
+        if (obj.systemGenerated || isSystemGeneratedConstraintName(target.driver, obj.name))
+            { obj.name.clear(); obj.systemGenerated = false; }
+        if (obj.kind != TableObjectKind::Trigger) obj.sql.clear();
         if (obj.kind == TableObjectKind::Index && obj.expression.trimmed().isEmpty() && !obj.columns.isEmpty())
             obj.expression = formatIdentifierList(obj.columns, target.driver);
         if (obj.kind == TableObjectKind::ForeignKey) {
-            if (target.driver == K::SQLite || usesRemoteSqliteDialect(target.driver)) {
-                obj.referenceSchema.clear();
-                obj.referenceDatabase.clear();
-            } else if (!targetSchema.isEmpty() && (obj.referenceSchema.isEmpty() || obj.referenceSchema == sourceSchema)) {
+            if (target.driver == K::SQLite || usesRemoteSqliteDialect(target.driver))
+                { obj.referenceSchema.clear(); obj.referenceDatabase.clear(); }
+            else if (!targetSchema.isEmpty() && (obj.referenceSchema.isEmpty() || obj.referenceSchema == sourceSchema))
                 obj.referenceSchema = targetSchema;
-            }
         }
     }
 }

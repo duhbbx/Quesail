@@ -249,6 +249,17 @@ endif()
 if(TARGET quesail_driver_plugins)
     add_dependencies(quesail-live-storage-xmig-tests quesail_driver_plugins)
 endif()
+quesail_add_core_test(quesail-live-business-ops-tests quesail-live-business-ops
+    SOURCES tests/live_business_ops_test.cpp
+    LIBS quesail_compare quesail_datagen quesail_dba quesail_sql_frontend quesail_sql_lsp SQLite::SQLite3
+    LABELS live-db
+    TIMEOUT 300)
+if(TARGET quesail-jdbc)
+    add_dependencies(quesail-live-business-ops-tests quesail-jdbc)
+endif()
+if(TARGET quesail_driver_plugins)
+    add_dependencies(quesail-live-business-ops-tests quesail_driver_plugins)
+endif()
 quesail_add_desktop_test(quesail-result-profile-ui-tests quesail-result-profile-ui
     SOURCES tests/result_profile_ui_test.cpp
     PCH)

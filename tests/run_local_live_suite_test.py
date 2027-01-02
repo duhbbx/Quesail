@@ -22,9 +22,9 @@ SPEC.loader.exec_module(MOD)
 class RunLocalLiveSuiteTest(unittest.TestCase):
     def test_select_suites_all_and_subset(self) -> None:
         all_suites = MOD.select_suites("all")
-        self.assertEqual(len(all_suites), 4)
-        subset = MOD.select_suites("rbac-ops,storage-xmig")
-        self.assertEqual([s.key for s in subset], ["rbac-ops", "storage-xmig"])
+        self.assertEqual(len(all_suites), 5)
+        subset = MOD.select_suites("rbac-ops,storage-xmig,business-ops")
+        self.assertEqual([s.key for s in subset], ["rbac-ops", "storage-xmig", "business-ops"])
         with self.assertRaises(ValueError):
             MOD.select_suites("nonexistent")
 
@@ -59,6 +59,13 @@ class RunLocalLiveSuiteTest(unittest.TestCase):
         MOD.apply_compose_tier_defaults("enterprise", ent_env)
         self.assertEqual(ent_env["QUESAIL_LIVE_SQLSERVER_PORT"], "14433")
         self.assertEqual(ent_env["QUESAIL_LIVE_OPENGAUSS_PORT"], "55432")
+        ora_env = {}
+        MOD.apply_compose_tier_defaults("oracle", ora_env)
+        self.assertEqual(ora_env["QUESAIL_LIVE_ORACLE_PORT"], "15211")
+        self.assertEqual(ora_env["QUESAIL_LIVE_ORACLE_DB"], "FREEPDB1")
+        olap_env = {}
+        MOD.apply_compose_tier_defaults("olap", olap_env)
+        self.assertEqual(olap_env["QUESAIL_LIVE_DORIS_PORT"], "39030")
 
     def test_render_markdown_report(self) -> None:
         md = MOD.render_markdown_report([

@@ -32,6 +32,14 @@ class Top10GoldenRunnerTest(unittest.TestCase):
             ["sqlite", "sqlserver", "opengauss"],
         )
         self.assertEqual(
+            [e.kind_key for e in MOD.select_engines("oracle", None)],
+            ["sqlite", "oracle"],
+        )
+        self.assertEqual(
+            [e.kind_key for e in MOD.select_engines("olap", None)],
+            ["sqlite", "doris"],
+        )
+        self.assertEqual(
             [e.kind_key for e in MOD.select_engines("domestic", None)],
             ["sqlite", "dameng", "opengauss", "kingbase"],
         )

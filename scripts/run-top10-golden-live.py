@@ -146,6 +146,10 @@ def select_engines(tier: str, engine_csv: Optional[str]) -> List[GoldenEngine]:
         return [e for e in ENGINES if e.tier in ("embedded", "core")]
     if tier == "enterprise":
         return [e for e in ENGINES if e.kind_key in ("sqlite", "sqlserver", "opengauss")]
+    if tier == "oracle":
+        return [e for e in ENGINES if e.kind_key in ("sqlite", "oracle")]
+    if tier == "olap":
+        return [e for e in ENGINES if e.kind_key in ("sqlite", "doris")]
     if tier == "domestic":
         return [e for e in ENGINES if e.kind_key in ("sqlite", "dameng", "kingbase", "opengauss")]
     return list(ENGINES)
@@ -176,6 +180,11 @@ def apply_test_runtime_env(selected: Sequence[GoldenEngine], env: Dict[str, str]
             if http_port:
                 test_env["QUESAIL_LIVE_CLICKHOUSE_PORT"] = http_port
         if e.kind_key == "oracle":
+            comp_dir = pathlib.Path.home() / "Library" / "Application Support" / "Quesail" / "Quesail" / "components" / "oracle"
+            if comp_dir.is_dir() and not test_env.get("QUESAIL_LIVE_ORACLE_JAR"):
+                jars = sorted(comp_dir.glob("ojdbc11*.jar"))
+                if jars:
+                    test_env["QUESAIL_LIVE_ORACLE_JAR"] = str(jars[-1])
             ic_dir = pathlib.Path.home() / "Library" / "Application Support" / "Harbor" / "instantclient"
             if (ic_dir / "libclntsh.dylib").exists() and not test_env.get("DYLD_LIBRARY_PATH"):
                 test_env["DYLD_LIBRARY_PATH"] = str(ic_dir)
@@ -200,7 +209,7 @@ def run_compose(
         profiles = ["--profile", "all"]
     elif tier == "all":
         profiles = ["--profile", "all"]
-    elif tier in ("core", "enterprise"):
+    elif tier in ("core", "enterprise", "oracle", "olap"):
         profiles = ["--profile", tier]
     else:
         return 0

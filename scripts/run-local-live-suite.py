@@ -29,6 +29,7 @@ SUITES: Tuple[LiveSuiteSpec, ...] = (
     LiveSuiteSpec("rbac-ops", "quesail-live-rbac-ops-tests", "Multi-role RBAC create/grant/deny/revoke/rotate"),
     LiveSuiteSpec("oracle-plsql", "quesail-oracle-plsql-migration-live-tests", "Oracle PL/SQL Test Window, Profiler, Compile, Rollback"),
     LiveSuiteSpec("storage-xmig", "quesail-live-storage-xmig-tests", "DBA storage/memory health + Oracle->openGauss/Dameng closed loop"),
+    LiveSuiteSpec("business-ops", "quesail-live-business-ops-tests", "Schema/Data Diff+Sync, DBA Monitor/Locks/Explain, Dump/Export/Import/DataGen, Federated Join"),
 )
 
 # Ephemeral CI Docker Compose defaults matching deploy/docker/docker-compose.top20-live.yml.
@@ -56,6 +57,19 @@ COMPOSE_TIER_DEFAULTS: Dict[str, Dict[str, str]] = {
         "QUESAIL_LIVE_OPENGAUSS_USER": "gaussdb",
         "QUESAIL_LIVE_OPENGAUSS_PASSWORD": "Quesail_CI_Only_1!",
         "QUESAIL_LIVE_OPENGAUSS_DB": "test",
+    },
+    "oracle": {
+        "QUESAIL_LIVE_ORACLE_HOST": "127.0.0.1",
+        "QUESAIL_LIVE_ORACLE_PORT": "15211",
+        "QUESAIL_LIVE_ORACLE_USER": "quesail",
+        "QUESAIL_LIVE_ORACLE_PASSWORD": "Quesail_CI_Only_1!",
+        "QUESAIL_LIVE_ORACLE_DB": "FREEPDB1",
+    },
+    "olap": {
+        "QUESAIL_LIVE_DORIS_HOST": "127.0.0.1",
+        "QUESAIL_LIVE_DORIS_PORT": "39030",
+        "QUESAIL_LIVE_DORIS_USER": "root",
+        "QUESAIL_LIVE_DORIS_PASSWORD": "",
     },
 }
 
@@ -179,7 +193,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--list", action="store_true", help="List available live suites")
     parser.add_argument("--print-env-template", action="store_true", help="Print safe zero-credential env template")
     parser.add_argument("--env-file", type=pathlib.Path, help="Load env vars from untracked file")
-    parser.add_argument("--compose-tier", choices=("core", "enterprise"), default="", help="Apply CI Compose defaults")
+    parser.add_argument("--compose-tier", choices=("core", "enterprise", "oracle", "olap"), default="", help="Apply CI Compose defaults")
     parser.add_argument("--suites", default="all", help="Comma-separated suite keys or 'all'")
     parser.add_argument("--build-dir", type=pathlib.Path, default=pathlib.Path("build"))
     parser.add_argument("--report-json", type=pathlib.Path)

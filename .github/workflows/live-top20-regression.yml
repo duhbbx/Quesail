@@ -181,7 +181,7 @@ jobs:
       - name: Configure and build quesail-top10-golden-live-tests
         run: |
           cmake -S . -B build-golden -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
-          cmake --build build-golden --target quesail-top10-golden-live-tests quesail-live-rbac-ops-tests quesail-live-storage-xmig-tests quesail-oracle-plsql-migration-live-tests quesail-jdbc --parallel "$(nproc)"
+          cmake --build build-golden --target quesail-top10-golden-live-tests quesail-live-rbac-ops-tests quesail-live-storage-xmig-tests quesail-live-business-ops-tests quesail-oracle-plsql-migration-live-tests quesail-jdbc --parallel "$(nproc)"
 
       - name: Run Top-10 golden journeys matrix
         run: |
@@ -195,12 +195,12 @@ jobs:
             --compose-up \
             --ci-gate
 
-      - name: Run RBAC and Storage/Memory live suites against Compose stack
+      - name: Run RBAC, Storage/Memory, and Business Ops live suites against Compose stack
         run: |
           python3 scripts/run-local-live-suite.py \
             --build-dir build-golden \
             --compose-tier "$QUESAIL_GOLDEN_TIER" \
-            --suites rbac-ops,storage-xmig \
+            --suites rbac-ops,storage-xmig,business-ops \
             --report-md "build-golden/extra-live-${QUESAIL_GOLDEN_TIER}.md" \
             --ci-gate
 
@@ -232,4 +232,93 @@ jobs:
             docker compose -f "$QUESAIL_COMPOSE_FILE" \
               --profile core --profile enterprise --profile olap --profile all \
               down -v --remove-orphans || true
+          fi
+
+  oracle-nightly:
+    name: Oracle 23ai Free Live Nightly
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      QUESAIL_COMPOSE_FILE: deploy/docker/docker-compose.top20-live.yml
+      QUESAIL_LIVE_ORACLE_JAR: ${{ github.workspace }}/build-oracle/drivers/ojdbc11-23.26.4.0.0.jar
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build g++ pkg-config curl \
+            qt6-base-dev qt6-5compat-dev qt6-websockets-dev \
+            libsqlite3-dev libpq-dev libmysqlclient-dev libhiredis-dev \
+            libssl-dev libssh2-1-dev default-jdk-headless
+
+      - name: Download pinned ojdbc11 JDBC driver
+        run: |
+          mkdir -p build-oracle/drivers
+          curl -fsSL \
+            "https://repo1.maven.org/maven2/com/oracle/database/jdbc/ojdbc11/23.26.4.0.0/ojdbc11-23.26.4.0.0.jar" \
+            -o "$QUESAIL_LIVE_ORACLE_JAR"
+          echo "df977e9291499cd4ceee7d577462c285987dd2ad0216637c0865eb98956a9e6e  $QUESAIL_LIVE_ORACLE_JAR" | sha256sum -c -
+
+      - name: Configure and build Oracle live suites
+        run: |
+          cmake -S . -B build-oracle -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build build-oracle --target \
+            quesail-top10-golden-live-tests \
+            quesail-oracle-plsql-migration-live-tests \
+            quesail-live-rbac-ops-tests \
+            quesail-live-storage-xmig-tests \
+            quesail-live-business-ops-tests \
+            quesail-jdbc --parallel "$(nproc)"
+
+      - name: Run Oracle Top-10 golden journeys
+        run: |
+          python3 scripts/run-top10-golden-live.py \
+            --build-dir build-oracle \
+            --tier oracle \
+            --compose-file "$QUESAIL_COMPOSE_FILE" \
+            --report-json build-oracle/top10-golden-oracle.json \
+            --report-md build-oracle/top10-golden-oracle.md \
+            --wait-seconds 180 \
+            --compose-up \
+            --ci-gate
+
+      - name: Run Oracle PL/SQL, RBAC, Storage/Memory, and Business Ops live suites
+        run: |
+          python3 scripts/run-local-live-suite.py \
+            --build-dir build-oracle \
+            --compose-tier oracle \
+            --suites oracle-plsql,rbac-ops,storage-xmig,business-ops \
+            --report-md build-oracle/oracle-extra-live.md \
+            --ci-gate
+
+      - name: Publish Oracle nightly scorecard to step summary
+        if: always()
+        run: |
+          if [[ -f build-oracle/top10-golden-oracle.md && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            cat build-oracle/top10-golden-oracle.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ -f build-oracle/oracle-extra-live.md && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            cat build-oracle/oracle-extra-live.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload Oracle nightly artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: oracle-nightly-scorecard
+          path: |
+            build-oracle/top10-golden-oracle.json
+            build-oracle/top10-golden-oracle.md
+            build-oracle/oracle-extra-live.md
+          if-no-files-found: warn
+
+      - name: Tear down Oracle Docker Compose stack
+        if: always()
+        run: |
+          if [[ -f "$QUESAIL_COMPOSE_FILE" ]]; then
+            docker compose -f "$QUESAIL_COMPOSE_FILE" \
+              --profile oracle down -v --remove-orphans || true
           fi

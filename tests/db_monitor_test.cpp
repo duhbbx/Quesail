@@ -88,8 +88,8 @@ private slots:
         QVERIFY(metricsQuerySql(DatabaseKind::SQLServer).contains(QStringLiteral("sys.dm_os_performance_counters")));
         QVERIFY(slowQueriesSql(DatabaseKind::SQLServer).contains(QStringLiteral("sys.dm_exec_query_stats")));
 
-        // Oracle / OceanBase Oracle / Dameng
-        for (DatabaseKind k : {DatabaseKind::Oracle, DatabaseKind::OceanBaseOracle, DatabaseKind::Dameng}) {
+        // Oracle / OceanBase Oracle
+        for (DatabaseKind k : {DatabaseKind::Oracle, DatabaseKind::OceanBaseOracle}) {
             QVERIFY(supportsDbMonitor(k));
             QVERIFY(supportsSessionTermination(k));
             QVERIFY(sessionsQuerySql(k).contains(QStringLiteral("v$session")));
@@ -98,6 +98,14 @@ private slots:
             QVERIFY(metricsQuerySql(k).contains(QStringLiteral("v$sysstat")));
             QVERIFY(slowQueriesSql(k).contains(QStringLiteral("v$sql")));
         }
+
+        // Dameng DM8 uses V$SESSIONS / V$TRXWAIT / V$SQL_HISTORY
+        QVERIFY(supportsDbMonitor(DatabaseKind::Dameng));
+        QVERIFY(supportsSessionTermination(DatabaseKind::Dameng));
+        QVERIFY(sessionsQuerySql(DatabaseKind::Dameng).contains(QStringLiteral("V$SESSIONS")));
+        QVERIFY(locksQuerySql(DatabaseKind::Dameng).contains(QStringLiteral("V$TRXWAIT")));
+        QVERIFY(metricsQuerySql(DatabaseKind::Dameng).contains(QStringLiteral("V$SESSIONS")));
+        QVERIFY(slowQueriesSql(DatabaseKind::Dameng).contains(QStringLiteral("V$SQL_HISTORY")));
 
         // SQLite
         QVERIFY(supportsDbMonitor(DatabaseKind::SQLite));
@@ -122,6 +130,8 @@ private slots:
                  QStringLiteral("ALTER SYSTEM CANCEL SQL '12,345'"));
         QCOMPARE(killSessionSql(DatabaseKind::Oracle, QStringLiteral("12,345"), false),
                  QStringLiteral("ALTER SYSTEM KILL SESSION '12,345' IMMEDIATE"));
+        QCOMPARE(killSessionSql(DatabaseKind::Dameng, QStringLiteral("140123456"), false),
+                 QStringLiteral("CALL SP_CLOSE_SESSION(140123456)"));
 
         const QStringList badInputs{
             QStringLiteral("1; DROP TABLE x"),

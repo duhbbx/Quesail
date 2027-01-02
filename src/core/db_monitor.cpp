@@ -663,21 +663,54 @@ bool supportsSessionTermination(DatabaseKind kind) {
 }
 
 QString sessionsQuerySql(DatabaseKind kind) {
+    if (kind == DatabaseKind::Dameng) {
+        return QStringLiteral(
+            "SELECT * FROM (SELECT CAST(S.SESS_ID AS VARCHAR(64)) AS session_id, "
+            "COALESCE(S.USER_NAME, '') AS user_name, COALESCE(S.CLNT_IP, '') AS host, "
+            "COALESCE(S.CURR_SCH, '') AS database_name, COALESCE(S.STATE, '') AS command, "
+            "COALESCE(S.STATE, '') AS state, 0 AS duration_ms, '' AS wait_event, "
+            "'' AS blocking_session_id, COALESCE(S.SQL_TEXT, '') AS sql_text "
+            "FROM V$SESSIONS S ORDER BY S.STATE DESC) WHERE ROWNUM <= 500");
+    }
     const auto *spec = findMonitorFamilySpec(kind);
     return spec ? pickMonitorSql(kind, spec->sessionsSql, spec->sessionsGaussSql) : QString{};
 }
 
 QString locksQuerySql(DatabaseKind kind) {
+    if (kind == DatabaseKind::Dameng) {
+        return QStringLiteral(
+            "SELECT * FROM (SELECT CAST(S1.SESS_ID AS VARCHAR(64)) AS blocked_session_id, "
+            "CAST(S2.SESS_ID AS VARCHAR(64)) AS blocking_session_id, "
+            "CAST(W.ID AS VARCHAR(64)) AS wait_resource, 'TRXWAIT' AS wait_type, "
+            "COALESCE(W.WAIT_TIME, 0) AS wait_ms, COALESCE(S1.SQL_TEXT, '') AS blocked_sql, "
+            "COALESCE(S2.SQL_TEXT, '') AS blocking_sql FROM V$TRXWAIT W "
+            "LEFT JOIN V$SESSIONS S1 ON S1.TRX_ID = W.ID "
+            "LEFT JOIN V$SESSIONS S2 ON S2.TRX_ID = W.WAIT_FOR_ID) WHERE ROWNUM <= 500");
+    }
     const auto *spec = findMonitorFamilySpec(kind);
     return spec ? pickMonitorSql(kind, spec->locksSql, spec->locksGaussSql) : QString{};
 }
 
 QString metricsQuerySql(DatabaseKind kind) {
+    if (kind == DatabaseKind::Dameng) {
+        return QStringLiteral(
+            "SELECT (SELECT COUNT(*) FROM V$SESSIONS) AS active_connections, "
+            "(SELECT COUNT(*) FROM V$SESSIONS WHERE UPPER(STATE) = 'ACTIVE') AS active_queries, "
+            "(SELECT COUNT(*) FROM V$TRXWAIT) AS blocked_sessions, "
+            "0 AS logical_reads, 0 AS physical_reads FROM DUAL");
+    }
     const auto *spec = findMonitorFamilySpec(kind);
     return spec && spec->metricsSql ? QString::fromUtf8(spec->metricsSql) : QString{};
 }
 
 QString slowQueriesSql(DatabaseKind kind) {
+    if (kind == DatabaseKind::Dameng) {
+        return QStringLiteral(
+            "SELECT * FROM (SELECT COALESCE(SQL_TEXT, '') AS sql_digest, 1 AS exec_count, "
+            "COALESCE(TIME_USED, 0) / 1000.0 AS total_time_ms, "
+            "COALESCE(TIME_USED, 0) / 1000.0 AS max_time_ms, 0 AS rows_examined "
+            "FROM V$SQL_HISTORY ORDER BY TIME_USED DESC) WHERE ROWNUM <= 50");
+    }
     const auto *spec = findMonitorFamilySpec(kind);
     return spec ? pickMonitorSql(kind, spec->slowSql, spec->slowGaussSql) : QString{};
 }
@@ -685,6 +718,17 @@ QString slowQueriesSql(DatabaseKind kind) {
 QString killSessionSql(DatabaseKind kind, const QString &sessionId, bool queryOnly) {
     const QString trimmed = sessionId.trimmed();
     const MonitorFamily family = monitorFamily(kind);
+
+    if (kind == DatabaseKind::Dameng) {
+        static const QRegularExpression digitsRe(QStringLiteral("^[0-9]{1,19}$"));
+        if (!digitsRe.match(trimmed).hasMatch())
+            throw std::invalid_argument("Invalid Dameng session ID");
+        bool ok = false;
+        const quint64 numericId = trimmed.toULongLong(&ok);
+        if (!ok || numericId == 0)
+            throw std::invalid_argument("Invalid Dameng session ID");
+        return QStringLiteral("CALL SP_CLOSE_SESSION(%1)").arg(trimmed);
+    }
 
     if (family == MonitorFamily::Oracle) {
         static const QRegularExpression oracleRe(QStringLiteral("^[0-9]{1,10},[0-9]{1,10}$"));

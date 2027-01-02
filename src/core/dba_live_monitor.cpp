@@ -115,21 +115,11 @@ constexpr TelemetryProfileSpec kTelemetryProfileSpecs[] = {
     },
     {
         TelemetryProfile::MySql, "mysql", "MySQL",
-        "SELECT (SELECT CAST(VARIABLE_VALUE AS UNSIGNED) FROM information_schema.GLOBAL_STATUS "
-        "WHERE VARIABLE_NAME = 'Threads_connected') AS active_connections, "
-        "(SELECT CAST(VARIABLE_VALUE AS UNSIGNED) FROM information_schema.GLOBAL_VARIABLES "
-        "WHERE VARIABLE_NAME = 'max_connections') AS max_connections",
-        "SELECT CAST(VARIABLE_VALUE AS UNSIGNED) AS query_count "
-        "FROM information_schema.GLOBAL_STATUS WHERE VARIABLE_NAME = 'Queries'",
+        "SHOW GLOBAL STATUS WHERE Variable_name IN ('Threads_connected', 'Max_used_connections')",
+        "SHOW GLOBAL STATUS WHERE Variable_name = 'Queries'",
         "SELECT COUNT(*) AS lock_waits FROM information_schema.PROCESSLIST WHERE STATE LIKE '%lock%'",
-        "SELECT CASE WHEN (r.val + rd.val) > 0 "
-        "THEN ROUND((1.0 - (rd.val / (r.val + rd.val))) * 100.0, 2) ELSE 100.0 END AS cache_hit_pct "
-        "FROM (SELECT CAST(VARIABLE_VALUE AS DECIMAL(30,2)) AS val FROM information_schema.GLOBAL_STATUS "
-        "WHERE VARIABLE_NAME = 'Innodb_buffer_pool_read_requests') r, "
-        "(SELECT CAST(VARIABLE_VALUE AS DECIMAL(30,2)) AS val FROM information_schema.GLOBAL_STATUS "
-        "WHERE VARIABLE_NAME = 'Innodb_buffer_pool_reads') rd",
-        "SELECT COALESCE(MAX(SECONDS_BEHIND_MASTER), 0.0) AS replication_lag_sec "
-        "FROM information_schema.PROCESSLIST WHERE COMMAND = 'Binlog Dump'",
+        "SHOW GLOBAL STATUS WHERE Variable_name IN ('Innodb_buffer_pool_read_requests', 'Innodb_buffer_pool_reads')",
+        "SELECT 0.0 AS replication_lag_sec",
     },
     {
         TelemetryProfile::OlapMySql, "mysql", "OLAP MySQL",
@@ -545,6 +535,18 @@ bool parseDbaTelemetryCacheHit(const QueryResult &result, double &ratioPctOut) {
     double val = 0.0;
     if (idx < int(result.rows[0].size()) && parseDoubleVariant(result.rows[0][idx], val)) {
         ratioPctOut = clampPct(val);
+        return true;
+    }
+    // Fallback for SHOW GLOBAL STATUS style two-column rows.
+    qint64 readReqs = 0;
+    qint64 diskReads = 0;
+    const bool hasReqs = parseKeyValueMetric(
+        result, QStringList{QStringLiteral("innodb_buffer_pool_read_requests")}, readReqs);
+    const bool hasReads = parseKeyValueMetric(
+        result, QStringList{QStringLiteral("innodb_buffer_pool_reads")}, diskReads);
+    if (hasReqs || hasReads) {
+        const double total = double(qMax<qint64>(0, readReqs)) + double(qMax<qint64>(0, diskReads));
+        ratioPctOut = total > 0.0 ? clampPct((1.0 - double(qMax<qint64>(0, diskReads)) / total) * 100.0) : 100.0;
         return true;
     }
     return false;

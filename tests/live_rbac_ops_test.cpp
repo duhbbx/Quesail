@@ -433,6 +433,8 @@ private slots:
         QVERIFY(accountActionAvailable(accountEngine(DatabaseKind::MySQL), AccountAction::Password, {QStringLiteral("u"), QStringLiteral("%"), PrincipalKind::User}));
         QVERIFY(accountActionAvailable(accountEngine(DatabaseKind::SQLServer), AccountAction::Deny, {QStringLiteral("u"), {}, PrincipalKind::User}));
         QVERIFY(accountActionAvailable(accountEngine(DatabaseKind::Doris), AccountAction::Grant, {QStringLiteral("r"), {}, PrincipalKind::Role}));
+        QVERIFY(accountActionAvailable(accountEngine(DatabaseKind::Dameng), AccountAction::Disable, {QStringLiteral("U"), {}, PrincipalKind::User}));
+        QVERIFY(accountActionAvailable(accountEngine(DatabaseKind::Dameng), AccountAction::Password, {QStringLiteral("U"), {}, PrincipalKind::User}));
     }
 
     void rbac01Oracle() {
@@ -728,7 +730,9 @@ private slots:
         execMustSucceed(*adminDb, buildMysqlSetDefaultRoleSql(QStringLiteral("'%1'@'%'").arg(userRo), QStringList{}, true, false), cancel);
         execMustSucceed(*adminDb, buildMysqlSetDefaultRoleSql(QStringLiteral("'%1'@'%'").arg(userRw), QStringList{}, true, false), cancel);
 
-        const ConnectionProfile pRo = asUserProfile(admin, userRo, pw1, dbName);
+        ConnectionProfile pRo = asUserProfile(admin, userRo, pw1, dbName);
+        pRo.tls = true;
+        pRo.ssl.verification = SslVerification::Encryption;
         {
             auto roDb = connectDatabase(pRo);
             QVERIFY2(roDb && roDb->healthy(), "MySQL RO connect unhealthy");
@@ -738,7 +742,9 @@ private slots:
             QVERIFY(execWasDenied(*roDb, QStringLiteral("DROP TABLE %1").arg(qTbl), cancel));
         }
 
-        const ConnectionProfile pRw = asUserProfile(admin, userRw, pw1, dbName);
+        ConnectionProfile pRw = asUserProfile(admin, userRw, pw1, dbName);
+        pRw.tls = true;
+        pRw.ssl.verification = SslVerification::Encryption;
         {
             auto rwDb = connectDatabase(pRw);
             QVERIFY2(rwDb && rwDb->healthy(), "MySQL RW connect unhealthy");
@@ -753,7 +759,9 @@ private slots:
         pwd.password = pw2;
         applyChange(*adminDb, admin, pwd, cancel);
         QVERIFY2(connectAndProbeFails(pRo, cancel), "Old MySQL password should fail");
-        const ConnectionProfile pRo2 = asUserProfile(admin, userRo, pw2, dbName);
+        ConnectionProfile pRo2 = asUserProfile(admin, userRo, pw2, dbName);
+        pRo2.tls = true;
+        pRo2.ssl.verification = SslVerification::Encryption;
         auto roDb2 = connectDatabase(pRo2);
         QVERIFY2(roDb2 && roDb2->healthy(), "New MySQL password should connect");
 
@@ -1024,6 +1032,146 @@ private slots:
         applyChange(*adminDb, admin, rev, cancel);
         QVERIFY2(execWasDenied(*roDb2, QStringLiteral("SELECT id FROM %1").arg(qTbl), cancel),
                  "Revoked Doris SELECT_PRIV should be denied");
+    }
+
+    void rbac07Dameng() {
+        const auto adminOpt = loadEnvProfile("QUESAIL_LIVE_DAMENG", DatabaseKind::Dameng,
+                                             QStringLiteral("SYSDBA"), QStringLiteral(""));
+        if (!adminOpt.has_value())
+            QSKIP("QUESAIL_LIVE_DAMENG_PORT not set");
+        const ConnectionProfile admin = *adminOpt;
+        const Cancellation cancel = cancellation();
+        auto adminDb = connectDatabase(admin);
+        QVERIFY2(adminDb && adminDb->healthy(), "Dameng admin connect unhealthy");
+
+        const QString tag = randomTag().toUpper();
+        const QString owner = admin.user.trimmed().toUpper();
+        const QString tbl = QStringLiteral("QRBAC_TBL_") + tag;
+        const QString qTbl = QStringLiteral("\"%1\".\"%2\"").arg(owner, tbl);
+        const QString roleRo = QStringLiteral("QRBAC_RO_") + tag;
+        const QString roleRw = QStringLiteral("QRBAC_RW_") + tag;
+        const QString userRo = QStringLiteral("QRBAC_URO_") + tag;
+        const QString userRw = QStringLiteral("QRBAC_URW_") + tag;
+        const QString pw1 = randomStrongPassword(tag);
+        const QString pw2 = randomStrongPassword(tag + QStringLiteral("D"));
+
+        const auto cleanup = qScopeGuard([&] {
+            execBestEffort(*adminDb, QStringLiteral("DROP USER \"%1\" CASCADE").arg(userRo), cancel);
+            execBestEffort(*adminDb, QStringLiteral("DROP USER \"%1\" CASCADE").arg(userRw), cancel);
+            dropPrincipalBestEffort(*adminDb, admin, roleRo, PrincipalKind::Role, {}, cancel);
+            dropPrincipalBestEffort(*adminDb, admin, roleRw, PrincipalKind::Role, {}, cancel);
+            execBestEffort(*adminDb, QStringLiteral("DROP TABLE %1").arg(qTbl), cancel);
+        });
+
+        execMustSucceed(*adminDb, QStringLiteral("CREATE TABLE %1 (ID INT PRIMARY KEY, LABEL VARCHAR2(64))").arg(qTbl), cancel);
+        execMustSucceed(*adminDb, QStringLiteral("INSERT INTO %1 (ID, LABEL) VALUES (1, 'dm-row-1')").arg(qTbl), cancel);
+        execMustSucceed(*adminDb, QStringLiteral("INSERT INTO %1 (ID, LABEL) VALUES (2, 'dm-row-2')").arg(qTbl), cancel);
+        execMustSucceed(*adminDb, QStringLiteral("COMMIT"), cancel);
+
+        const auto makeRole = [&](const QString &name) -> ServerPrincipal {
+            ServerAccountChange c;
+            c.action = AccountAction::Create;
+            c.principal.name = name;
+            c.principal.kind = PrincipalKind::Role;
+            applyChange(*adminDb, admin, c, cancel);
+            return findPrincipal(*adminDb, admin, name, PrincipalKind::Role, cancel);
+        };
+        const auto makeUser = [&](const QString &name, const QString &pw) -> ServerPrincipal {
+            ServerAccountChange c;
+            c.action = AccountAction::Create;
+            c.principal.name = name;
+            c.principal.kind = PrincipalKind::User;
+            c.password = pw;
+            applyChange(*adminDb, admin, c, cancel);
+            return findPrincipal(*adminDb, admin, name, PrincipalKind::User, cancel);
+        };
+        const auto grantObj = [&](const ServerPrincipal &p, const QString &priv) {
+            ServerAccountChange c;
+            c.action = AccountAction::Grant;
+            c.scope = AccountScope::Relation;
+            c.principal = p;
+            c.schema = owner;
+            c.object = tbl;
+            c.privilege = priv;
+            applyChange(*adminDb, admin, c, cancel);
+        };
+        const auto grantMem = [&](const ServerPrincipal &u, const QString &r) {
+            ServerAccountChange c;
+            c.action = AccountAction::Grant;
+            c.scope = AccountScope::Membership;
+            c.principal = u;
+            c.object = r;
+            applyChange(*adminDb, admin, c, cancel);
+        };
+
+        const ServerPrincipal rRo = makeRole(roleRo);
+        const ServerPrincipal rRw = makeRole(roleRw);
+        const ServerPrincipal uRo = makeUser(userRo, pw1);
+        const ServerPrincipal uRw = makeUser(userRw, pw1);
+
+        grantObj(rRo, QStringLiteral("SELECT"));
+        grantObj(rRw, QStringLiteral("SELECT"));
+        grantObj(rRw, QStringLiteral("INSERT"));
+        grantObj(rRw, QStringLiteral("UPDATE"));
+        grantObj(rRw, QStringLiteral("DELETE"));
+        grantMem(uRo, roleRo);
+        grantMem(uRw, roleRw);
+
+        const ConnectionProfile pRo = asUserProfile(admin, userRo, pw1);
+        {
+            auto roDb = connectDatabase(pRo);
+            QVERIFY2(roDb && roDb->healthy(), "Dameng RO connect unhealthy");
+            const auto qr = roDb->execute(QStringLiteral("SELECT ID, LABEL FROM %1 ORDER BY ID").arg(qTbl), rbacLimits(), cancel);
+            QVERIFY2(qr.error.isEmpty() && int(qr.rows.size()) == 2, qPrintable(qr.error));
+            QVERIFY(execWasDenied(*roDb, QStringLiteral("INSERT INTO %1 (ID, LABEL) VALUES (9, 'bad')").arg(qTbl), cancel));
+            QVERIFY(execWasDenied(*roDb, QStringLiteral("DROP TABLE %1").arg(qTbl), cancel));
+        }
+
+        const ConnectionProfile pRw = asUserProfile(admin, userRw, pw1);
+        {
+            auto rwDb = connectDatabase(pRw);
+            QVERIFY2(rwDb && rwDb->healthy(), "Dameng RW connect unhealthy");
+            execMustSucceed(*rwDb, QStringLiteral("INSERT INTO %1 (ID, LABEL) VALUES (3, 'rw-ok')").arg(qTbl), cancel);
+            execMustSucceed(*rwDb, QStringLiteral("DELETE FROM %1 WHERE ID = 3").arg(qTbl), cancel);
+            execMustSucceed(*rwDb, QStringLiteral("COMMIT"), cancel);
+            QVERIFY(execWasDenied(*rwDb, QStringLiteral("DROP TABLE %1").arg(qTbl), cancel));
+        }
+
+        ServerAccountChange dis;
+        dis.action = AccountAction::Disable;
+        dis.principal = uRo;
+        applyChange(*adminDb, admin, dis, cancel);
+        QVERIFY2(connectAndProbeFails(pRo, cancel), "Locked Dameng user should fail login");
+
+        ServerAccountChange en;
+        en.action = AccountAction::Enable;
+        en.principal = uRo;
+        applyChange(*adminDb, admin, en, cancel);
+        {
+            auto roDb = connectDatabase(pRo);
+            QVERIFY2(roDb && roDb->healthy(), "Unlocked Dameng user should connect");
+        }
+
+        ServerAccountChange pwd;
+        pwd.action = AccountAction::Password;
+        pwd.principal = uRo;
+        pwd.password = pw2;
+        applyChange(*adminDb, admin, pwd, cancel);
+        QVERIFY2(connectAndProbeFails(pRo, cancel), "Old Dameng password should fail");
+        const ConnectionProfile pRo2 = asUserProfile(admin, userRo, pw2);
+        auto roDb2 = connectDatabase(pRo2);
+        QVERIFY2(roDb2 && roDb2->healthy(), "New Dameng password should connect");
+
+        ServerAccountChange rev;
+        rev.action = AccountAction::Revoke;
+        rev.scope = AccountScope::Relation;
+        rev.principal = rRo;
+        rev.schema = owner;
+        rev.object = tbl;
+        rev.privilege = QStringLiteral("SELECT");
+        applyChange(*adminDb, admin, rev, cancel);
+        QVERIFY2(execWasDenied(*roDb2, QStringLiteral("SELECT ID FROM %1").arg(qTbl), cancel),
+                 "Revoked Dameng SELECT should be denied");
     }
 };
 
