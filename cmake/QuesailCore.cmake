@@ -449,6 +449,8 @@ set(quesail_core_sources
 
     # Migration, compare, BI, ER, collaboration & app infrastructure
     src/core/app_logger.cpp
+    src/core/diagnostic_bundle.cpp
+    src/core/session_sentinel.cpp
     src/core/auto_updater.cpp
     include/quesail/update_service.hpp
     src/core/update_service.cpp

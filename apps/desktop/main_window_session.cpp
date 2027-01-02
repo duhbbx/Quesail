@@ -1,6 +1,7 @@
 #include "project_scope_controller.hpp"
 #include "main_window_internal.hpp"
 #include "main_window_app_lock.hpp"
+#include "perf_status_badge.hpp"
 #include "driver_error_action.hpp"
 #include "lazy_workspace_pane.hpp"
 #include "sql_formatting.hpp"
@@ -1199,6 +1200,8 @@ void MainWindow::openMemoryMonitor() {
             });
         memoryMonitor_->setAttribute(Qt::WA_DeleteOnClose);
     }
+    memoryMonitor_->setDataDirectory(dataDirectory_);
+    memoryMonitor_->setPerfConfigHandlers([this](bool on, qint64 ms) { preferences_.perfLogEnabled = on; preferences_.perfLogThresholdMs = int(ms); saveApplicationSettings(quesail::localStorePath(dataDirectory_), preferences_); }, [this](bool vis) { preferences_.showStatusBarPerfBadge = vis; if (auto *b = findChild<quesail::ui::PerfStatusBadge *>(QStringLiteral("perfStatusBadge"))) b->setBadgeVisiblePreference(vis); saveApplicationSettings(quesail::localStorePath(dataDirectory_), preferences_); }, preferences_.showStatusBarPerfBadge);
     memoryMonitor_->show();
     memoryMonitor_->raise();
     memoryMonitor_->activateWindow();

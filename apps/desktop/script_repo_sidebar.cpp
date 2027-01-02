@@ -8,8 +8,10 @@
 #include "git_workspace_actions.hpp"
 #include "message_dialog.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/operation_timing.hpp"
 #include "quesail/ui_theme.hpp"
 #include "script_repo_query_tree.hpp"
+#include "ui_hang_watchdog.hpp"
 
 #include <QAction>
 #include <QCoreApplication>
@@ -549,6 +551,12 @@ void ScriptRepoSidebar::persistActiveRepoAsync(const QString &repoPath) {
 }
 
 void ScriptRepoSidebar::applySnapshot(const CachedRepoSnapshot &snap, bool preserveExpanded) {
+    const quesail::ui::UiActivityScope activity(QStringLiteral("switch_script_repo"));
+    const quesail::OperationTimer opTimer(
+        quesail::TimedOperation::SwitchScriptRepo,
+        QStringLiteral("entries=%1").arg(int(snap.entries.size())));
+    quesail::recordBreadcrumb(QStringLiteral("script_repo"), QStringLiteral("apply_snapshot"),
+                              QStringLiteral("entries=%1").arg(int(snap.entries.size())));
     const QString prevRepoRoot = summary_.repoRoot;
     const QStringList prevWatchFiles = watchFiles_;
     const bool prevIsGitRepo = summary_.isGitRepo;

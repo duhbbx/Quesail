@@ -1,6 +1,10 @@
 #include "memory_monitor_dialog.hpp"
 #include "background_job.hpp"
+#include "perf_diagnostics_tabs.hpp"
+#include "quesail/diagnostic_bundle.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/version.hpp"
+#include "unclean_exit_banner.hpp"
 #include "components.hpp"
 #include "export_paths.hpp"
 #include "quesail/operation_timing.hpp"
@@ -264,12 +268,28 @@ MemoryMonitorDialog::MemoryMonitorDialog(SnapshotCollector collectWorkspace,
       clearMetadataCache_(std::move(clearMetadataCache)),
       refreshCurrentMetadata_(std::move(refreshCurrentMetadata)) {
     setObjectName("memoryMonitorDialog");
-    setWindowTitle("内存监控与性能诊断");
-    resize(920, 660);
+    setWindowTitle(quesail::trText(QStringLiteral("性能与诊断中心")));
+    resize(980, 700);
 
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(14, 12, 14, 12);
     root->setSpacing(10);
+
+    auto *headerRow = new QHBoxLayout;
+    headerRow->setSpacing(8);
+    statusBarBadgeCheck_ = new quesail::ui::CheckBox(quesail::trText(QStringLiteral("状态栏显示性能指标")), this);
+    statusBarBadgeCheck_->setObjectName(QStringLiteral("statusBarPerfBadgeCheck"));
+    headerRow->addWidget(statusBarBadgeCheck_);
+    headerRow->addStretch();
+    copyIssueSummaryButton_ = new quesail::ui::Button(quesail::trText(QStringLiteral("复制 Issue 摘要")),
+                                                      QStringLiteral("copyIssueSummaryButton"),
+                                                      quesail::ui::QuickActionIcon::Copy, this);
+    exportBundleButton_ = new quesail::ui::Button(quesail::trText(QStringLiteral("导出诊断包")),
+                                                  QStringLiteral("exportDiagnosticBundleButton"),
+                                                  quesail::ui::QuickActionIcon::Export, this);
+    headerRow->addWidget(copyIssueSummaryButton_);
+    headerRow->addWidget(exportBundleButton_);
+    root->addLayout(headerRow);
 
     tabs_ = new QTabWidget(this);
     tabs_->setObjectName("memoryMonitorTabs");
@@ -280,6 +300,9 @@ MemoryMonitorDialog::MemoryMonitorDialog(SnapshotCollector collectWorkspace,
     auto *overviewLayout = new QVBoxLayout(overviewPage);
     overviewLayout->setContentsMargins(10, 10, 10, 10);
     overviewLayout->setSpacing(10);
+
+    timelineChart_ = new quesail::ui::PerfTimelineChartWidget(overviewPage);
+    overviewLayout->addWidget(timelineChart_);
 
     auto *cardsRow = new QHBoxLayout;
     cardsRow->setSpacing(10);
@@ -615,6 +638,32 @@ MemoryMonitorDialog::MemoryMonitorDialog(SnapshotCollector collectWorkspace,
     });
     tabs_->addTab(metaPage, quesail::trText(QStringLiteral("元数据缓存")));
 
+    stallsTab_ = new quesail::ui::StallsDiagnosticsTab(dataDirectory_, tabs_);
+    tabs_->addTab(stallsTab_, quesail::trText(QStringLiteral("卡顿现场")));
+    opTimingTab_ = new quesail::ui::OperationTimingTab(tabs_);
+    tabs_->addTab(opTimingTab_, quesail::trText(QStringLiteral("操作耗时")));
+    logsCrashesTab_ = new quesail::ui::AppLogsAndCrashesTab(dataDirectory_, tabs_);
+    tabs_->addTab(logsCrashesTab_, quesail::trText(QStringLiteral("日志与崩溃")));
+
+    connect(statusBarBadgeCheck_, &QCheckBox::toggled, this, [this](bool checked) {
+        if (onStatusBarBadgeToggled_)
+            onStatusBarBadgeToggled_(checked);
+    });
+    connect(copyIssueSummaryButton_, &QToolButton::clicked, this, [this] {
+        quesail::DiagnosticBundleRequest req;
+        req.dataDirectory = dataDirectory_;
+        req.appVersion = quesail::versionString();
+        req.uiSmoothnessReport = quesail::ui::UiPerfMonitor::instance().formatSummaryReport();
+        req.startupReport = quesail::ui::UiPerfMonitor::instance().snapshot().startupReport;
+        if (auto *cb = QApplication::clipboard())
+            cb->setText(quesail::buildIssueMarkdownSummary(req));
+        statusLabel_->setText(quesail::trText(QStringLiteral("已复制 Issue 诊断摘要到剪贴板")));
+    });
+    connect(exportBundleButton_, &QToolButton::clicked, this, [this] {
+        if (quesail::ui::exportDiagnosticBundleWithDialog(this, dataDirectory_, quesail::versionString()))
+            statusLabel_->setText(quesail::trText(QStringLiteral("已导出脱敏诊断包")));
+    });
+
     auto *footer = new QHBoxLayout;
     footer->addStretch();
     auto *closeButton = new quesail::ui::Button("关闭", "closeMemoryMonitorButton");
@@ -675,14 +724,50 @@ MemoryMonitorDialog::~MemoryMonitorDialog() {
         autoRefreshTimer_->stop();
 }
 
+void MemoryMonitorDialog::setDataDirectory(const QString &dataDir) {
+    dataDirectory_ = dataDir;
+    if (stallsTab_)
+        stallsTab_->setDataDirectory(dataDir);
+    if (logsCrashesTab_)
+        logsCrashesTab_->setDataDirectory(dataDir);
+}
+
+void MemoryMonitorDialog::setPerfConfigHandlers(std::function<void(bool enabled, qint64 thresholdMs)> onPerfLogConfig,
+                                                std::function<void(bool visible)> onStatusBarBadgeToggled,
+                                                bool showStatusBarBadge) {
+    onPerfLogConfig_ = std::move(onPerfLogConfig);
+    onStatusBarBadgeToggled_ = std::move(onStatusBarBadgeToggled);
+    if (opTimingTab_)
+        opTimingTab_->setConfigChangedHandler(onPerfLogConfig_);
+    if (statusBarBadgeCheck_) {
+        const QSignalBlocker block(statusBarBadgeCheck_);
+        statusBarBadgeCheck_->setChecked(showStatusBarBadge);
+    }
+}
+
 void MemoryMonitorDialog::refreshOverview() {
     quesail::ProcessMemoryInfo quick = lastProcess_;
     if (quick.pid <= 0)
         quick.pid = QCoreApplication::applicationPid();
     const auto workspace = collectWorkspace_ ? collectWorkspace_() : WorkspaceMemorySnapshot{};
     lastWorkspace_ = workspace;
+    if (dataDirectory_.isEmpty() && !workspace.dataDirectory.isEmpty())
+        setDataDirectory(workspace.dataDirectory);
+    const auto uiSnap = quesail::ui::UiPerfMonitor::instance().snapshot();
+    const double fps = uiSnap.p95LagMs > 0
+        ? qBound(1.0, 1000.0 / double(qMax<qint64>(16, uiSnap.p95LagMs + 16)), 60.0)
+        : 60.0;
+    quesail::recordResourceSample(quesail::sampleProcessResource(uiSnap.p95LagMs, fps));
+    if (timelineChart_)
+        timelineChart_->setSamples(quesail::recentResourceSamples(300));
     applyOverview(quick, workspace, lastBridges_);
     refreshSmoothness();
+    if (stallsTab_)
+        stallsTab_->refresh();
+    if (opTimingTab_)
+        opTimingTab_->refresh();
+    if (logsCrashesTab_)
+        logsCrashesTab_->refresh();
     startBackgroundJdbcInspection(false);
 }
 

@@ -49,6 +49,12 @@ struct WorkspaceMemorySnapshot {
 };
 
 class FlameGraphWidget;
+namespace quesail::ui {
+class PerfTimelineChartWidget;
+class StallsDiagnosticsTab;
+class OperationTimingTab;
+class AppLogsAndCrashesTab;
+}
 
 class MemoryMonitorDialog final : public QDialog {
     Q_OBJECT
@@ -65,6 +71,10 @@ public:
 
     void refreshOverview();
     void refreshSmoothness();
+    void setDataDirectory(const QString &dataDir);
+    void setPerfConfigHandlers(std::function<void(bool enabled, qint64 thresholdMs)> onPerfLogConfig,
+                               std::function<void(bool visible)> onStatusBarBadgeToggled,
+                               bool showStatusBarBadge);
 
 protected:
     void changeEvent(QEvent *event) override;
@@ -122,6 +132,16 @@ private:
     QPlainTextEdit *metadataTraceView_ = nullptr;
     QToolButton *refreshCurrentMetadataButton_ = nullptr;
     QToolButton *copyMetadataTraceButton_ = nullptr;
+    QToolButton *exportBundleButton_ = nullptr;
+    QToolButton *copyIssueSummaryButton_ = nullptr;
+    QCheckBox *statusBarBadgeCheck_ = nullptr;
+    quesail::ui::PerfTimelineChartWidget *timelineChart_ = nullptr;
+    quesail::ui::StallsDiagnosticsTab *stallsTab_ = nullptr;
+    quesail::ui::OperationTimingTab *opTimingTab_ = nullptr;
+    quesail::ui::AppLogsAndCrashesTab *logsCrashesTab_ = nullptr;
+    QString dataDirectory_;
+    std::function<void(bool enabled, qint64 thresholdMs)> onPerfLogConfig_;
+    std::function<void(bool visible)> onStatusBarBadgeToggled_;
 
     quesail::StackProfileResult lastProfile_;
     QVector<quesail::JdbcBridgeMemorySnapshot> lastBridges_;

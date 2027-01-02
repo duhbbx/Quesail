@@ -19,15 +19,21 @@
 #include "quesail/i18n.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/memory_diagnostics.hpp"
+#include "quesail/operation_timing.hpp"
+#include "quesail/session_sentinel.hpp"
 #include "quesail/profile_store.hpp"
 #include "quesail/ssh_tunnel.hpp"
 #include "quesail/version.hpp"
+#include "perf_status_badge.hpp"
 #include "startup_timing.hpp"
 #include "theme_style.hpp"
+#include "ui_hang_watchdog.hpp"
 #include "ui_i18n_filter.hpp"
 #include "ui_perf_monitor.hpp"
+#include "unclean_exit_banner.hpp"
 #include "ui_preferences_cache.hpp"
 #include "workspace_session_store.hpp"
+#include <QAction>
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDir>
@@ -259,6 +265,8 @@ int main(int argc, char **argv) {
     parser.addOption({"no-auto-connect",
                       "Restore the workspace without opening database "
                       "connections at startup"});
+    parser.addOption({"safe-mode",
+                      "Start in safe mode without auto-connect or heavy tab restore"});
     parser.addOption(
         {"screenshot", "Save a screenshot of the workspace and exit", "path"});
     parser.addOption(
@@ -351,7 +359,25 @@ int main(int argc, char **argv) {
         initialSettingsWarning = QString::fromUtf8(error.what());
     }
     quesail::installCrashHandler(logsDir, quesail::versionString());
-    const auto shutdownLogger = qScopeGuard([] { quesail::shutdownAppLogger(); });
+    quesail::installGracefulShutdownSignals([](int) {
+        quesail::recordCrashBreadcrumb(QStringLiteral("signal"), QStringLiteral("graceful_shutdown"));
+    });
+    const auto shutdownLogger = qScopeGuard([] {
+        quesail::ui::UiHangWatchdog::instance().shutdown();
+        quesail::shutdownAppLogger();
+    });
+    const bool safeMode = parser.isSet("safe-mode");
+    const auto sentinelInfo = quesail::inspectAndBeginSessionSentinel(
+        data, quesail::versionString(), QCoreApplication::applicationPid());
+    quesail::ui::setPendingSessionSentinelInfo(sentinelInfo);
+    if (initialSettings) {
+        quesail::setOperationLoggingEnabled(initialSettings->perfLogEnabled);
+        quesail::setOperationLogThresholdMs(initialSettings->perfLogThresholdMs);
+        quesail::ui::UiHangWatchdog::instance().setEnabled(initialSettings->hangWatchdogEnabled);
+        quesail::ui::UiHangWatchdog::instance().setSevereHangThresholdMs(initialSettings->hangCaptureThresholdMs);
+    }
+    quesail::ui::UiHangWatchdog::instance().install(&app, data);
+    quesail::recordBreadcrumb(QStringLiteral("app"), QStringLiteral("startup"), safeMode ? QStringLiteral("safe_mode") : QStringLiteral("normal"));
     quesail::setJdbcSharedDirectory(data);
     QLockFile initLock(QDir(data).filePath("workspace-init.lock"));
     initLock.setStaleLockTime(10000);
@@ -420,13 +446,34 @@ int main(int argc, char **argv) {
     }
     startup.mark("workspace_path_and_lock");
 
-    const bool autoConnectOnStartup = !parser.isSet("no-auto-connect");
+    const bool autoConnectOnStartup = !parser.isSet("no-auto-connect") && !safeMode;
     if (parser.isSet("project"))
         app.setProperty("quesailLaunchProject", parser.value("project").trimmed());
+    const bool showPerfBadge = initialSettings ? initialSettings->showStatusBarPerfBadge : false;
+    if (safeMode && initialSettings)
+        initialSettings->restoreWorkspace = false;
     OperationMonitor operations(data);
 
     MainWindow window(data, nullptr, &startup, autoConnectOnStartup, primaryInstance,
                       std::move(initialSettings), initialSettingsWarning);
+    quesail::ui::installMainWindowObservability(
+        &window, window.statusBar(), data, showPerfBadge, safeMode,
+        [&window] {
+            if (auto *act = window.findChild<QAction *>(QStringLiteral("menuMemoryMonitor")))
+                act->trigger();
+        });
+    if (primaryInstance && !parser.isSet("screenshot")) {
+        QTimer::singleShot(15000, &window, [data] { quesail::markSessionSentinelHealthyUptime(data); });
+        auto *sentinelTimer = new QTimer(&window);
+        sentinelTimer->setObjectName(QStringLiteral("sessionSentinelHeartbeatTimer"));
+        sentinelTimer->setInterval(30000);
+        QObject::connect(sentinelTimer, &QTimer::timeout, &window, [data] {
+            const auto mem = quesail::readProcessMemory();
+            quesail::updateSessionSentinelHeartbeat(
+                data, mem.residentBytes, quesail::ui::UiHangWatchdog::instance().currentActivity());
+        });
+        sentinelTimer->start();
+    }
 
     QLocalServer agentBridge;
     if (primaryInstance) {
@@ -492,10 +539,15 @@ int main(int argc, char **argv) {
     // aboutToQuit 时兜底写一次 startup.write(data)：保证无论应用怎么退出，启动耗时数据都会落盘。
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &window,
                      [&] {
+                         QElapsedTimer quitTimer;
+                         quitTimer.start();
                          flushWorkspaceWrites();
                          quesail::ui::UiPreferencesCache::instance().flushSync();
-                         if (primaryInstance)
+                         if (primaryInstance) {
                              startup.write(data);
+                             quesail::markSessionSentinelCleanExit(data, quitTimer.elapsed(), QStringLiteral("normal_quit"));
+                         }
+                         quesail::recordOperationTiming(quesail::TimedOperation::ShutdownPhase, quitTimer.elapsed(), QStringLiteral("about_to_quit"));
                      });
   
     if (!applicationIcon.isNull())

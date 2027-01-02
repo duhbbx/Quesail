@@ -99,6 +99,8 @@ struct SqlParamSubstitutionSettings {
 struct ApplicationSettings {
     QString uiFontFamily;   // Empty uses the platform default UI font chain.
     int uiFontSize = 12;    // Base UI font size in px (10..20).
+    int perfLogThresholdMs = 100;
+    int hangCaptureThresholdMs = 1000;
     QString editorFontFamily; // Empty uses the default SQL font.
     QString exportDirectory;  // Empty follows the operating system download directory.
     QString themeMode = QStringLiteral("light");
@@ -108,6 +110,7 @@ struct ApplicationSettings {
 
     bool restoreWorkspace = true, switchProjectSessions = true, disconnectPrivateConnectionsOnProjectSwitch = false, editorWordWrap = false, resultsBeside = false, autoMetadata = true,
          editorCompletion = true, vimModeEnabled = false, automaticUpdateCheck = true, debugLogEnabled = false,
+         perfLogEnabled = true, hangWatchdogEnabled = true, showStatusBarPerfBadge = false,
          recordQueryHistory = true,
          piiMaskingEnabled = false, prodDefaultReadOnly = true,
          defaultTablePkSortDescending = false, hoverDdlPreview = true,

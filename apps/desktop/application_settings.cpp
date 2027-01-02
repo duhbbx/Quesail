@@ -170,7 +170,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     workspaceTabs.showConnectionPrefix = flag("workspaceTabConnectionPrefix", workspaceTabs.showConnectionPrefix);
     workspaceTabs.showUserInConnectionPrefix = flag("workspaceTabUserInConnectionPrefix", workspaceTabs.showUserInConnectionPrefix);
     s.automaticUpdateCheck = flag("automaticUpdateCheck", true);
-    s.debugLogEnabled = flag("debugLogEnabled", false);
+    s.debugLogEnabled = flag("debugLogEnabled", false); s.perfLogEnabled = flag("perfLogEnabled", true); s.hangWatchdogEnabled = flag("hangWatchdogEnabled", true); s.showStatusBarPerfBadge = flag("showStatusBarPerfBadge", false); s.perfLogThresholdMs = qBound(16, int(root.value("perfLogThresholdMs").toInt(100)), 5000); s.hangCaptureThresholdMs = qBound(300, int(root.value("hangCaptureThresholdMs").toInt(1000)), 15000);
     s.editorWordWrap = flag("editorWordWrap", false);
     s.formatSqlOnSave = flag("formatSqlOnSave", false);
     s.autoReloadExternalScripts = flag("autoReloadExternalScripts", false);
@@ -574,7 +574,7 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"productionWatermark", writeProductionWatermarkSettings(s.productionWatermark)},
                      {"storageAlert", QJsonDocument::fromJson(s.storageAlertJson.toUtf8()).object()},
                      {"automaticUpdateCheck", s.automaticUpdateCheck},
-                     {"debugLogEnabled", s.debugLogEnabled},
+                     {"debugLogEnabled", s.debugLogEnabled}, {"perfLogEnabled", s.perfLogEnabled}, {"perfLogThresholdMs", s.perfLogThresholdMs}, {"hangWatchdogEnabled", s.hangWatchdogEnabled}, {"hangCaptureThresholdMs", s.hangCaptureThresholdMs}, {"showStatusBarPerfBadge", s.showStatusBarPerfBadge},
                      {"editorWordWrap", s.editorWordWrap},
                      {"formatSqlOnSave", s.formatSqlOnSave},
                      {"autoReloadExternalScripts", s.autoReloadExternalScripts},
@@ -813,7 +813,7 @@ QByteArray exportSanitizedSettingsBundle(const ApplicationSettings &settings) {
     obj.insert(QStringLiteral("restoreNavigationState"),
                normalizeRestoreNavigationState(settings.restoreNavigationState));
     obj.insert(QStringLiteral("automaticUpdateCheck"), settings.automaticUpdateCheck);
-    obj.insert(QStringLiteral("debugLogEnabled"), settings.debugLogEnabled);
+    obj.insert(QStringLiteral("debugLogEnabled"), settings.debugLogEnabled); obj.insert(QStringLiteral("perfLogEnabled"), settings.perfLogEnabled); obj.insert(QStringLiteral("perfLogThresholdMs"), settings.perfLogThresholdMs); obj.insert(QStringLiteral("hangWatchdogEnabled"), settings.hangWatchdogEnabled); obj.insert(QStringLiteral("hangCaptureThresholdMs"), settings.hangCaptureThresholdMs); obj.insert(QStringLiteral("showStatusBarPerfBadge"), settings.showStatusBarPerfBadge);
     obj.insert(QStringLiteral("editorFontFamily"), settings.editorFontFamily);
     obj.insert(QStringLiteral("editorWordWrap"), settings.editorWordWrap);
     obj.insert(QStringLiteral("editorCompletion"), settings.editorCompletion);
@@ -999,8 +999,8 @@ bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
             normalizeRestoreNavigationState(obj.value(QStringLiteral("restoreNavigationState")).toString());
     if (obj.contains(QStringLiteral("automaticUpdateCheck")))
         target.automaticUpdateCheck = obj.value(QStringLiteral("automaticUpdateCheck")).toBool(target.automaticUpdateCheck);
-    if (obj.contains(QStringLiteral("debugLogEnabled")))
-        target.debugLogEnabled = obj.value(QStringLiteral("debugLogEnabled")).toBool(target.debugLogEnabled);
+    if (obj.contains(QStringLiteral("debugLogEnabled"))) target.debugLogEnabled = obj.value(QStringLiteral("debugLogEnabled")).toBool(target.debugLogEnabled);
+    if (obj.contains(QStringLiteral("perfLogEnabled"))) target.perfLogEnabled = obj.value(QStringLiteral("perfLogEnabled")).toBool(target.perfLogEnabled); if (obj.contains(QStringLiteral("perfLogThresholdMs"))) target.perfLogThresholdMs = qBound(16, obj.value(QStringLiteral("perfLogThresholdMs")).toInt(100), 5000); if (obj.contains(QStringLiteral("hangWatchdogEnabled"))) target.hangWatchdogEnabled = obj.value(QStringLiteral("hangWatchdogEnabled")).toBool(target.hangWatchdogEnabled); if (obj.contains(QStringLiteral("hangCaptureThresholdMs"))) target.hangCaptureThresholdMs = qBound(300, obj.value(QStringLiteral("hangCaptureThresholdMs")).toInt(1000), 15000); if (obj.contains(QStringLiteral("showStatusBarPerfBadge"))) target.showStatusBarPerfBadge = obj.value(QStringLiteral("showStatusBarPerfBadge")).toBool(target.showStatusBarPerfBadge);
     if (obj.contains(QStringLiteral("editorFontFamily"))) {
         const QString ef = obj.value(QStringLiteral("editorFontFamily")).toString().trimmed();
         if (validFontFamily(ef))

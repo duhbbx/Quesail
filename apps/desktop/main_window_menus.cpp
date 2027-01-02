@@ -1371,7 +1371,7 @@ void MainWindow::setupMenus() {
     auto *assistant = addIconAction(*tools, Icon::Message, "AI 助手", this, &MainWindow::toggleAiAssistant); assistant->setObjectName("menuAiAssistant"); assistant->setCheckable(true); assistant->setShortcut(QKeySequence("Ctrl+Shift+I"));
     tools->addSeparator();
     addIconAction(*tools, Icon::Bi, "数据库监控", this, [this] { openDbMonitor(); })->setObjectName("menuDbMonitor");
-    addIconAction(*tools, Icon::Bi, "内存监控", this, [this] { openMemoryMonitor(); })->setObjectName("menuMemoryMonitor");
+    addIconAction(*tools, Icon::Bi, "性能与诊断中心", this, [this] { openMemoryMonitor(); })->setObjectName("menuMemoryMonitor");
     addIconAction(*tools, Icon::Tasks, "后台任务", taskCenter_, &quesail::ui::TaskCenter::show)->setObjectName("menuBackgroundTasks");
     tools->addSeparator();
     addIconAction(*tools, Icon::Bi, "BI 看板", this, [this] { openBiDashboard(); })->setObjectName("menuBiDashboard");

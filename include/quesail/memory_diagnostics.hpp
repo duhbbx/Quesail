@@ -22,6 +22,20 @@ struct ProcessMemoryInfo {
     bool valid = false;
 };
 
+struct ProcessResourceSample {
+    qint64 timestampMs = 0;
+    double processCpuPercent = 0.0;
+    double mainThreadCpuPercent = 0.0;
+    qint64 physicalBytes = 0;
+    qint64 residentBytes = 0;
+    qint64 heapUsedBytes = 0;
+    qint64 iosurfaceBytes = 0;
+    int threadCount = 0;
+    int openHandleCount = 0;
+    qint64 uiLagMs = 0;
+    double estimatedFps = 60.0;
+};
+
 struct JdbcMemoryPoolInfo {
     QString name;
     bool heap = true;
@@ -81,6 +95,12 @@ struct StackProfileResult {
 
 ProcessMemoryInfo readProcessMemory(qint64 pid = 0);
 void releaseUnusedProcessMemory();
+
+ProcessResourceSample sampleProcessResource(qint64 uiLagMs = 0, double estimatedFps = 60.0);
+void recordResourceSample(const ProcessResourceSample &sample);
+QVector<ProcessResourceSample> recentResourceSamples(int maxSamples = 300);
+void clearResourceSamples();
+QString resourceTimelineJson(int maxSamples = 300);
 
 void setJdbcSharedDirectory(const QString &directory);
 QString jdbcSharedDirectory();

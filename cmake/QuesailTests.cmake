@@ -996,6 +996,10 @@ quesail_add_desktop_test(quesail-memory-diagnostics-tests quesail-memory-diagnos
     SOURCES tests/memory_diagnostics_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-observability-diagnostics-tests quesail-observability-diagnostics
+    SOURCES tests/observability_diagnostics_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-ui-perf-tests quesail-ui-perf
     SOURCES tests/ui_perf_test.cpp
     TIMEOUT 60)

@@ -2,17 +2,22 @@
 #include "quesail/i18n.hpp"
 
 #include <QCoreApplication>
+#include <QDateTime>
+#include <QDir>
 #include <QFile>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSet>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <algorithm>
+#include <atomic>
 
 #if defined(Q_OS_MACOS)
 #include <libproc.h>
@@ -168,6 +173,170 @@ void releaseUnusedProcessMemory() {
     _heapmin();
     EmptyWorkingSet(GetCurrentProcess());
 #endif
+}
+
+namespace {
+
+constexpr int kMaxResourceTimelineSamples = 300;
+
+struct CpuSampleState {
+    QMutex mutex;
+    qint64 lastWallMs = 0;
+    qint64 lastProcCpuUs = 0;
+    qint64 lastMainCpuUs = 0;
+    QVector<ProcessResourceSample> timeline;
+};
+
+CpuSampleState &resourceState() {
+    static CpuSampleState state;
+    return state;
+}
+
+void readCpuCountersUs(qint64 *procCpuUs, int *threadCount, int *openHandles) {
+    *procCpuUs = 0;
+    *threadCount = 0;
+    *openHandles = 0;
+#if defined(Q_OS_MACOS)
+    task_thread_times_info_data_t tti{};
+    mach_msg_type_number_t count = TASK_THREAD_TIMES_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_THREAD_TIMES_INFO,
+                  reinterpret_cast<task_info_t>(&tti), &count) == KERN_SUCCESS) {
+        const qint64 userUs = qint64(tti.user_time.seconds) * 1000000 + tti.user_time.microseconds;
+        const qint64 sysUs = qint64(tti.system_time.seconds) * 1000000 + tti.system_time.microseconds;
+        *procCpuUs += userUs + sysUs;
+    }
+    struct rusage ru{};
+    if (getrusage(RUSAGE_SELF, &ru) == 0) {
+        const qint64 ruTotal = qint64(ru.ru_utime.tv_sec) * 1000000 + ru.ru_utime.tv_usec +
+                               qint64(ru.ru_stime.tv_sec) * 1000000 + ru.ru_stime.tv_usec;
+        if (ruTotal > *procCpuUs)
+            *procCpuUs = ruTotal;
+    }
+    thread_act_array_t threads = nullptr;
+    mach_msg_type_number_t threadCountMach = 0;
+    if (task_threads(mach_task_self(), &threads, &threadCountMach) == KERN_SUCCESS) {
+        *threadCount = int(threadCountMach);
+        for (mach_msg_type_number_t i = 0; i < threadCountMach; ++i)
+            mach_port_deallocate(mach_task_self(), threads[i]);
+        vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(threads),
+                      threadCountMach * sizeof(thread_act_t));
+    }
+#elif defined(Q_OS_LINUX)
+    QFile statFile(QStringLiteral("/proc/self/stat"));
+    if (statFile.open(QIODevice::ReadOnly)) {
+        const QByteArray raw = statFile.read(4096);
+        const int closeParen = raw.lastIndexOf(')');
+        if (closeParen > 0) {
+            const auto fields = raw.mid(closeParen + 2).split(' ');
+            if (int(fields.size()) > 17) {
+                const qint64 utime = fields.at(11).toLongLong();
+                const qint64 stime = fields.at(12).toLongLong();
+                *threadCount = fields.at(17).toInt();
+                const long hz = sysconf(_SC_CLK_TCK);
+                if (hz > 0)
+                    *procCpuUs = ((utime + stime) * 1000000) / hz;
+            }
+        }
+    }
+    QDir fdDir(QStringLiteral("/proc/self/fd"));
+    if (fdDir.exists())
+        *openHandles = int(fdDir.entryList(QDir::NoDotAndDotDot | QDir::AllEntries).size());
+#elif defined(Q_OS_WIN)
+    FILETIME creation{}, exitTime{}, kernel{}, user{};
+    if (GetProcessTimes(GetCurrentProcess(), &creation, &exitTime, &kernel, &user)) {
+        ULARGE_INTEGER k{}, u{};
+        k.LowPart = kernel.dwLowDateTime;
+        k.HighPart = kernel.dwHighDateTime;
+        u.LowPart = user.dwLowDateTime;
+        u.HighPart = user.dwHighDateTime;
+        *procCpuUs = qint64((k.QuadPart + u.QuadPart) / 10ULL);
+    }
+    DWORD handles = 0;
+    if (GetProcessHandleCount(GetCurrentProcess(), &handles))
+        *openHandles = int(handles);
+#endif
+}
+
+} // namespace
+
+ProcessResourceSample sampleProcessResource(qint64 uiLagMs, double estimatedFps) {
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    const ProcessMemoryInfo mem = readProcessMemory();
+    qint64 procCpuUs = 0;
+    int threads = 0;
+    int handles = 0;
+    readCpuCountersUs(&procCpuUs, &threads, &handles);
+
+    ProcessResourceSample sample;
+    sample.timestampMs = nowMs;
+    sample.physicalBytes = mem.physicalBytes;
+    sample.residentBytes = mem.residentBytes;
+    sample.heapUsedBytes = mem.heapUsedBytes;
+    sample.iosurfaceBytes = mem.iosurfaceBytes;
+    sample.threadCount = threads;
+    sample.openHandleCount = handles;
+    sample.uiLagMs = qMax<qint64>(0, uiLagMs);
+    sample.estimatedFps = qBound(0.0, estimatedFps, 240.0);
+
+    auto &state = resourceState();
+    QMutexLocker lock(&state.mutex);
+    if (state.lastWallMs > 0 && nowMs > state.lastWallMs && procCpuUs >= state.lastProcCpuUs) {
+        const double wallUs = double(nowMs - state.lastWallMs) * 1000.0;
+        const double deltaCpuUs = double(procCpuUs - state.lastProcCpuUs);
+        sample.processCpuPercent = qMax(0.0, (deltaCpuUs / wallUs) * 100.0);
+    }
+    state.lastWallMs = nowMs;
+    state.lastProcCpuUs = procCpuUs;
+    Q_UNUSED(state.lastMainCpuUs);
+    return sample;
+}
+
+void recordResourceSample(const ProcessResourceSample &sample) {
+    auto &state = resourceState();
+    QMutexLocker lock(&state.mutex);
+    if (int(state.timeline.size()) >= kMaxResourceTimelineSamples)
+        state.timeline.removeFirst();
+    state.timeline.push_back(sample);
+}
+
+QVector<ProcessResourceSample> recentResourceSamples(int maxSamples) {
+    if (maxSamples <= 0)
+        return {};
+    auto &state = resourceState();
+    QMutexLocker lock(&state.mutex);
+    const int count = int(state.timeline.size());
+    const int start = qMax(0, count - maxSamples);
+    QVector<ProcessResourceSample> out;
+    out.reserve(count - start);
+    for (int i = start; i < count; ++i)
+        out.push_back(state.timeline.at(i));
+    return out;
+}
+
+void clearResourceSamples() {
+    auto &state = resourceState();
+    QMutexLocker lock(&state.mutex);
+    state.timeline.clear();
+}
+
+QString resourceTimelineJson(int maxSamples) {
+    const auto samples = recentResourceSamples(maxSamples);
+    QJsonArray arr;
+    for (const auto &s : samples) {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("ts"), double(s.timestampMs));
+        obj.insert(QStringLiteral("cpu"), s.processCpuPercent);
+        obj.insert(QStringLiteral("phys"), double(s.physicalBytes));
+        obj.insert(QStringLiteral("rss"), double(s.residentBytes));
+        obj.insert(QStringLiteral("heap"), double(s.heapUsedBytes));
+        obj.insert(QStringLiteral("iosurface"), double(s.iosurfaceBytes));
+        obj.insert(QStringLiteral("threads"), s.threadCount);
+        obj.insert(QStringLiteral("handles"), s.openHandleCount);
+        obj.insert(QStringLiteral("uiLagMs"), double(s.uiLagMs));
+        obj.insert(QStringLiteral("fps"), s.estimatedFps);
+        arr.append(obj);
+    }
+    return QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact));
 }
 
 #ifndef QUESAIL_HAS_JDBC

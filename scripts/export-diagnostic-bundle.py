@@ -94,11 +94,37 @@ def build_bundle(data_dir: Path, out_zip: Path, max_bytes: int = MAX_FILE_BYTES)
         included.append("SYMBOLICATION_GUIDE.txt")
 
         if data_dir.is_dir():
-            for name in ("startup.log", "app.log"):
+            for name in ("startup.log", "app.log", "operation-timing.log"):
                 candidate = data_dir / name
                 if candidate.is_file():
                     zf.writestr(f"logs/{name}", redact_text(read_bounded_tail(candidate, max_bytes)))
                     included.append(f"logs/{name}")
+            logs_root = data_dir / "logs"
+            if logs_root.is_dir():
+                for name in ("quesail.log", "quesail.log.1", "session-sentinel.json"):
+                    candidate = logs_root / name
+                    if candidate.is_file():
+                        arcname = f"crashes/{name}" if name == "session-sentinel.json" else f"logs/{name}"
+                        zf.writestr(arcname, redact_text(read_bounded_tail(candidate, max_bytes)))
+                        included.append(arcname)
+                for sub_name in ("crash-reports", "stalls"):
+                    sub = logs_root / sub_name
+                    if not sub.is_dir():
+                        continue
+                    files = sorted(
+                        (p for p in sub.iterdir() if p.is_file()),
+                        key=lambda p: p.stat().st_mtime,
+                        reverse=True,
+                    )[:20]
+                    for p in files:
+                        arcname = f"{sub_name}/{p.name}"
+                        if arcname in included:
+                            continue
+                        if p.suffix.lower() == ".dmp":
+                            zf.writestr(arcname, p.read_bytes()[-min(p.stat().st_size, 4 * 1024 * 1024):])
+                        else:
+                            zf.writestr(arcname, redact_text(read_bounded_tail(p, max_bytes)))
+                        included.append(arcname)
             for log_subdir in ("logs", "crash-reports", "crashes"):
                 sub = data_dir / log_subdir
                 if not sub.is_dir():

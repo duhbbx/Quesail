@@ -163,7 +163,7 @@ public:
         setObjectName(operations ? "operationLogDialog" : "startupLogDialog");
         const QString title = operations ? "运行耗时日志" : "启动日志";
         const QString subtitle = operations
-            ? quesail::trText(QString("记录达到 %1 ms 的操作。ui 为界面线程，worker 为后台线程。")).arg(quesail::operationLogThresholdMs)
+            ? quesail::trText(QString("记录达到 %1 ms 的操作。ui 为界面线程，worker 为后台线程。")).arg(quesail::operationLogThresholdMs())
             : QString("记录应用启动各阶段耗时与初始化顺序。");
         setWindowTitle(title);
         setAttribute(Qt::WA_DeleteOnClose);

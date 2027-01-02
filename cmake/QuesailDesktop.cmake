@@ -23,6 +23,10 @@ set(quesail_desktop_ui_sources
     apps/desktop/json_code_view.cpp
     apps/desktop/keymap_dialog.cpp
     apps/desktop/memory_monitor_dialog.cpp
+    apps/desktop/perf_diagnostics_tabs.cpp
+    apps/desktop/perf_status_badge.cpp
+    apps/desktop/unclean_exit_banner.cpp
+    apps/desktop/ui_hang_watchdog.cpp
     apps/desktop/message_dialog.cpp
     apps/desktop/object_list_filter.cpp
     apps/desktop/object_tree.cpp

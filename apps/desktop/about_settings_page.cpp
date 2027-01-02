@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "about_settings_page.hpp"
+#include "unclean_exit_banner.hpp"
 #include "components.hpp"
 #include "export_paths.hpp"
 #include "message_dialog.hpp"
@@ -422,11 +423,18 @@ AboutSettingsPageHandle createAboutSettingsPage(const AboutSettingsHooks &hooks)
     auto *clearLogBtn = makeCardButton(QStringLiteral("清空日志"), "aboutClearLogs", Icon::Erase, logCard, false);
     auto *copyLogBtn = makeCardButton(QStringLiteral("复制日志"), "aboutCopyLogs", Icon::Copy, logCard, false);
     auto *downloadLogBtn = makeCardButton(QStringLiteral("下载日志"), "aboutDownloadLogs", Icon::SaveAs, logCard, false);
+    auto *exportBundleBtn = makeCardButton(QStringLiteral("导出诊断包"), "aboutExportDiagnosticBundle", Icon::Export, logCard, false);
     logFooter->addWidget(logStatus, 1, Qt::AlignVCenter);
     logFooter->addWidget(clearLogBtn, 0, Qt::AlignVCenter);
     logFooter->addWidget(copyLogBtn, 0, Qt::AlignVCenter);
     logFooter->addWidget(downloadLogBtn, 0, Qt::AlignVCenter);
+    logFooter->addWidget(exportBundleBtn, 0, Qt::AlignVCenter);
     logOuter->addLayout(logFooter);
+    QObject::connect(exportBundleBtn, &QPushButton::clicked, logCard,
+                     [logCard, logStatus, dataDir = hooks.dataDirectory] {
+                         if (quesail::ui::exportDiagnosticBundleWithDialog(logCard, dataDir, quesail::versionString()))
+                             logStatus->setText(quesail::trText(QStringLiteral("已导出脱敏诊断包")));
+                     });
 
     const auto refreshLogStatus = [logStatus, ensureLoggerConfigured] {
         ensureLoggerConfigured();

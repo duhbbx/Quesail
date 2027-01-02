@@ -17,6 +17,7 @@
 #include "quesail/sql_param_template.hpp"
 #include "application_settings_editor_prefs.hpp"
 #include "quesail/operation_timing.hpp"
+#include "ui_hang_watchdog.hpp"
 #include "query_pane_cql_bar.hpp"
 #include "quesail/query_service.hpp"
 #include "quesail/read_only_guard.hpp"
@@ -765,7 +766,14 @@ void QuerySessionController::complete(const quesail::QueryOutcome &outcome) {
             emit serverInfoReceived(outcome.profileId, outcome.serverVersion, outcome.detectedVersion);
         return;
     }
-    const quesail::OperationTimer timing(quesail::TimedOperation::ApplyQueryResults);
+    const quesail::ui::UiActivityScope activity(QStringLiteral("apply_query_results"));
+    const quesail::OperationTimer timing(
+        quesail::TimedOperation::ApplyQueryResults,
+        QStringLiteral("rows=%1").arg(int(outcome.result.rows.size())));
+    quesail::recordBreadcrumb(QStringLiteral("query"), QStringLiteral("apply_results"),
+                              QStringLiteral("rows=%1 cols=%2")
+                                  .arg(int(outcome.result.rows.size()))
+                                  .arg(int(outcome.result.columns.size())));
     const auto request = pending_.take(outcome.sessionId);
     discardBufferedPreview(outcome.sessionId);
     const bool inlineError = inlineErrorSessions_.remove(outcome.sessionId);
