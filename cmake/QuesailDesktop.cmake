@@ -512,6 +512,7 @@ set(quesail_desktop_library_sources
     apps/desktop/save_result_as_table_dialog.cpp
     apps/desktop/editor_multi_edit.cpp
     apps/desktop/favorite_queries_dialog.cpp
+    apps/desktop/dba_tools_host_pane.cpp
     apps/desktop/dba_tools_launcher.cpp
     apps/desktop/sqlite_connection_panel.cpp
     apps/desktop/sqlite_tools_dialog.cpp

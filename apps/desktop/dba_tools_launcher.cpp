@@ -2,8 +2,9 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "dba_tools_launcher.hpp"
 #include "cn_pg_tools_pane.hpp"
-#include "dba_live_monitor_pane.hpp"
 #include "dba_health_report_pane.hpp"
+#include "dba_live_monitor_pane.hpp"
+#include "dba_tools_host_pane.hpp"
 #include "main_window.hpp"
 #include "main_window_wave2_tools.hpp"
 #include "quesail/database_storage_usage.hpp"
@@ -68,16 +69,36 @@ void addDbaAction(QMenu *menu,
         action->setObjectName(objectName);
 }
 
+void openDbaToolTarget(const ConnectionProfile &profile,
+                       QWidget *parent,
+                       const QString &toolKey,
+                       const std::function<QDialog *(QWidget *)> &factory,
+                       const QString &initialPageObjectName = {},
+                       const QString &customTitle = {}) {
+    if (auto *mainWin = parent ? qobject_cast<MainWindow *>(parent->window()) : nullptr) {
+        openDbaToolsHostPane(mainWin, profile, toolKey, customTitle, factory, initialPageObjectName);
+        return;
+    }
+    if (QDialog *dlg = factory ? factory(parent) : nullptr) {
+        if (!initialPageObjectName.isEmpty())
+            selectDbaDialogPageByObjectName(dlg, initialPageObjectName);
+        dlg->show();
+    }
+}
+
 void openDbaDialogForProfile(const ConnectionProfile &profile, QWidget *parent) {
     switch (profile.driver) {
     case DatabaseKind::SQLServer:
-        (new SqlServerToolsDialog(profile, parent))->show();
+        openDbaToolTarget(profile, parent, QStringLiteral("sqlServer"),
+                          [profile](QWidget *p) { return new SqlServerToolsDialog(profile, p); });
         break;
     case DatabaseKind::Dameng:
-        (new DamengToolsDialog(profile, parent))->show();
+        openDbaToolTarget(profile, parent, QStringLiteral("dameng"),
+                          [profile](QWidget *p) { return new DamengToolsDialog(profile, p); });
         break;
     case DatabaseKind::Oracle:
-        (new OracleToolsDialog(profile, parent))->show();
+        openDbaToolTarget(profile, parent, QStringLiteral("oracle"),
+                          [profile](QWidget *p) { return new OracleToolsDialog(profile, p); });
         break;
     default:
         break;
@@ -120,6 +141,47 @@ void openCnPgToolsTarget(const ConnectionProfile &profile, QWidget *parent, int 
     dlg->show();
 }
 
+struct ClusterDbaSpec {
+    QString toolKey;
+    std::function<QDialog *(QWidget *)> factory;
+};
+
+ClusterDbaSpec resolveClusterDbaSpec(DatabaseKind driver, const ConnectionProfile &profile) {
+    auto spec = [](const char *key, std::function<QDialog *(QWidget *)> f) {
+        return ClusterDbaSpec{QLatin1String(key), std::move(f)};
+    };
+    if (driver == DatabaseKind::SQLServer) return spec("sqlServer", [profile](QWidget *p) { return new SqlServerToolsDialog(profile, p); });
+    if (driver == DatabaseKind::Dameng) return spec("dameng", [profile](QWidget *p) { return new DamengToolsDialog(profile, p); });
+    if (driver == DatabaseKind::Oracle) return spec("oracle", [profile](QWidget *p) { return new OracleToolsDialog(profile, p); });
+    if (isPostgresDbaTarget(driver)) return spec("postgres", [profile](QWidget *p) { return new PostgresToolsDialog(profile, p); });
+    if (driver == DatabaseKind::MariaDB) return spec("mariadb", [profile](QWidget *p) { return new MariaDbToolsDialog(profile, profile.database, p); });
+    if (driver == DatabaseKind::PolarDbX || driver == DatabaseKind::PolarDbXStandard || // longtail-ok: relocated existing cluster DBA routing
+        driver == DatabaseKind::GoldenDb || driver == DatabaseKind::TdSql) // longtail-ok: relocated existing cluster DBA routing
+        return spec("distMysql", [profile](QWidget *p) { return new DistMysqlToolsDialog(profile, p); });
+    if (isMysqlDbaTarget(driver)) return spec("mysql", [profile](QWidget *p) { return new MysqlToolsDialog(profile, p); });
+    if (driver == DatabaseKind::OceanBase || driver == DatabaseKind::OceanBaseOracle)
+        return spec("oceanBase", [profile](QWidget *p) { return new OceanBaseToolsDialog(profile, p); });
+    if (driver == DatabaseKind::TiDB) return spec("tidb", [profile](QWidget *p) { return new TidbToolsDialog(profile, p); });
+    if (driver == DatabaseKind::ClickHouse) return spec("clickHouse", [profile](QWidget *p) { return new ClickHouseToolsDialog(profile, p); });
+    if (driver == DatabaseKind::Doris || driver == DatabaseKind::StarRocks || driver == DatabaseKind::SelectDb) // longtail-ok: relocated existing cluster DBA routing
+        return spec("doris", [profile](QWidget *p) { return new DorisToolsDialog(profile, p); });
+    if (driver == DatabaseKind::CockroachDb || driver == DatabaseKind::YugabyteDb) // longtail-ok: relocated existing cluster DBA routing
+        return spec("newSql", [profile](QWidget *p) { return new NewSqlToolsDialog(profile, p); });
+    if (driver == DatabaseKind::YashanDb) return spec("yashan", [profile](QWidget *p) { return new YashanToolsDialog(profile, p); }); // longtail-ok: relocated existing cluster DBA routing
+    if (driver == DatabaseKind::Db2) return spec("db2", [profile](QWidget *p) { return new Db2ToolsDialog(profile, p); });
+    if (driver == DatabaseKind::SapHana) return spec("sapHana", [profile](QWidget *p) { return new SapHanaToolsDialog(profile, p); }); // longtail-ok: relocated existing cluster DBA routing
+    if (driver == DatabaseKind::Tdengine) return spec("tdengine", [profile](QWidget *p) { return new TdengineToolsDialog(profile, p); }); // longtail-ok: relocated existing cluster DBA routing
+    if (driver == DatabaseKind::Trino || driver == DatabaseKind::PrestoSql) // longtail-ok: relocated existing cluster DBA routing
+        return spec("trino", [profile](QWidget *p) { return new TrinoToolsDialog(profile, p); });
+    if (driver == DatabaseKind::RisingWave) return spec("risingWave", [profile](QWidget *p) { return new RisingWaveToolsDialog(profile, p); }); // longtail-ok: relocated existing cluster DBA routing
+    if (driver == DatabaseKind::GBase8c) return spec("gbase", [profile](QWidget *p) { return new GbaseToolsDialog(profile, p); }); // longtail-ok: relocated existing cluster DBA routing
+    if (driver == DatabaseKind::HighGo || driver == DatabaseKind::Vastbase || // longtail-ok: relocated existing cluster DBA routing
+        driver == DatabaseKind::UxDb || driver == DatabaseKind::IvorySql || // longtail-ok: relocated existing cluster DBA routing
+        driver == DatabaseKind::Cloudberry || driver == DatabaseKind::OpenTenBase) // longtail-ok: relocated existing cluster DBA routing
+        return spec("cnPgExt", [profile](QWidget *p) { return new CnPgExtToolsDialog(profile, p); });
+    return {};
+}
+
 } // namespace
 
 void attachDbaToolsMenuActions(QMenu *menu, const ConnectionProfile &profile, QWidget *parent) {
@@ -138,52 +200,52 @@ void attachDbaToolsMenuActions(QMenu *menu, const ConnectionProfile &profile, QW
     if (driver == DatabaseKind::Firebird) {
         addDbaAction(menu, quesail::trText(QStringLiteral("Firebird 运维与服务工具")),
                      QStringLiteral("firebirdToolsAction"), parent,
-                     [profile, parent] { (new FirebirdToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("firebird"), [profile](QWidget *p) { return new FirebirdToolsDialog(profile, p); }); });
     } else if (driver == DatabaseKind::SQLite) {
         addDbaAction(menu, quesail::trText(QStringLiteral("SQLite 运维与诊断工具")),
                      QStringLiteral("sqliteToolsAction"), parent,
-                     [profile, parent] { (new SqliteToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("sqlite"), [profile](QWidget *p) { return new SqliteToolsDialog(profile, p); }); });
     } else if (driver == DatabaseKind::DuckDb) {
         addDbaAction(menu, quesail::trText(QStringLiteral("DuckDB 运维与诊断工具")),
                      QStringLiteral("duckDbToolsAction"), parent,
-                     [profile, parent] { (new DuckDbToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("duckDb"), [profile](QWidget *p) { return new DuckDbToolsDialog(profile, p); }); });
     } else if (driver == DatabaseKind::SQLServer) {
         addDbaAction(menu, quesail::trText(QStringLiteral("SQL Server 运维与诊断工具")),
                      QStringLiteral("sqlServerToolsAction"), parent,
-                     [profile, parent] { (new SqlServerToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("sqlServer"), [profile](QWidget *p) { return new SqlServerToolsDialog(profile, p); }); });
     } else if (driver == DatabaseKind::Dameng) {
         addDbaAction(menu, quesail::trText(QStringLiteral("达梦运维与诊断工具")),
                      QStringLiteral("damengToolsAction"), parent,
-                     [profile, parent] { (new DamengToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("dameng"), [profile](QWidget *p) { return new DamengToolsDialog(profile, p); }); });
     } else if (driver == DatabaseKind::Oracle) {
         addDbaAction(menu, quesail::trText(QStringLiteral("Oracle 运维与诊断工具")),
                      QStringLiteral("oracleToolsAction"), parent,
-                     [profile, parent] { (new OracleToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("oracle"), [profile](QWidget *p) { return new OracleToolsDialog(profile, p); }); });
     } else if (isPostgresDbaTarget(driver)) {
         addDbaAction(menu, quesail::trText(QStringLiteral("PostgreSQL 运维与诊断工具")),
                      QStringLiteral("postgresToolsAction"), parent,
-                     [profile, parent] { (new PostgresToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("postgres"), [profile](QWidget *p) { return new PostgresToolsDialog(profile, p); }); });
     } else if (isMysqlDbaTarget(driver)) {
         addDbaAction(menu, quesail::trText(QStringLiteral("MySQL / MariaDB 运维与诊断工具")),
                      QStringLiteral("mysqlToolsAction"), parent,
-                     [profile, parent] { (new MysqlToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("mysql"), [profile](QWidget *p) { return new MysqlToolsDialog(profile, p); }); });
         if (driver == DatabaseKind::MariaDB) {
             addDbaAction(menu, quesail::trText(QStringLiteral("MariaDB 运维与诊断工具")),
                          QStringLiteral("mariaDbToolsAction"), parent,
-                         [profile, parent] { (new MariaDbToolsDialog(profile, profile.database, parent))->show(); });
+                         [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("mariadb"), [profile](QWidget *p) { return new MariaDbToolsDialog(profile, profile.database, p); }); });
         } else if (driver == DatabaseKind::GoldenDb || driver == DatabaseKind::TdSql) {
             addDbaAction(menu, quesail::trText(QStringLiteral("分布式 MySQL 运维与诊断工具")),
                          QStringLiteral("distMysqlToolsAction"), parent,
-                         [profile, parent] { (new DistMysqlToolsDialog(profile, parent))->show(); });
+                         [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("distMysql"), [profile](QWidget *p) { return new DistMysqlToolsDialog(profile, p); }); });
         }
     } else if (driver == DatabaseKind::OceanBase || driver == DatabaseKind::OceanBaseOracle) {
         addDbaAction(menu, quesail::trText(QStringLiteral("OceanBase 运维与诊断工具")),
                      QStringLiteral("oceanBaseToolsAction"), parent,
-                     [profile, parent] { (new OceanBaseToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("oceanBase"), [profile](QWidget *p) { return new OceanBaseToolsDialog(profile, p); }); });
     } else if (driver == DatabaseKind::TiDB) {
         addDbaAction(menu, quesail::trText(QStringLiteral("TiDB 运维与诊断工具")),
                      QStringLiteral("tidbToolsAction"), parent,
-                     [profile, parent] { (new TidbToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("tidb"), [profile](QWidget *p) { return new TidbToolsDialog(profile, p); }); });
     } else if (isCnPgDbaTarget(driver)) {
         addDbaAction(menu, quesail::trText(QStringLiteral("国产 PG 运维与诊断工具")),
                      QStringLiteral("cnPgToolsAction"), parent,
@@ -203,211 +265,181 @@ void attachDbaToolsMenuActions(QMenu *menu, const ConnectionProfile &profile, QW
     } else if (isCqlFamily(driver)) {
         addDbaAction(menu, quesail::trText(QStringLiteral("Cassandra / ScyllaDB 运维与诊断工具")),
                      QStringLiteral("cassandraToolsAction"), parent,
-                     [profile, parent] { (new CassandraToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("cassandra"), [profile](QWidget *p) { return new CassandraToolsDialog(profile, p); }); });
     } else if (driver == DatabaseKind::ClickHouse) {
         addDbaAction(menu, quesail::trText(QStringLiteral("ClickHouse 运维与诊断工具")),
                      QStringLiteral("clickHouseToolsAction"), parent,
-                     [profile, parent] { (new ClickHouseToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("clickHouse"), [profile](QWidget *p) { return new ClickHouseToolsDialog(profile, p); }); });
     } else if (driver == DatabaseKind::Doris || driver == DatabaseKind::StarRocks || driver == DatabaseKind::SelectDb) {
         addDbaAction(menu, quesail::trText(QStringLiteral("Doris / StarRocks 运维与诊断工具")),
                      QStringLiteral("dorisToolsAction"), parent,
-                     [profile, parent] { (new DorisToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("doris"), [profile](QWidget *p) { return new DorisToolsDialog(profile, p); }); });
     } else if (driver == DatabaseKind::Db2) {
         addDbaAction(menu, quesail::trText(QStringLiteral("IBM Db2 运维与诊断工具")),
                      QStringLiteral("db2ToolsAction"), parent,
-                     [profile, parent] { (new Db2ToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("db2"), [profile](QWidget *p) { return new Db2ToolsDialog(profile, p); }); });
     } else if (driver == DatabaseKind::SapHana) {
         addDbaAction(menu, quesail::trText(QStringLiteral("SAP HANA 运维与诊断工具")),
                      QStringLiteral("sapHanaToolsAction"), parent,
-                     [profile, parent] { (new SapHanaToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("sapHana"), [profile](QWidget *p) { return new SapHanaToolsDialog(profile, p); }); });
     } else if (driver == DatabaseKind::CockroachDb || driver == DatabaseKind::YugabyteDb) {
         addDbaAction(menu, quesail::trText(QStringLiteral("NewSQL 运维与诊断工具")),
                      QStringLiteral("newSqlToolsAction"), parent,
-                     [profile, parent] { (new NewSqlToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("newSql"), [profile](QWidget *p) { return new NewSqlToolsDialog(profile, p); }); });
     } else if (driver == DatabaseKind::Snowflake) {
         addDbaAction(menu, quesail::trText(QStringLiteral("Snowflake 运维与诊断工具")),
                      QStringLiteral("snowflakeToolsAction"), parent,
-                     [profile, parent] { (new SnowflakeToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("snowflake"), [profile](QWidget *p) { return new SnowflakeToolsDialog(profile, p); }); });
     } else if (driver == DatabaseKind::DatabricksSql || driver == DatabaseKind::SparkSql ||
                driver == DatabaseKind::Hive || driver == DatabaseKind::Kyuubi ||
                driver == DatabaseKind::Impala) {
         addDbaAction(menu, quesail::trText(QStringLiteral("湖仓运维与诊断工具")),
                      QStringLiteral("lakehouseToolsAction"), parent,
-                     [profile, parent] { (new LakehouseToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("lakehouse"), [profile](QWidget *p) { return new LakehouseToolsDialog(profile, p); }); });
     } else if (driver == DatabaseKind::Trino || driver == DatabaseKind::PrestoSql ||
                driver == DatabaseKind::Dremio) {
         addDbaAction(menu, quesail::trText(QStringLiteral("Trino / Presto / Dremio 运维工具")),
                      QStringLiteral("trinoToolsAction"), parent,
-                     [profile, parent] { (new TrinoToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("trino"), [profile](QWidget *p) { return new TrinoToolsDialog(profile, p); }); });
     } else if (driver == DatabaseKind::BigQuery || driver == DatabaseKind::Redshift ||
                driver == DatabaseKind::Hologres) {
         addDbaAction(menu, quesail::trText(QStringLiteral("云数仓运维与诊断工具")),
                      QStringLiteral("cloudDwToolsAction"), parent,
-                     [profile, parent] { (new CloudDwToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("cloudDw"), [profile](QWidget *p) { return new CloudDwToolsDialog(profile, p); }); });
     } else if (driver == DatabaseKind::Databend || driver == DatabaseKind::Vertica ||
                driver == DatabaseKind::Teradata || driver == DatabaseKind::Exasol) {
         addDbaAction(menu, quesail::trText(QStringLiteral("分析数仓运维与诊断工具")),
                      QStringLiteral("analyticsDwToolsAction"), parent,
-                     [profile, parent] { (new AnalyticsDwToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("analyticsDw"), [profile](QWidget *p) { return new AnalyticsDwToolsDialog(profile, p); }); });
     } else if (driver == DatabaseKind::Tdengine) {
         addDbaAction(menu, quesail::trText(QStringLiteral("TDengine 运维与诊断工具")),
                      QStringLiteral("tdengineToolsAction"), parent,
-                     [profile, parent] { (new TdengineToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("tdengine"), [profile](QWidget *p) { return new TdengineToolsDialog(profile, p); }); });
     } else if (driver == DatabaseKind::IoTDb || driver == DatabaseKind::InfluxDb ||
                driver == DatabaseKind::InfluxDb3 || driver == DatabaseKind::QuestDb ||
                driver == DatabaseKind::CnosDb || driver == DatabaseKind::VictoriaMetrics) {
         addDbaAction(menu, quesail::trText(QStringLiteral("时序数据库运维与诊断工具")),
                      QStringLiteral("timeSeriesToolsAction"), parent,
-                     [profile, parent] { (new TimeSeriesToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("timeSeries"), [profile](QWidget *p) { return new TimeSeriesToolsDialog(profile, p); }); });
     } else if (driver == DatabaseKind::MongoDb || driver == DatabaseKind::DocumentDb) {
         addDbaAction(menu, quesail::trText(QStringLiteral("MongoDB 运维与诊断工具")),
                      QStringLiteral("mongoDbToolsAction"), parent,
-                     [profile, parent] { (new MongoDbToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("mongoDb"), [profile](QWidget *p) { return new MongoDbToolsDialog(profile, p); }); });
     } else if (driver == DatabaseKind::Elasticsearch || driver == DatabaseKind::OpenSearch ||
                driver == DatabaseKind::Easysearch || driver == DatabaseKind::Solr ||
                driver == DatabaseKind::Meilisearch) {
         addDbaAction(menu, quesail::trText(QStringLiteral("搜索引擎运维与诊断工具")),
                      QStringLiteral("searchToolsAction"), parent,
-                     [profile, parent] { (new SearchToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("search"), [profile](QWidget *p) { return new SearchToolsDialog(profile, p); }); });
     } else if (driver == DatabaseKind::H2 || driver == DatabaseKind::H2Legacy ||
                driver == DatabaseKind::HsqlDb || driver == DatabaseKind::Derby) {
         addDbaAction(menu, quesail::trText(QStringLiteral("嵌入式 JVM 数据库工具")),
                      QStringLiteral("embeddedJvmToolsAction"), parent,
-                     [profile, parent] { (new EmbeddedJvmToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("embeddedJvm"), [profile](QWidget *p) { return new EmbeddedJvmToolsDialog(profile, p); }); });
     } else if (driver == DatabaseKind::YashanDb) {
         addDbaAction(menu, quesail::trText(QStringLiteral("崖山 YashanDB 运维与诊断工具")),
                      QStringLiteral("yashanToolsAction"), parent,
-                     [profile, parent] { (new YashanToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("yashan"), [profile](QWidget *p) { return new YashanToolsDialog(profile, p); }); });
     } else if (driver == DatabaseKind::GBase8a || driver == DatabaseKind::GBase8s ||
                driver == DatabaseKind::GBase8c) {
         addDbaAction(menu, quesail::trText(QStringLiteral("GBase 运维与诊断工具")),
                      QStringLiteral("gbaseToolsAction"), parent,
-                     [profile, parent] { (new GbaseToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("gbase"), [profile](QWidget *p) { return new GbaseToolsDialog(profile, p); }); });
     } else if (driver == DatabaseKind::HighGo || driver == DatabaseKind::Vastbase ||
                driver == DatabaseKind::UxDb || driver == DatabaseKind::IvorySql ||
                driver == DatabaseKind::Cloudberry || driver == DatabaseKind::OpenTenBase ||
                driver == DatabaseKind::Doltgres) {
         addDbaAction(menu, quesail::trText(QStringLiteral("扩展国产 PG 运维与诊断工具")),
                      QStringLiteral("cnPgExtToolsAction"), parent,
-                     [profile, parent] { (new CnPgExtToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("cnPgExt"), [profile](QWidget *p) { return new CnPgExtToolsDialog(profile, p); }); });
     } else if (driver == DatabaseKind::PolarDbX || driver == DatabaseKind::PolarDbXStandard) {
         addDbaAction(menu, quesail::trText(QStringLiteral("分布式 MySQL 运维与诊断工具")),
                      QStringLiteral("distMysqlToolsAction"), parent,
-                     [profile, parent] { (new DistMysqlToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("distMysql"), [profile](QWidget *p) { return new DistMysqlToolsDialog(profile, p); }); });
     } else if (driver == DatabaseKind::Oscar || driver == DatabaseKind::SunDb ||
                driver == DatabaseKind::XuguDb || driver == DatabaseKind::Informix ||
                driver == DatabaseKind::Inceptor || driver == DatabaseKind::ArgoDb) {
         addDbaAction(menu, quesail::trText(QStringLiteral("国产企业与 Informix 运维工具")),
                      QStringLiteral("legacyCnToolsAction"), parent,
-                     [profile, parent] { (new LegacyCnToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("legacyCn"), [profile](QWidget *p) { return new LegacyCnToolsDialog(profile, p); }); });
     } else if (driver == DatabaseKind::Milvus || driver == DatabaseKind::Qdrant) {
         const QString title = (driver == DatabaseKind::Qdrant)
                                   ? quesail::trText(QStringLiteral("Qdrant 向量库运维与诊断工具"))
                                   : quesail::trText(QStringLiteral("Milvus 向量库运维与诊断工具"));
         addDbaAction(menu, title, QStringLiteral("milvusToolsAction"), parent,
-                     [profile, parent] { (new MilvusToolsDialog(profile, 0, {}, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("milvus"), [profile](QWidget *p) { return new MilvusToolsDialog(profile, 0, {}, p); }); });
     } else if (driver == DatabaseKind::DynamoDb) {
         addDbaAction(menu, quesail::trText(QStringLiteral("DynamoDB 运维与诊断工具")),
                      QStringLiteral("dynamoDbToolsAction"), parent,
-                     [profile, parent] { (new DynamoDbToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("dynamoDb"), [profile](QWidget *p) { return new DynamoDbToolsDialog(profile, p); }); });
     } else if (driver == DatabaseKind::Neo4j || driver == DatabaseKind::NebulaGraph) {
         const QString title = (driver == DatabaseKind::NebulaGraph)
                                   ? quesail::trText(QStringLiteral("NebulaGraph 运维与诊断工具"))
                                   : quesail::trText(QStringLiteral("Neo4j 图数据库运维与诊断工具"));
         addDbaAction(menu, title, QStringLiteral("neo4jToolsAction"), parent,
-                     [profile, parent] { (new Neo4jToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("neo4j"), [profile](QWidget *p) { return new Neo4jToolsDialog(profile, p); }); });
     } else if (driver == DatabaseKind::HBase) {
         addDbaAction(menu, quesail::trText(QStringLiteral("Apache HBase 运维与诊断工具")),
                      QStringLiteral("hbaseToolsAction"), parent,
-                     [profile, parent] { (new HBaseToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("hbase"), [profile](QWidget *p) { return new HBaseToolsDialog(profile, p); }); });
     } else if (driver == DatabaseKind::RisingWave || driver == DatabaseKind::Materialize) {
         const QString title = (driver == DatabaseKind::Materialize)
                                   ? quesail::trText(QStringLiteral("Materialize 流数据库运维工具"))
                                   : quesail::trText(QStringLiteral("RisingWave 流数据库运维工具"));
         addDbaAction(menu, title, QStringLiteral("risingWaveToolsAction"), parent,
-                     [profile, parent] { (new RisingWaveToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("risingWave"), [profile](QWidget *p) { return new RisingWaveToolsDialog(profile, p); }); });
     } else if (isEtcd(driver)) {
         addDbaAction(menu, quesail::trText(QStringLiteral("Etcd 配置与集群运维工具")),
                      QStringLiteral("etcdToolsAction"), parent,
-                     [profile, parent] { (new EtcdToolsDialog(profile, parent, 0, profile.database))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("etcd"), [profile](QWidget *p) { return new EtcdToolsDialog(profile, p, 0, profile.database); }); });
     } else if (driver == DatabaseKind::Nacos) {
         addDbaAction(menu, quesail::trText(QStringLiteral("Nacos 配置与注册中心运维工具")),
                      QStringLiteral("nacosToolsAction"), parent,
-                     [profile, parent] { (new NacosToolsDialog(profile, parent, 0, profile.database))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("nacos"), [profile](QWidget *p) { return new NacosToolsDialog(profile, p, 0, profile.database); }); });
     } else if (driver == DatabaseKind::Consul) {
         addDbaAction(menu, quesail::trText(QStringLiteral("Consul 配置与服务网格运维工具")),
                      QStringLiteral("consulToolsAction"), parent,
-                     [profile, parent] { (new ConsulToolsDialog(profile, parent, 0, profile.database))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("consul"), [profile](QWidget *p) { return new ConsulToolsDialog(profile, p, 0, profile.database); }); });
     } else if (driver == DatabaseKind::ZooKeeper) {
         addDbaAction(menu, quesail::trText(QStringLiteral("ZooKeeper 协调与诊断工具")),
                      QStringLiteral("zooKeeperToolsAction"), parent,
-                     [profile, parent] { (new ZooKeeperToolsDialog(profile, parent, 0, profile.database))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("zooKeeper"), [profile](QWidget *p) { return new ZooKeeperToolsDialog(profile, p, 0, profile.database); }); });
     } else if (driver == DatabaseKind::Apollo) {
         addDbaAction(menu, quesail::trText(QStringLiteral("Apollo 配置中心与发布运维工具")),
                      QStringLiteral("apolloToolsAction"), parent,
-                     [profile, parent] { (new ApolloToolsDialog(profile, parent, 0, profile.database))->show(); });
+                     [profile, parent] { openDbaToolTarget(profile, parent, QStringLiteral("apollo"), [profile](QWidget *p) { return new ApolloToolsDialog(profile, p, 0, profile.database); }); });
     }
 
     if (!isGaussFamilyEngine(driver) && supportsClusterBroadcast(driver)) {
-        auto createDbaDialog = [driver, profile, parent]() -> QDialog * {
-            if (driver == DatabaseKind::SQLServer) return new SqlServerToolsDialog(profile, parent);
-            if (driver == DatabaseKind::Dameng) return new DamengToolsDialog(profile, parent);
-            if (driver == DatabaseKind::Oracle) return new OracleToolsDialog(profile, parent);
-            if (isPostgresDbaTarget(driver)) return new PostgresToolsDialog(profile, parent);
-            if (driver == DatabaseKind::MariaDB) return new MariaDbToolsDialog(profile, profile.database, parent);
-            if (driver == DatabaseKind::PolarDbX || driver == DatabaseKind::PolarDbXStandard ||
-                driver == DatabaseKind::GoldenDb || driver == DatabaseKind::TdSql)
-                return new DistMysqlToolsDialog(profile, parent);
-            if (isMysqlDbaTarget(driver)) return new MysqlToolsDialog(profile, parent);
-            if (driver == DatabaseKind::OceanBase || driver == DatabaseKind::OceanBaseOracle)
-                return new OceanBaseToolsDialog(profile, parent);
-            if (driver == DatabaseKind::TiDB) return new TidbToolsDialog(profile, parent);
-            if (driver == DatabaseKind::Kingbase) return new CnPgToolsDialog(profile, parent);
-            if (driver == DatabaseKind::ClickHouse) return new ClickHouseToolsDialog(profile, parent);
-            if (driver == DatabaseKind::Doris || driver == DatabaseKind::StarRocks || driver == DatabaseKind::SelectDb)
-                return new DorisToolsDialog(profile, parent);
-            if (driver == DatabaseKind::CockroachDb || driver == DatabaseKind::YugabyteDb)
-                return new NewSqlToolsDialog(profile, parent);
-            if (driver == DatabaseKind::YashanDb) return new YashanToolsDialog(profile, parent);
-            if (driver == DatabaseKind::Db2) return new Db2ToolsDialog(profile, parent);
-            if (driver == DatabaseKind::SapHana) return new SapHanaToolsDialog(profile, parent);
-            if (driver == DatabaseKind::Tdengine) return new TdengineToolsDialog(profile, parent);
-            if (driver == DatabaseKind::Trino || driver == DatabaseKind::PrestoSql)
-                return new TrinoToolsDialog(profile, parent);
-            if (driver == DatabaseKind::RisingWave) return new RisingWaveToolsDialog(profile, parent);
-            if (driver == DatabaseKind::GBase8c) return new GbaseToolsDialog(profile, parent);
-            if (driver == DatabaseKind::HighGo || driver == DatabaseKind::Vastbase ||
-                driver == DatabaseKind::UxDb || driver == DatabaseKind::IvorySql ||
-                driver == DatabaseKind::Cloudberry || driver == DatabaseKind::OpenTenBase)
-                return new CnPgExtToolsDialog(profile, parent);
-            return nullptr;
-        };
+        const ClusterDbaSpec clusterSpec = resolveClusterDbaSpec(driver, profile);
         if (clusterMonitorFamilyFor(driver)) {
             if (auto *act = addIconAction(*menu, Icon::Dashboard,
                                           quesail::trText(QStringLiteral("集群监控与资源")),
-                                          parent, [driver, profile, parent, createDbaDialog] {
+                                          parent, [driver, profile, parent, clusterSpec] {
                                               if (driver == DatabaseKind::Kingbase) {
                                                   openCnPgToolsTarget(profile, parent, 4);
                                                   return;
                                               }
-                                              if (auto *dlg = createDbaDialog()) {
-                                                  selectDbaDialogPageByObjectName(dlg, QStringLiteral("clusterMonitorPage"));
-                                                  dlg->show();
-                                              }
+                                              if (clusterSpec.toolKey.isEmpty() || !clusterSpec.factory)
+                                                  return;
+                                              openDbaToolTarget(profile, parent, clusterSpec.toolKey,
+                                                                clusterSpec.factory,
+                                                                QStringLiteral("clusterMonitorPage"));
                                           }))
                 act->setObjectName(QStringLiteral("clusterMonitorAction"));
         }
         if (auto *act = addIconAction(*menu, Icon::Run,
                                       quesail::trText(QStringLiteral("集群 SQL 广播")),
-                                      parent, [driver, profile, parent, createDbaDialog] {
+                                      parent, [driver, profile, parent, clusterSpec] {
                                           if (driver == DatabaseKind::Kingbase) {
                                               openCnPgToolsTarget(profile, parent, 5);
                                               return;
                                           }
-                                          if (auto *dlg = createDbaDialog()) {
-                                              selectDbaDialogPageByObjectName(dlg, QStringLiteral("clusterSqlBroadcastPage"));
-                                              dlg->show();
-                                          }
+                                          if (clusterSpec.toolKey.isEmpty() || !clusterSpec.factory)
+                                              return;
+                                          openDbaToolTarget(profile, parent, clusterSpec.toolKey,
+                                                            clusterSpec.factory,
+                                                            QStringLiteral("clusterSqlBroadcastPage"));
                                       }))
             act->setObjectName(QStringLiteral("clusterBroadcastAction"));
     }
@@ -447,41 +479,12 @@ void openClusterMonitorForProfile(const ConnectionProfile &profile, QWidget *par
         openCnPgToolsTarget(profile, parent, 4);
         return;
     }
-    QDialog *dlg = nullptr;
-    if (driver == DatabaseKind::SQLServer) dlg = new SqlServerToolsDialog(profile, parent);
-    else if (driver == DatabaseKind::Dameng) dlg = new DamengToolsDialog(profile, parent);
-    else if (driver == DatabaseKind::Oracle) dlg = new OracleToolsDialog(profile, parent);
-    else if (isPostgresDbaTarget(driver)) dlg = new PostgresToolsDialog(profile, parent);
-    else if (driver == DatabaseKind::MariaDB) dlg = new MariaDbToolsDialog(profile, profile.database, parent);
-    else if (driver == DatabaseKind::PolarDbX || driver == DatabaseKind::PolarDbXStandard ||
-             driver == DatabaseKind::GoldenDb || driver == DatabaseKind::TdSql)
-        dlg = new DistMysqlToolsDialog(profile, parent);
-    else if (isMysqlDbaTarget(driver)) dlg = new MysqlToolsDialog(profile, parent);
-    else if (driver == DatabaseKind::OceanBase || driver == DatabaseKind::OceanBaseOracle)
-        dlg = new OceanBaseToolsDialog(profile, parent);
-    else if (driver == DatabaseKind::TiDB) dlg = new TidbToolsDialog(profile, parent);
-    else if (driver == DatabaseKind::Kingbase) dlg = new CnPgToolsDialog(profile, parent);
-    else if (driver == DatabaseKind::ClickHouse) dlg = new ClickHouseToolsDialog(profile, parent);
-    else if (driver == DatabaseKind::Doris || driver == DatabaseKind::StarRocks || driver == DatabaseKind::SelectDb)
-        dlg = new DorisToolsDialog(profile, parent);
-    else if (driver == DatabaseKind::CockroachDb || driver == DatabaseKind::YugabyteDb)
-        dlg = new NewSqlToolsDialog(profile, parent);
-    else if (driver == DatabaseKind::YashanDb) dlg = new YashanToolsDialog(profile, parent);
-    else if (driver == DatabaseKind::Db2) dlg = new Db2ToolsDialog(profile, parent);
-    else if (driver == DatabaseKind::SapHana) dlg = new SapHanaToolsDialog(profile, parent);
-    else if (driver == DatabaseKind::Tdengine) dlg = new TdengineToolsDialog(profile, parent);
-    else if (driver == DatabaseKind::Trino || driver == DatabaseKind::PrestoSql)
-        dlg = new TrinoToolsDialog(profile, parent);
-    else if (driver == DatabaseKind::RisingWave) dlg = new RisingWaveToolsDialog(profile, parent);
-    else if (driver == DatabaseKind::GBase8c) dlg = new GbaseToolsDialog(profile, parent);
-    else if (driver == DatabaseKind::HighGo || driver == DatabaseKind::Vastbase ||
-             driver == DatabaseKind::UxDb || driver == DatabaseKind::IvorySql ||
-             driver == DatabaseKind::Cloudberry || driver == DatabaseKind::OpenTenBase)
-        dlg = new CnPgExtToolsDialog(profile, parent);
-    if (dlg) {
-        selectDbaDialogPageByObjectName(dlg, QStringLiteral("clusterMonitorPage"));
-        dlg->show();
-    }
+    const ClusterDbaSpec clusterSpec = resolveClusterDbaSpec(driver, profile);
+    if (clusterSpec.toolKey.isEmpty() || !clusterSpec.factory)
+        return;
+    openDbaToolTarget(profile, parent, clusterSpec.toolKey,
+                      clusterSpec.factory,
+                      QStringLiteral("clusterMonitorPage"));
 }
 
 bool attachDbaToolsSubmenu(QMenu *parentMenu, const ConnectionProfile &profile, QWidget *parent) {
@@ -548,7 +551,8 @@ void attachExtendedDbaNodeActions(
             addDbaAction(menu, quesail::trText(QStringLiteral("管理用户自定义类型 (UDT)")),
                          QStringLiteral("contextManageCqlUdts"), parent,
                          [profile, parent, schemaName] {
-                             (new CassandraToolsDialog(profile, parent, 3, schemaName))->show();
+                             openDbaToolTarget(profile, parent, QStringLiteral("cassandra"),
+                                               [profile, schemaName](QWidget *p) { return new CassandraToolsDialog(profile, p, 3, schemaName); });
                          });
         } else if ((nodeKind == QLatin1String("type") || nodeKind == QLatin1String("function") ||
                     nodeKind == QLatin1String("aggregate")) && !objectName.trimmed().isEmpty()) {
@@ -568,7 +572,8 @@ void attachExtendedDbaNodeActions(
         addDbaAction(menu, quesail::trText(QStringLiteral("向量检索与集合运维")),
                      QStringLiteral("contextVectorCollectionTools"), parent,
                      [profile, parent, objectName] {
-                         (new MilvusToolsDialog(profile, 1, objectName, parent))->show();
+                         openDbaToolTarget(profile, parent, QStringLiteral("milvus"),
+                                           [profile, objectName](QWidget *p) { return new MilvusToolsDialog(profile, 1, objectName, p); });
                      });
         return;
     }
@@ -578,7 +583,8 @@ void attachExtendedDbaNodeActions(
         addDbaAction(menu, quesail::trText(QStringLiteral("DynamoDB 表与容量运维")),
                      QStringLiteral("contextDynamoTableTools"), parent,
                      [profile, parent, objectName] {
-                         (new DynamoDbToolsDialog(profile, parent, 0, objectName))->show();
+                         openDbaToolTarget(profile, parent, QStringLiteral("dynamoDb"),
+                                           [profile, objectName](QWidget *p) { return new DynamoDbToolsDialog(profile, p, 0, objectName); });
                      });
         return;
     }
@@ -588,7 +594,8 @@ void attachExtendedDbaNodeActions(
         addDbaAction(menu, quesail::trText(QStringLiteral("HBase 扫描与列族运维")),
                      QStringLiteral("contextHBaseTableTools"), parent,
                      [profile, parent, objectName] {
-                         (new HBaseToolsDialog(profile, parent, 1, objectName))->show();
+                         openDbaToolTarget(profile, parent, QStringLiteral("hbase"),
+                                           [profile, objectName](QWidget *p) { return new HBaseToolsDialog(profile, p, 1, objectName); });
                      });
         return;
     }
@@ -599,7 +606,8 @@ void attachExtendedDbaNodeActions(
         addDbaAction(menu, quesail::trText(QStringLiteral("流式血缘与并行度运维")),
                      QStringLiteral("contextRisingWaveObjectTools"), parent,
                      [profile, parent, objectName] {
-                         (new RisingWaveToolsDialog(profile, parent, 0, objectName))->show();
+                         openDbaToolTarget(profile, parent, QStringLiteral("risingWave"),
+                                           [profile, objectName](QWidget *p) { return new RisingWaveToolsDialog(profile, p, 0, objectName); });
                      });
         return;
     }
@@ -609,7 +617,8 @@ void attachExtendedDbaNodeActions(
         addDbaAction(menu, quesail::trText(QStringLiteral("图 Schema 与运维诊断")),
                      QStringLiteral("contextNeo4jSchemaTools"), parent,
                      [profile, parent, objectName] {
-                         (new Neo4jToolsDialog(profile, parent, 0, objectName))->show();
+                         openDbaToolTarget(profile, parent, QStringLiteral("neo4j"),
+                                           [profile, objectName](QWidget *p) { return new Neo4jToolsDialog(profile, p, 0, objectName); });
                      });
         return;
     }
@@ -618,7 +627,8 @@ void attachExtendedDbaNodeActions(
         addDbaAction(menu, quesail::trText(QStringLiteral("Etcd 快照 Diff 与集群运维")),
                      QStringLiteral("contextEtcdTools"), parent,
                      [profile, parent, objectName] {
-                         (new EtcdToolsDialog(profile, parent, 0, objectName))->show();
+                         openDbaToolTarget(profile, parent, QStringLiteral("etcd"),
+                                           [profile, objectName](QWidget *p) { return new EtcdToolsDialog(profile, p, 0, objectName); });
                      });
         return;
     }
@@ -628,7 +638,8 @@ void attachExtendedDbaNodeActions(
         addDbaAction(menu, quesail::trText(QStringLiteral("Nacos 跨环境 Diff 与运维")),
                      QStringLiteral("contextNacosTools"), parent,
                      [profile, parent, schemaName, objectName] {
-                         (new NacosToolsDialog(profile, parent, 0, schemaName, objectName))->show();
+                         openDbaToolTarget(profile, parent, QStringLiteral("nacos"),
+                                           [profile, schemaName, objectName](QWidget *p) { return new NacosToolsDialog(profile, p, 0, schemaName, objectName); });
                      });
         return;
     }
@@ -639,7 +650,8 @@ void attachExtendedDbaNodeActions(
         addDbaAction(menu, quesail::trText(QStringLiteral("Consul 快照 Diff 与集群运维")),
                      QStringLiteral("contextConsulTools"), parent,
                      [profile, parent, objectName] {
-                         (new ConsulToolsDialog(profile, parent, 0, objectName))->show();
+                         openDbaToolTarget(profile, parent, QStringLiteral("consul"),
+                                           [profile, objectName](QWidget *p) { return new ConsulToolsDialog(profile, p, 0, objectName); });
                      });
         return;
     }
@@ -648,7 +660,8 @@ void attachExtendedDbaNodeActions(
         addDbaAction(menu, quesail::trText(QStringLiteral("ZooKeeper 锁排查与 ACL 运维")),
                      QStringLiteral("contextZooKeeperTools"), parent,
                      [profile, parent, objectName] {
-                         (new ZooKeeperToolsDialog(profile, parent, 0, objectName))->show();
+                         openDbaToolTarget(profile, parent, QStringLiteral("zooKeeper"),
+                                           [profile, objectName](QWidget *p) { return new ZooKeeperToolsDialog(profile, p, 0, objectName); });
                      });
         return;
     }
@@ -659,7 +672,8 @@ void attachExtendedDbaNodeActions(
         addDbaAction(menu, quesail::trText(QStringLiteral("Apollo 草稿 Diff 与发布运维")),
                      QStringLiteral("contextApolloTools"), parent,
                      [profile, parent, schemaName, objectName] {
-                         (new ApolloToolsDialog(profile, parent, 0, schemaName, objectName))->show();
+                         openDbaToolTarget(profile, parent, QStringLiteral("apollo"),
+                                           [profile, schemaName, objectName](QWidget *p) { return new ApolloToolsDialog(profile, p, 0, schemaName, objectName); });
                      });
         return;
     }
@@ -725,17 +739,6 @@ void attachExtendedDbaNodeActions(
                                         : quesail::trText(QStringLiteral("打开 Oracle 运维工具"));
     addDbaAction(menu, openLabel, QStringLiteral("contextOpenDbaTools"), parent,
                  [profile, parent] { openDbaDialogForProfile(profile, parent); });
-}
-
-void openCnPgToolsTarget(const ConnectionProfile &profile, QWidget *parent, int initialPage = 0) {
-    if (auto *mainWin = parent ? qobject_cast<MainWindow *>(parent->window()) : nullptr) {
-        openCnPgToolsPane(mainWin, profile, initialPage);
-        return;
-    }
-    auto *dlg = new CnPgToolsDialog(profile, parent);
-    if (initialPage >= 0)
-        dlg->switchToPage(initialPage);
-    dlg->show();
 }
 
 } // namespace quesail::ui

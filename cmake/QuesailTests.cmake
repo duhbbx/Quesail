@@ -922,6 +922,10 @@ quesail_add_desktop_test(quesail-expired-password-tests quesail-expired-password
     SOURCES tests/expired_password_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-dba-tools-tab-tests quesail-dba-tools-tab
+    SOURCES tests/dba_tools_tab_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-ui-tests quesail-ui
     SOURCES
         tests/ui_test.hpp
