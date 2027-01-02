@@ -49,6 +49,7 @@ class FrozenGridOverlay final : public QTableView {
 public:
     explicit FrozenGridOverlay(QTableView *owner) : QTableView(owner), owner_(owner) {
         setObjectName(QStringLiteral("frozenColumnOverlay"));
+        setProperty("quesailDisableAutoFit", true); // autofit-allow: frozen overlay mirrors owner grid column widths
         setFocusPolicy(Qt::NoFocus);
         setFrameShape(QFrame::NoFrame);
         setEditTriggers(QAbstractItemView::NoEditTriggers);

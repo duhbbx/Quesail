@@ -7,6 +7,7 @@
 #include "components.hpp"
 #include "quesail/i18n.hpp"
 #include "select.hpp"
+#include "table_auto_fit.hpp"
 #include "theme_style.hpp"
 
 #include <QAbstractItemView>
@@ -44,26 +45,6 @@ enum EmqxTabIndex {
     kTabBridges = 3,
     kTabNodes = 4
 };
-
-void autoFitBoundedColumns(QTableWidget *table) {
-    if (!table || table->columnCount() <= 0) {
-        return;
-    }
-    const QFontMetrics fm(table->font());
-    const int sampleRows = std::min(table->rowCount(), 80);
-    for (int col = 0; col < table->columnCount(); ++col) {
-        int width = 80;
-        if (const QTableWidgetItem *hdr = table->horizontalHeaderItem(col)) {
-            width = std::max(width, fm.horizontalAdvance(hdr->text()) + 28);
-        }
-        for (int row = 0; row < sampleRows; ++row) {
-            if (const QTableWidgetItem *item = table->item(row, col)) {
-                width = std::max(width, fm.horizontalAdvance(item->text()) + 24);
-            }
-        }
-        table->setColumnWidth(col, std::clamp(width, 72, 320));
-    }
-}
 
 QFont monospaceDetailFont(QWidget *widget) {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
@@ -505,7 +486,7 @@ void EmqxWorkbenchPane::populateClientsTable(const QString &needle) {
             restoreRow = row;
         }
     }
-    autoFitBoundedColumns(clientsTable_);
+    autoFitTableColumns(clientsTable_);
     if (restoreRow >= 0) {
         clientsTable_->selectRow(restoreRow);
     } else if (clientsTable_->rowCount() > 0) {
@@ -536,7 +517,7 @@ void EmqxWorkbenchPane::populateSubsTable(const QString &needle) {
         subsTable_->setItem(row, 2, makeTextItem(QString::number(sub.qos)));
         subsTable_->setItem(row, 3, makeTextItem(sub.node));
     }
-    autoFitBoundedColumns(subsTable_);
+    autoFitTableColumns(subsTable_);
     if (subsTable_->rowCount() > 0 && subsTable_->currentRow() < 0) {
         subsTable_->selectRow(0);
     }
@@ -569,7 +550,7 @@ void EmqxWorkbenchPane::populateRulesTable(const QString &needle) {
         rulesTable_->setItem(row, 2, makeTextItem(rule.sql));
         rulesTable_->setItem(row, 3, makeTextItem(rule.description));
     }
-    autoFitBoundedColumns(rulesTable_);
+    autoFitTableColumns(rulesTable_);
     if (rulesTable_->rowCount() > 0 && rulesTable_->currentRow() < 0) {
         rulesTable_->selectRow(0);
     }
@@ -607,7 +588,7 @@ void EmqxWorkbenchPane::populateBridgesTable(const QString &needle) {
         }
         bridgesTable_->setItem(row, 4, makeTextItem(detail));
     }
-    autoFitBoundedColumns(bridgesTable_);
+    autoFitTableColumns(bridgesTable_);
     if (bridgesTable_->rowCount() > 0 && bridgesTable_->currentRow() < 0) {
         bridgesTable_->selectRow(0);
     }
@@ -638,7 +619,7 @@ void EmqxWorkbenchPane::populateNodesTable(const QString &needle) {
         nodesTable_->setItem(row, 4, makeTextItem(QString::number(n.connections)));
         nodesTable_->setItem(row, 5, makeTextItem(n.uptime));
     }
-    autoFitBoundedColumns(nodesTable_);
+    autoFitTableColumns(nodesTable_);
     if (nodesTable_->rowCount() > 0 && nodesTable_->currentRow() < 0) {
         nodesTable_->selectRow(0);
     }

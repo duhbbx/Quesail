@@ -7,6 +7,7 @@
 #include "components.hpp"
 #include "quesail/i18n.hpp"
 #include "select.hpp"
+#include "table_auto_fit.hpp"
 #include "theme_style.hpp"
 
 #include <QAbstractItemView>
@@ -36,26 +37,6 @@ namespace quesail::ui {
 namespace {
 
 constexpr int kStateRole = Qt::UserRole;
-
-void autoFitBoundedColumns(QTableWidget *table) {
-    if (!table || table->columnCount() <= 0) {
-        return;
-    }
-    const QFontMetrics fm(table->font());
-    const int sampleRows = std::min(table->rowCount(), 80);
-    for (int col = 0; col < table->columnCount(); ++col) {
-        int width = 80;
-        if (const QTableWidgetItem *hdr = table->horizontalHeaderItem(col)) {
-            width = std::max(width, fm.horizontalAdvance(hdr->text()) + 28);
-        }
-        for (int row = 0; row < sampleRows; ++row) {
-            if (const QTableWidgetItem *item = table->item(row, col)) {
-                width = std::max(width, fm.horizontalAdvance(item->text()) + 24);
-            }
-        }
-        table->setColumnWidth(col, std::clamp(width, 72, 320));
-    }
-}
 
 void configureTable(QTableWidget *table) {
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -496,7 +477,7 @@ void JenkinsWorkbenchPane::applyFilter(const QString &preferredJobFullName) {
         jobsTable_->setItem(row, 2, makeStateItem(stateLabel, stateKey, c));
         jobsTable_->setItem(row, 3, makeTextItem(shortClassLabel(job)));
     }
-    autoFitBoundedColumns(jobsTable_);
+    autoFitTableColumns(jobsTable_);
     if (targetRow >= 0 && targetRow < jobsTable_->rowCount()) {
         jobsTable_->selectRow(targetRow);
     } else if (jobsTable_->rowCount() > 0) {
@@ -525,7 +506,7 @@ void JenkinsWorkbenchPane::populateBuildsTable() {
         buildsTable_->setItem(row, 2, makeTextItem(formatDurationMs(b.durationMs)));
         buildsTable_->setItem(row, 3, makeTextItem(formatTimestampMs(b.timestampMs)));
     }
-    autoFitBoundedColumns(buildsTable_);
+    autoFitTableColumns(buildsTable_);
     if (buildsTable_->rowCount() > 0) {
         buildsTable_->selectRow(0);
     } else {

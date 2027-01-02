@@ -17,6 +17,7 @@
 #include "script_repo_query_tree.hpp"
 #include "script_repo_sidebar.hpp"
 #include "source_pane.hpp"
+#include "table_auto_fit.hpp"
 #include "theme_style.hpp"
 #include "top_utility_toolbar.hpp"
 #include "ui_i18n_filter.hpp"
@@ -39,6 +40,7 @@
 #include <QInputMethodEvent>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
@@ -48,6 +50,8 @@
 #include <QSettings>
 #include <QSplitter>
 #include <QStandardItemModel>
+#include <QTableWidget>
+#include <cmath>
 #include <QTabBar>
 #include <QTableView>
 #include <QTemporaryDir>
@@ -1246,6 +1250,94 @@ private slots:
             QCOMPARE(utilityNavBtn->property("utilityActive").toBool(), false);
             QVERIFY(!expandBtn->isHidden());
         }
+    }
+
+    void globalTableAutoFitAdaptsHeaderAndContentWidths() {
+        quesail::ui::installGlobalTableAutoFit(qApp);
+        quesail::ui::installGlobalTableAutoFit(qApp); // idempotent
+
+        // 1. Plain QTableWidget with zero explicit auto-fit calls adapts to headers + cell content.
+        QTableWidget table(2, 3);
+        const QString longHeader = QStringLiteral("超长自定义数据库表结构字段列头名称");
+        const QString wideCell = QStringLiteral("https://db.internal.example.com/v1/clusters/prod-east-01/nodes/primary");
+        table.setHorizontalHeaderLabels(QStringList{longHeader, QStringLiteral("ID"), QStringLiteral("内容")});
+        table.setItem(0, 0, new QTableWidgetItem(QStringLiteral("a")));
+        table.setItem(0, 1, new QTableWidgetItem(QStringLiteral("1")));
+        table.setItem(0, 2, new QTableWidgetItem(QStringLiteral("ok")));
+        table.setItem(1, 0, new QTableWidgetItem(QStringLiteral("b")));
+        table.setItem(1, 1, new QTableWidgetItem(QStringLiteral("2")));
+        table.setItem(1, 2, new QTableWidgetItem(wideCell));
+        table.resize(900, 320);
+        table.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&table));
+        QCoreApplication::processEvents();
+        QCoreApplication::processEvents();
+
+        const QFontMetricsF headerFm(table.horizontalHeader()->font(), table.horizontalHeader());
+        const int expectedCol0Min = int(std::ceil(headerFm.horizontalAdvance(longHeader))) + 20;
+        QTRY_VERIFY2(table.columnWidth(0) >= expectedCol0Min,
+                     qPrintable(QStringLiteral("Col 0 did not expand for long header: %1 < %2")
+                                    .arg(table.columnWidth(0))
+                                    .arg(expectedCol0Min)));
+        QVERIFY2(table.columnWidth(1) <= 100,
+                 qPrintable(QStringLiteral("Col 1 should stay compact, got %1").arg(table.columnWidth(1))));
+        QVERIFY2(table.columnWidth(2) >= 200 && table.columnWidth(2) <= 380,
+                 qPrintable(QStringLiteral("Col 2 out of expected bounded range: %1").arg(table.columnWidth(2))));
+
+        // 2. Dynamically inserting a wider value expands column 1.
+        const int col1Before = table.columnWidth(1);
+        table.insertRow(2);
+        table.setItem(2, 1, new QTableWidgetItem(QStringLiteral("ORDER-20270102-99887766")));
+        QCoreApplication::processEvents();
+        QTRY_VERIFY2(table.columnWidth(1) > col1Before + 20,
+                     qPrintable(QStringLiteral("Col 1 did not expand after insert: %1 -> %2")
+                                    .arg(col1Before)
+                                    .arg(table.columnWidth(1))));
+
+        // 3. Manual user resize is preserved across subsequent row insertions.
+        table.horizontalHeader()->resizeSection(1, 145);
+        QCoreApplication::processEvents();
+        table.insertRow(3);
+        table.setItem(3, 1, new QTableWidgetItem(QStringLiteral("MUCH-LONGER-VALUE-THAT-SHOULD-NOT-OVERRIDE-USER-WIDTH")));
+        QCoreApplication::processEvents();
+        QTest::qWait(20);
+        QCOMPARE(table.columnWidth(1), 145);
+
+        // 4. QTableView model replacement rebinds and auto-fits new model columns.
+        QTableView view;
+        QStandardItemModel modelA(1, 2);
+        modelA.setHorizontalHeaderLabels(QStringList{QStringLiteral("K"), QStringLiteral("V")});
+        modelA.setItem(0, 0, new QStandardItem(QStringLiteral("x")));
+        modelA.setItem(0, 1, new QStandardItem(QStringLiteral("y")));
+        view.setModel(&modelA);
+        view.resize(700, 240);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+        QCoreApplication::processEvents();
+        const int vCol0Before = view.columnWidth(0);
+
+        QStandardItemModel modelB(1, 2);
+        modelB.setHorizontalHeaderLabels(QStringList{QStringLiteral("非常长的替代模型列标题名称"), QStringLiteral("值")});
+        modelB.setItem(0, 0, new QStandardItem(QStringLiteral("1")));
+        modelB.setItem(0, 1, new QStandardItem(QStringLiteral("2")));
+        view.setModel(&modelB);
+        QCoreApplication::processEvents();
+        QTRY_VERIFY2(view.columnWidth(0) > vCol0Before + 40,
+                     qPrintable(QStringLiteral("QTableView col 0 did not auto-fit after setModel: %1 -> %2")
+                                    .arg(vCol0Before)
+                                    .arg(view.columnWidth(0))));
+
+        // 5. Explicit quesailDisableAutoFit opt-out prevents modification.
+        QTableWidget optedOut(1, 2);
+        optedOut.setProperty("quesailDisableAutoFit", true); // autofit-allow: verify opt-out property
+        optedOut.setHorizontalHeaderLabels(QStringList{longHeader, QStringLiteral("值")});
+        optedOut.setItem(0, 0, new QTableWidgetItem(wideCell));
+        optedOut.setColumnWidth(0, 91);
+        optedOut.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&optedOut));
+        QCoreApplication::processEvents();
+        QTest::qWait(20);
+        QCOMPARE(optedOut.columnWidth(0), 91);
     }
 };
 

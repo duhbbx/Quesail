@@ -1591,7 +1591,7 @@ void DriverManagerPane::buildCatalog() {
     grid_->verticalHeader()->hide();
     grid_->verticalHeader()->setDefaultSectionSize(36);
     grid_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    grid_->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+    grid_->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed); // autofit-allow: fixed status/action columns; col 0 stretches and col 1 is interactive
     grid_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     grid_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Interactive);
     grid_->setColumnWidth(1, 126);

@@ -154,7 +154,8 @@ DashboardSettingsDialog::DashboardSettingsDialog(const BiDashboard *existing, QW
     paramsTable_->setHorizontalHeaderLabels(
         QStringList{QStringLiteral("变量名"), QStringLiteral("显示标签"),
                     QStringLiteral("默认值"), QStringLiteral("候选项（逗号分隔）")});
-    paramsTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    paramsTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+    paramsTable_->horizontalHeader()->setStretchLastSection(true);
     paramsTable_->verticalHeader()->hide();
     paramsTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
     paramsTable_->setMinimumHeight(140);

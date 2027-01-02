@@ -7,6 +7,7 @@
 #include "components.hpp"
 #include "quesail/i18n.hpp"
 #include "select.hpp"
+#include "table_auto_fit.hpp"
 #include "theme_style.hpp"
 
 #include <QAbstractItemView>
@@ -44,26 +45,6 @@ enum TiKvTabIndex {
     kTabRules = 4,
     kTabHealth = 5
 };
-
-void autoFitBoundedColumns(QTableWidget *table) {
-    if (!table || table->columnCount() <= 0) {
-        return;
-    }
-    const QFontMetrics fm(table->font());
-    const int sampleRows = std::min(table->rowCount(), 80);
-    for (int col = 0; col < table->columnCount(); ++col) {
-        int width = 80;
-        if (const QTableWidgetItem *hdr = table->horizontalHeaderItem(col)) {
-            width = std::max(width, fm.horizontalAdvance(hdr->text()) + 28);
-        }
-        for (int row = 0; row < sampleRows; ++row) {
-            if (const QTableWidgetItem *item = table->item(row, col)) {
-                width = std::max(width, fm.horizontalAdvance(item->text()) + 24);
-            }
-        }
-        table->setColumnWidth(col, std::clamp(width, 72, 320));
-    }
-}
 
 QFont monospaceDetailFont(QWidget *widget) {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
@@ -500,7 +481,7 @@ void TiKvPdWorkbenchPane::populateStoresTable(const QString &needle) {
         storesTable_->setItem(row, 7, makeTextItem(QString::number(st.leaderCount)));
         storesTable_->setItem(row, 8, makeTextItem(st.labels));
     }
-    autoFitBoundedColumns(storesTable_);
+    autoFitTableColumns(storesTable_);
     if (storesTable_->rowCount() > 0 && storesTable_->currentRow() < 0) {
         storesTable_->selectRow(0);
     }
@@ -531,7 +512,7 @@ void TiKvPdWorkbenchPane::populateRegionsTable(const QString &needle) {
         regionsTable_->setItem(row, 5, makeTextItem(QString::number(r.approximateKeys)));
         regionsTable_->setItem(row, 6, makeTextItem(r.peers));
     }
-    autoFitBoundedColumns(regionsTable_);
+    autoFitTableColumns(regionsTable_);
     if (regionsTable_->rowCount() > 0 && regionsTable_->currentRow() < 0) {
         regionsTable_->selectRow(0);
     }
@@ -566,7 +547,7 @@ void TiKvPdWorkbenchPane::populateHotTable(QTableWidget *table,
         table->setItem(row, 6, makeTextItem(QString::number(h.hotDegree)));
         table->setItem(row, 7, makeTextItem(h.lastUpdateTime));
     }
-    autoFitBoundedColumns(table);
+    autoFitTableColumns(table);
     if (table->rowCount() > 0 && table->currentRow() < 0) {
         table->selectRow(0);
     }
@@ -598,7 +579,7 @@ void TiKvPdWorkbenchPane::populateRulesTable(const QString &needle) {
         rulesTable_->setItem(row, 5, makeTextItem(rule.endKey));
         rulesTable_->setItem(row, 6, makeTextItem(rule.constraints));
     }
-    autoFitBoundedColumns(rulesTable_);
+    autoFitTableColumns(rulesTable_);
     if (rulesTable_->rowCount() > 0 && rulesTable_->currentRow() < 0) {
         rulesTable_->selectRow(0);
     }
@@ -631,7 +612,7 @@ void TiKvPdWorkbenchPane::populateHealthTable(const QString &needle) {
         const QString rawState = m.healthy ? QStringLiteral("healthy") : QStringLiteral("unhealthy");
         healthTable_->setItem(row, 3, makeStatusItem(displayText, rawState, c));
     }
-    autoFitBoundedColumns(healthTable_);
+    autoFitTableColumns(healthTable_);
     if (healthTable_->rowCount() > 0 && healthTable_->currentRow() < 0) {
         healthTable_->selectRow(0);
     }

@@ -103,7 +103,8 @@ void MainWindow::cqlTableDialog(const QString& id, const quesail::CatalogNode& n
         grid->setSelectionBehavior(QAbstractItemView::SelectRows);
         grid->setSelectionMode(QAbstractItemView::SingleSelection);
         grid->setAlternatingRowColors(true);
-        grid->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        grid->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+        grid->horizontalHeader()->setStretchLastSection(true);
         grid->setItemDelegateForColumn(2, new RoleEditor(grid));
         grid->setMinimumHeight(141);
         fields.appendRow({new QStandardItem("id"), new QStandardItem("uuid"), roleItem(Role::PartitionKey)});

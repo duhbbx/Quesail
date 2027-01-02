@@ -1,0 +1,11 @@
+{
+  "description": "Legacy unbounded resizeColumnsToContents() ratchet baseline. Counts may only decrease (run python3 scripts/check-table-autofit.py --ratchet after shrinking).",
+  "max_legacy_unbounded_resize": {
+    "apps/desktop/agent_mcp_settings.cpp": 1,
+    "apps/desktop/data_compare_pane.cpp": 2,
+    "apps/desktop/data_pane.cpp": 1,
+    "apps/desktop/federated_query_pane.cpp": 1,
+    "apps/desktop/lineage_plan_pane.cpp": 1,
+    "apps/desktop/table_task_dialog.cpp": 1
+  }
+}

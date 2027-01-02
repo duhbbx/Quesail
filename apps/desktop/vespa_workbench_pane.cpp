@@ -7,6 +7,7 @@
 #include "components.hpp"
 #include "quesail/i18n.hpp"
 #include "select.hpp"
+#include "table_auto_fit.hpp"
 #include "theme_style.hpp"
 
 #include <QAbstractItemView>
@@ -30,9 +31,6 @@ namespace quesail::ui {
 namespace {
 
 constexpr int kRoleStateToken = Qt::UserRole + 1;
-constexpr int kAutoFitSampleRows = 80;
-constexpr int kMinColumnWidth = 72;
-constexpr int kMaxColumnWidth = 320;
 
 QFont makeMonospaceFont(const QFont &base) {
     QFont mono = adjustedFont(base, 0.0, 10.0);
@@ -55,27 +53,6 @@ QString colorHexForHealthState(const QString &state, const quesail::ThemeColorTo
         return c.danger;
     }
     return c.textSecondary;
-}
-
-void autoFitBoundedColumns(QTableWidget *table) {
-    if (!table || table->columnCount() <= 0)
-        return;
-    const QFontMetrics fm(table->font());
-    const QFontMetrics hfm(table->horizontalHeader()->font());
-    const int sampleRows = qMin(table->rowCount(), kAutoFitSampleRows);
-    const int cols = table->columnCount();
-    for (int col = 0; col < cols; ++col) {
-        int width = kMinColumnWidth;
-        if (QTableWidgetItem *headerItem = table->horizontalHeaderItem(col)) {
-            width = qMax(width, hfm.horizontalAdvance(headerItem->text()) + 28);
-        }
-        for (int r = 0; r < sampleRows; ++r) {
-            if (QTableWidgetItem *item = table->item(r, col)) {
-                width = qMax(width, fm.horizontalAdvance(item->text()) + 24);
-            }
-        }
-        table->setColumnWidth(col, qBound(kMinColumnWidth, width, kMaxColumnWidth));
-    }
 }
 
 void configureReadOnlyTable(QTableWidget *table,
@@ -499,7 +476,7 @@ void VespaWorkbenchPane::populateHitsTable(const quesail::VespaSearchResult &res
         hitsTable_->setItem(i, 2, makeTextItem(hit.source));
         hitsTable_->setItem(i, 3, makeTextItem(hit.fieldsSummary));
     }
-    autoFitBoundedColumns(hitsTable_);
+    autoFitTableColumns(hitsTable_);
     hitsTable_->setUpdatesEnabled(true);
 
     if (summaryLabel_) {
@@ -678,7 +655,7 @@ void VespaWorkbenchPane::populateHealthTable(const quesail::VespaHealthInfo &hea
         healthTable_->setItem(r, 3, makeTextItem(e.bundle));
         healthTable_->setItem(r, 4, makeTextItem(e.details));
     }
-    autoFitBoundedColumns(healthTable_);
+    autoFitTableColumns(healthTable_);
     recolorHealthTable();
     healthTable_->setUpdatesEnabled(true);
 }

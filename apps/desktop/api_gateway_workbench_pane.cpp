@@ -7,6 +7,7 @@
 #include "components.hpp"
 #include "quesail/i18n.hpp"
 #include "select.hpp"
+#include "table_auto_fit.hpp"
 #include "theme_style.hpp"
 
 #include <QAbstractItemView>
@@ -35,26 +36,6 @@ namespace {
 constexpr int kIdRole = Qt::UserRole;
 constexpr int kRawJsonRole = Qt::UserRole + 1;
 constexpr int kStateRole = Qt::UserRole + 2;
-
-void autoFitBoundedColumns(QTableWidget *table) {
-    if (!table || table->columnCount() <= 0) {
-        return;
-    }
-    const QFontMetrics fm(table->font());
-    const int sampleRows = std::min(table->rowCount(), 80);
-    for (int col = 0; col < table->columnCount(); ++col) {
-        int width = 80;
-        if (const QTableWidgetItem *hdr = table->horizontalHeaderItem(col)) {
-            width = std::max(width, fm.horizontalAdvance(hdr->text()) + 28);
-        }
-        for (int row = 0; row < sampleRows; ++row) {
-            if (const QTableWidgetItem *item = table->item(row, col)) {
-                width = std::max(width, fm.horizontalAdvance(item->text()) + 24);
-            }
-        }
-        table->setColumnWidth(col, std::clamp(width, 72, 320));
-    }
-}
 
 enum ResourceTabIndex {
     kTabRoutes = 0,
@@ -492,7 +473,7 @@ void ApiGatewayWorkbenchPane::populateRoutesTable(const QString &needle) {
             restoreRow = row;
         }
     }
-    autoFitBoundedColumns(routesTable_);
+    autoFitTableColumns(routesTable_);
     if (restoreRow >= 0) {
         routesTable_->selectRow(restoreRow);
     } else if (routesTable_->rowCount() > 0) {
@@ -524,7 +505,7 @@ void ApiGatewayWorkbenchPane::populateServicesTable(const QString &needle) {
         servicesTable_->setItem(row, 4, makeTextItem(s.port));
         servicesTable_->setItem(row, 5, makeTextItem(s.upstreamId));
     }
-    autoFitBoundedColumns(servicesTable_);
+    autoFitTableColumns(servicesTable_);
     if (servicesTable_->rowCount() > 0 && servicesTable_->currentRow() < 0) {
         servicesTable_->selectRow(0);
     }
@@ -553,7 +534,7 @@ void ApiGatewayWorkbenchPane::populateUpstreamsTable(const QString &needle) {
         upstreamsTable_->setItem(row, 3, makeTextItem(u.nodes));
         upstreamsTable_->setItem(row, 4, makeTextItem(u.scheme));
     }
-    autoFitBoundedColumns(upstreamsTable_);
+    autoFitTableColumns(upstreamsTable_);
     if (upstreamsTable_->rowCount() > 0 && upstreamsTable_->currentRow() < 0) {
         upstreamsTable_->selectRow(0);
     }
@@ -586,7 +567,7 @@ void ApiGatewayWorkbenchPane::populatePluginsTable(const QString &needle) {
         pluginsTable_->setItem(row, 5, makeTextItem(p.consumerId));
         pluginsTable_->setItem(row, 6, makeStatusItem(p.status, c));
     }
-    autoFitBoundedColumns(pluginsTable_);
+    autoFitTableColumns(pluginsTable_);
     if (pluginsTable_->rowCount() > 0 && pluginsTable_->currentRow() < 0) {
         pluginsTable_->selectRow(0);
     }
@@ -616,7 +597,7 @@ void ApiGatewayWorkbenchPane::populateConsumersTable(const QString &needle) {
         consumersTable_->setItem(row, 3, makeTextItem(cm.tags));
         consumersTable_->setItem(row, 4, makeTextItem(cm.pluginsSummary));
     }
-    autoFitBoundedColumns(consumersTable_);
+    autoFitTableColumns(consumersTable_);
     if (consumersTable_->rowCount() > 0 && consumersTable_->currentRow() < 0) {
         consumersTable_->selectRow(0);
     }

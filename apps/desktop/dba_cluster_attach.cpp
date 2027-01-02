@@ -8,6 +8,7 @@
 #include "quesail/cluster_broadcast.hpp"
 #include "quesail/cluster_monitors.hpp"
 #include "quesail/i18n.hpp"
+#include "table_auto_fit.hpp"
 #include "theme_style.hpp"
 
 #include <QDialog>
@@ -194,25 +195,11 @@ void autoFitTableColumns(QTableWidget *table, int minColWidth, int maxColWidth) 
     header->setMinimumSectionSize(44);
     header->setSectionResizeMode(QHeaderView::Interactive);
     header->setStretchLastSection(true);
-
-    const QFontMetrics headerFm(header->font());
-    const QFontMetrics cellFm(table->font());
-    const int sampleRows = std::min(table->rowCount(), 100);
-    for (int c = 0; c < table->columnCount(); ++c) {
-        int width = minColWidth;
-        if (auto *hi = table->horizontalHeaderItem(c))
-            width = std::max(width, headerFm.horizontalAdvance(hi->text()) + 28);
-        for (int r = 0; r < sampleRows; ++r) {
-            if (auto *it = table->item(r, c)) {
-                int cellW = cellFm.horizontalAdvance(it->text()) + 24;
-                if (it->flags().testFlag(Qt::ItemIsUserCheckable))
-                    cellW += 24;
-                width = std::max(width, cellW);
-            }
-        }
-        width = std::clamp(width, minColWidth, maxColWidth);
-        table->setColumnWidth(c, width);
-    }
+    TableAutoFitOptions opts;
+    opts.minColumnWidth = minColWidth;
+    opts.maxColumnWidth = maxColWidth;
+    opts.maxSampleRows = 100;
+    autoFitTableColumns(static_cast<QTableView *>(table), opts);
 }
 
 } // namespace quesail::ui

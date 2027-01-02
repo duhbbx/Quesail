@@ -132,6 +132,9 @@ run_check "[27/27] Checking global event-bus re-entrancy & auth notification hyg
 run_check "[28/28] Checking Qt lambda context & modal exec lifetime hygiene..." \
   python3 scripts/check-qt-lifetime.py "${DIFF_ARGS[@]}"
 
+run_check "[29/29] Checking table column auto-fit wiring & ratchet..." \
+  python3 scripts/check-table-autofit.py --all
+
 echo ""
 echo "=== UI / i18n / Theme Standards Summary ==="
 for line in "${SUMMARY_LINES[@]}"; do

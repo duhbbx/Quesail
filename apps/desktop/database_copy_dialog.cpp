@@ -374,7 +374,8 @@ void DatabaseCopyDialog::buildUi() {
     tableMappingWidget_->setObjectName(QStringLiteral("copyTableMapping"));
     tableMappingWidget_->setHorizontalHeaderLabels(QStringList{trText("源表名"), trText("目标表名（双击编辑）")});
     tableMappingWidget_->verticalHeader()->hide();
-    tableMappingWidget_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    tableMappingWidget_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+    tableMappingWidget_->horizontalHeader()->setStretchLastSection(true);
     tableMappingWidget_->setSelectionBehavior(QAbstractItemView::SelectItems);
     tableMappingWidget_->setEditTriggers(QAbstractItemView::DoubleClicked |
                                            QAbstractItemView::EditKeyPressed |

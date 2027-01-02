@@ -5,6 +5,7 @@
 #include "operation_monitor.hpp"
 #include "popup_surface.hpp"
 #include "search_highlights.hpp"
+#include "table_auto_fit.hpp"
 #include "quesail/agent_access.hpp"
 #include "quesail/agent_desktop.hpp"
 #include "quesail/app_logger.hpp"
@@ -177,6 +178,7 @@ int main(int argc, char **argv) {
     quesail::installCompareRuntimeHooks();
     quesail::ui::installUiAutoTranslator(&app);
     quesail::ui::installGlobalSearchHighlight(&app);
+    quesail::ui::installGlobalTableAutoFit(&app);
     quesail::ui::UiPerfMonitor::instance().install(&app);
     QTimer::singleShot(400, &app, [] {
         const auto active = quesail::currentUiLanguage();

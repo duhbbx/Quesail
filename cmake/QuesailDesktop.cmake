@@ -30,6 +30,7 @@ set(quesail_desktop_ui_sources
     apps/desktop/plugin_manager_dialog.cpp
     apps/desktop/quick_action_icons.cpp
     apps/desktop/search_highlights.cpp
+    apps/desktop/table_auto_fit.cpp
     apps/desktop/select.cpp
     apps/desktop/single_line_status_label.cpp
     apps/desktop/structured_code_view.cpp

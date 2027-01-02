@@ -7,6 +7,7 @@
 #include "components.hpp"
 #include "quesail/i18n.hpp"
 #include "select.hpp"
+#include "table_auto_fit.hpp"
 #include "theme_style.hpp"
 
 #include <QAbstractItemView>
@@ -43,26 +44,6 @@ enum DgraphTabIndex {
     kTabCluster = 2,
     kTabJson = 3
 };
-
-void autoFitBoundedColumns(QTableWidget *table) {
-    if (!table || table->columnCount() <= 0) {
-        return;
-    }
-    const QFontMetrics fm(table->font());
-    const int sampleRows = std::min(table->rowCount(), 80);
-    for (int col = 0; col < table->columnCount(); ++col) {
-        int width = 80;
-        if (const QTableWidgetItem *hdr = table->horizontalHeaderItem(col)) {
-            width = std::max(width, fm.horizontalAdvance(hdr->text()) + 28);
-        }
-        for (int row = 0; row < sampleRows; ++row) {
-            if (const QTableWidgetItem *item = table->item(row, col)) {
-                width = std::max(width, fm.horizontalAdvance(item->text()) + 24);
-            }
-        }
-        table->setColumnWidth(col, std::clamp(width, 72, 320));
-    }
-}
 
 QFont monospaceEditorFont(QWidget *widget) {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
@@ -386,7 +367,7 @@ void DgraphWorkbenchPane::populateResultTable(const quesail::DgraphQueryResult &
         }
     }
     lastResultRowCount_ = int(res.rows.size());
-    autoFitBoundedColumns(resultTable_);
+    autoFitTableColumns(resultTable_);
     updateTabLabels();
 }
 
@@ -431,7 +412,7 @@ void DgraphWorkbenchPane::populateSchemaTable() {
         schemaTable_->setItem(r, 5, makeFlagItem(p.count));
         schemaTable_->setItem(r, 6, makeFlagItem(p.upsert));
     }
-    autoFitBoundedColumns(schemaTable_);
+    autoFitTableColumns(schemaTable_);
 }
 
 void DgraphWorkbenchPane::populateClusterTable(const quesail::DgraphStateResult &state) {
@@ -453,7 +434,7 @@ void DgraphWorkbenchPane::populateClusterTable(const quesail::DgraphStateResult 
         clusterTable_->setItem(r, 4, makeTextItem(entry.detail));
     }
     lastClusterRowCount_ = int(state.entries.size());
-    autoFitBoundedColumns(clusterTable_);
+    autoFitTableColumns(clusterTable_);
     updateTabLabels();
 }
 

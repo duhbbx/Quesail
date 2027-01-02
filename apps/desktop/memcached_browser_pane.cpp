@@ -429,7 +429,8 @@ void MemcachedBrowserPane::buildSlabsTab(QWidget *tabPage) {
     slabsTable_->setAlternatingRowColors(true);
     slabsTable_->verticalHeader()->setVisible(false);
     slabsTable_->verticalHeader()->setDefaultSectionSize(24);
-    slabsTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    slabsTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+    slabsTable_->horizontalHeader()->setStretchLastSection(true);
     slabsTable_->setProperty("i18nSkip", true);
     layout->addWidget(slabsTable_, 1);
 }
@@ -479,19 +480,25 @@ void MemcachedBrowserPane::fetchSummaryAsync() {
     const quesail::ConnectionProfile profile = profile_;
     QPointer<MemcachedBrowserPane> self(this);
     QThread *thread = QThread::create([self, gen, profile] {
-        QString err;
-        const quesail::MemcachedServerSummary summary = quesail::fetchMemcachedSummary(profile, &err);
-        if (!self)
-            return;
-        QMetaObject::invokeMethod(self.data(), [self, gen, summary, err] {
-            if (!self || self->summaryGen_ != gen)
+        try {
+            QString err;
+            const quesail::MemcachedServerSummary summary = quesail::fetchMemcachedSummary(profile, &err);
+            if (!self)
                 return;
-            if (!err.isEmpty()) {
-                self->setStatus(err, true);
-                return;
-            }
-            self->applySummary(summary);
-        }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(self.data(), [self, gen, summary, err] {
+                if (!self || self->summaryGen_ != gen)
+                    return;
+                if (!err.isEmpty()) {
+                    self->setStatus(err, true);
+                    return;
+                }
+                self->applySummary(summary);
+            }, Qt::QueuedConnection);
+        } catch (const std::exception &e) {
+            const QString msg = QString::fromUtf8(e.what());
+            if (self)
+                QMetaObject::invokeMethod(self.data(), [self, gen, msg] { if (self && self->summaryGen_ == gen) self->setStatus(msg, true); }, Qt::QueuedConnection);
+        } catch (...) {}
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     thread->start();
@@ -502,19 +509,25 @@ void MemcachedBrowserPane::fetchSlabsAsync() {
     const quesail::ConnectionProfile profile = profile_;
     QPointer<MemcachedBrowserPane> self(this);
     QThread *thread = QThread::create([self, gen, profile] {
-        QString err;
-        const QVector<quesail::MemcachedSlabInfo> slabs = quesail::fetchMemcachedSlabs(profile, &err);
-        if (!self)
-            return;
-        QMetaObject::invokeMethod(self.data(), [self, gen, slabs, err] {
-            if (!self || self->slabsGen_ != gen)
+        try {
+            QString err;
+            const QVector<quesail::MemcachedSlabInfo> slabs = quesail::fetchMemcachedSlabs(profile, &err);
+            if (!self)
                 return;
-            if (!err.isEmpty()) {
-                self->setStatus(err, true);
-                return;
-            }
-            self->applySlabs(slabs);
-        }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(self.data(), [self, gen, slabs, err] {
+                if (!self || self->slabsGen_ != gen)
+                    return;
+                if (!err.isEmpty()) {
+                    self->setStatus(err, true);
+                    return;
+                }
+                self->applySlabs(slabs);
+            }, Qt::QueuedConnection);
+        } catch (const std::exception &e) {
+            const QString msg = QString::fromUtf8(e.what());
+            if (self)
+                QMetaObject::invokeMethod(self.data(), [self, gen, msg] { if (self && self->slabsGen_ == gen) self->setStatus(msg, true); }, Qt::QueuedConnection);
+        } catch (...) {}
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     thread->start();
@@ -526,15 +539,21 @@ void MemcachedBrowserPane::scanKeysAsync() {
     const QString prefix = prefixInput_->text().trimmed();
     QPointer<MemcachedBrowserPane> self(this);
     QThread *thread = QThread::create([self, gen, profile, prefix] {
-        const quesail::MemcachedScanResult result =
-            quesail::scanMemcachedKeys(profile, prefix, kDefaultScanLimit);
-        if (!self)
-            return;
-        QMetaObject::invokeMethod(self.data(), [self, gen, result] {
-            if (!self || self->scanGen_ != gen)
+        try {
+            const quesail::MemcachedScanResult result =
+                quesail::scanMemcachedKeys(profile, prefix, kDefaultScanLimit);
+            if (!self)
                 return;
-            self->applyScanResult(result);
-        }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(self.data(), [self, gen, result] {
+                if (!self || self->scanGen_ != gen)
+                    return;
+                self->applyScanResult(result);
+            }, Qt::QueuedConnection);
+        } catch (const std::exception &e) {
+            const QString msg = QString::fromUtf8(e.what());
+            if (self)
+                QMetaObject::invokeMethod(self.data(), [self, gen, msg] { if (self && self->scanGen_ == gen) self->setStatus(msg, true); }, Qt::QueuedConnection);
+        } catch (...) {}
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     thread->start();
@@ -547,15 +566,21 @@ void MemcachedBrowserPane::loadKeyValueAsync(const QString &key) {
     const quesail::ConnectionProfile profile = profile_;
     QPointer<MemcachedBrowserPane> self(this);
     QThread *thread = QThread::create([self, gen, profile, key] {
-        const quesail::MemcachedValueItem item =
-            quesail::getMemcachedValue(profile, key, kMaxPreviewValueBytes);
-        if (!self)
-            return;
-        QMetaObject::invokeMethod(self.data(), [self, gen, item] {
-            if (!self || self->valueGen_ != gen)
+        try {
+            const quesail::MemcachedValueItem item =
+                quesail::getMemcachedValue(profile, key, kMaxPreviewValueBytes);
+            if (!self)
                 return;
-            self->applyValueItem(item);
-        }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(self.data(), [self, gen, item] {
+                if (!self || self->valueGen_ != gen)
+                    return;
+                self->applyValueItem(item);
+            }, Qt::QueuedConnection);
+        } catch (const std::exception &e) {
+            const QString msg = QString::fromUtf8(e.what());
+            if (self)
+                QMetaObject::invokeMethod(self.data(), [self, gen, msg] { if (self && self->valueGen_ == gen) self->setStatus(msg, true); }, Qt::QueuedConnection);
+        } catch (...) {}
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     thread->start();
@@ -574,23 +599,29 @@ void MemcachedBrowserPane::saveCurrentKey() {
     const quesail::ConnectionProfile profile = profile_;
     QPointer<MemcachedBrowserPane> self(this);
     QThread *thread = QThread::create([self, gen, profile, key, payload, exptime, flags] {
-        const quesail::MemcachedOpResult res =
-            quesail::setMemcachedValue(profile, key, payload, exptime, flags);
-        if (!self)
-            return;
-        QMetaObject::invokeMethod(self.data(), [self, gen, key, payload, res] {
-            if (!self || self->opGen_ != gen)
+        try {
+            const quesail::MemcachedOpResult res =
+                quesail::setMemcachedValue(profile, key, payload, exptime, flags);
+            if (!self)
                 return;
-            if (!res.ok) {
-                self->setStatus(res.error, true);
-                return;
-            }
-            self->currentRawValue_ = payload;
-            self->currentValueIsBinary_ = bytesLookBinary(payload);
-            self->setStatus(quesail::trText(QStringLiteral("已保存键：%1")).arg(key), false);
-            self->fetchSummaryAsync();
-            self->scanKeysAsync();
-        }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(self.data(), [self, gen, key, payload, res] {
+                if (!self || self->opGen_ != gen)
+                    return;
+                if (!res.ok) {
+                    self->setStatus(res.error, true);
+                    return;
+                }
+                self->currentRawValue_ = payload;
+                self->currentValueIsBinary_ = bytesLookBinary(payload);
+                self->setStatus(quesail::trText(QStringLiteral("已保存键：%1")).arg(key), false);
+                self->fetchSummaryAsync();
+                self->scanKeysAsync();
+            }, Qt::QueuedConnection);
+        } catch (const std::exception &e) {
+            const QString msg = QString::fromUtf8(e.what());
+            if (self)
+                QMetaObject::invokeMethod(self.data(), [self, gen, msg] { if (self && self->opGen_ == gen) self->setStatus(msg, true); }, Qt::QueuedConnection);
+        } catch (...) {}
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     thread->start();
@@ -607,19 +638,25 @@ void MemcachedBrowserPane::touchCurrentKey() {
     const quesail::ConnectionProfile profile = profile_;
     QPointer<MemcachedBrowserPane> self(this);
     QThread *thread = QThread::create([self, gen, profile, key, exptime] {
-        const quesail::MemcachedOpResult res =
-            quesail::touchMemcachedKey(profile, key, exptime);
-        if (!self)
-            return;
-        QMetaObject::invokeMethod(self.data(), [self, gen, key, res] {
-            if (!self || self->opGen_ != gen)
+        try {
+            const quesail::MemcachedOpResult res =
+                quesail::touchMemcachedKey(profile, key, exptime);
+            if (!self)
                 return;
-            if (!res.ok) {
-                self->setStatus(res.error, true);
-                return;
-            }
-            self->setStatus(quesail::trText(QStringLiteral("已更新键 TTL：%1")).arg(key), false);
-        }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(self.data(), [self, gen, key, res] {
+                if (!self || self->opGen_ != gen)
+                    return;
+                if (!res.ok) {
+                    self->setStatus(res.error, true);
+                    return;
+                }
+                self->setStatus(quesail::trText(QStringLiteral("已更新键 TTL：%1")).arg(key), false);
+            }, Qt::QueuedConnection);
+        } catch (const std::exception &e) {
+            const QString msg = QString::fromUtf8(e.what());
+            if (self)
+                QMetaObject::invokeMethod(self.data(), [self, gen, msg] { if (self && self->opGen_ == gen) self->setStatus(msg, true); }, Qt::QueuedConnection);
+        } catch (...) {}
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     thread->start();
@@ -644,22 +681,28 @@ void MemcachedBrowserPane::deleteCurrentKey() {
     const quesail::ConnectionProfile profile = profile_;
     QPointer<MemcachedBrowserPane> self(this);
     QThread *thread = QThread::create([self, gen, profile, key] {
-        const quesail::MemcachedOpResult res = quesail::deleteMemcachedKey(profile, key);
-        if (!self)
-            return;
-        QMetaObject::invokeMethod(self.data(), [self, gen, key, res] {
-            if (!self || self->opGen_ != gen)
+        try {
+            const quesail::MemcachedOpResult res = quesail::deleteMemcachedKey(profile, key);
+            if (!self)
                 return;
-            if (!res.ok) {
-                self->setStatus(res.error, true);
-                return;
-            }
-            self->currentRawValue_.clear();
-            self->valueEdit_->clear();
-            self->setStatus(quesail::trText(QStringLiteral("已删除键：%1")).arg(key), false);
-            self->fetchSummaryAsync();
-            self->scanKeysAsync();
-        }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(self.data(), [self, gen, key, res] {
+                if (!self || self->opGen_ != gen)
+                    return;
+                if (!res.ok) {
+                    self->setStatus(res.error, true);
+                    return;
+                }
+                self->currentRawValue_.clear();
+                self->valueEdit_->clear();
+                self->setStatus(quesail::trText(QStringLiteral("已删除键：%1")).arg(key), false);
+                self->fetchSummaryAsync();
+                self->scanKeysAsync();
+            }, Qt::QueuedConnection);
+        } catch (const std::exception &e) {
+            const QString msg = QString::fromUtf8(e.what());
+            if (self)
+                QMetaObject::invokeMethod(self.data(), [self, gen, msg] { if (self && self->opGen_ == gen) self->setStatus(msg, true); }, Qt::QueuedConnection);
+        } catch (...) {}
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     thread->start();
@@ -679,21 +722,27 @@ void MemcachedBrowserPane::confirmFlushAll() {
     const quesail::ConnectionProfile profile = profile_;
     QPointer<MemcachedBrowserPane> self(this);
     QThread *thread = QThread::create([self, gen, profile] {
-        const quesail::MemcachedOpResult res = quesail::flushMemcachedAll(profile);
-        if (!self)
-            return;
-        QMetaObject::invokeMethod(self.data(), [self, gen, res] {
-            if (!self || self->opGen_ != gen)
+        try {
+            const quesail::MemcachedOpResult res = quesail::flushMemcachedAll(profile);
+            if (!self)
                 return;
-            if (!res.ok) {
-                self->setStatus(res.error, true);
-                return;
-            }
-            self->currentRawValue_.clear();
-            self->valueEdit_->clear();
-            self->setStatus(quesail::trText(QStringLiteral("已清空全部缓存")), false);
-            self->refreshAll();
-        }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(self.data(), [self, gen, res] {
+                if (!self || self->opGen_ != gen)
+                    return;
+                if (!res.ok) {
+                    self->setStatus(res.error, true);
+                    return;
+                }
+                self->currentRawValue_.clear();
+                self->valueEdit_->clear();
+                self->setStatus(quesail::trText(QStringLiteral("已清空全部缓存")), false);
+                self->refreshAll();
+            }, Qt::QueuedConnection);
+        } catch (const std::exception &e) {
+            const QString msg = QString::fromUtf8(e.what());
+            if (self)
+                QMetaObject::invokeMethod(self.data(), [self, gen, msg] { if (self && self->opGen_ == gen) self->setStatus(msg, true); }, Qt::QueuedConnection);
+        } catch (...) {}
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     thread->start();
