@@ -467,6 +467,50 @@ struct MySqlRoutineDebugger::Impl {
         snapshot.state = DebugState::Paused;
     }
 
+    bool matchesRoutine(const DebugBreakpoint &b) const {
+        if (b.routine != snapshot.routine)
+            return false;
+        if (b.schema == snapshot.schema)
+            return true;
+        return (b.schema.isEmpty() || snapshot.schema.isEmpty()) &&
+               !snapshot.sourceKey.isEmpty() && b.key == snapshot.sourceKey;
+    }
+
+    void normalizeBreakpoints(QVector<DebugBreakpoint> points) {
+        if (!plan.points.isEmpty()) {
+            for (auto &b : points) {
+                if (!b.enabled || !matchesRoutine(b))
+                    continue;
+                const bool exact = std::any_of(
+                    plan.points.cbegin(), plan.points.cend(),
+                    [&](const auto &p) { return p.line == b.line; });
+                if (exact)
+                    continue;
+                int snapped = -1;
+                for (const auto &p : plan.points) {
+                    if (p.line >= b.line && (snapped < 0 || p.line < snapped))
+                        snapped = p.line;
+                }
+                b.line = snapped;
+            }
+        }
+        QSet<QString> seenSnapped;
+        QVector<DebugBreakpoint> deduped;
+        for (const auto &b : points) {
+            if (!plan.points.isEmpty() && b.enabled && matchesRoutine(b) &&
+                b.line <= 0)
+                continue;
+            const QString key = QStringLiteral("%1:%2:%3:%4")
+                                    .arg(b.schema, b.routine, b.key)
+                                    .arg(b.line);
+            if (!seenSnapped.contains(key)) {
+                seenSnapped.insert(key);
+                deduped.push_back(b);
+            }
+        }
+        breakpoints = std::move(deduped);
+    }
+
     DebugSnapshot wait(bool singleStep, const Cancellation &cancel) {
         QElapsedTimer elapsed;
         elapsed.start();
@@ -500,8 +544,7 @@ struct MySqlRoutineDebugger::Impl {
                                 [&](const auto &b) {
                                     return b.enabled &&
                                            b.line == snapshot.line &&
-                                           b.routine == snapshot.routine &&
-                                           b.schema == snapshot.schema;
+                                           matchesRoutine(b);
                                 })) {
                     capture(point, row.value(2).toByteArray());
                     return snapshot;
@@ -624,37 +667,7 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
             d.snapshot.executableLines.insert(point.line);
         if (d.plan.parameters != start.mysqlArguments.size())
             fail("参数数目与源码不一致，请重新读取例程。");
-        for (auto &b : d.breakpoints) {
-            if (!b.enabled || b.routine != d.snapshot.routine ||
-                b.schema != d.snapshot.schema)
-                continue;
-            const bool exact = std::any_of(
-                d.plan.points.cbegin(), d.plan.points.cend(),
-                [&](const auto &p) { return p.line == b.line; });
-            if (exact)
-                continue;
-            int snapped = -1;
-            for (const auto &p : d.plan.points) {
-                if (p.line >= b.line && (snapped < 0 || p.line < snapped))
-                    snapped = p.line;
-            }
-            b.line = snapped;
-        }
-        QSet<QString> seenSnapped;
-        QVector<DebugBreakpoint> deduped;
-        for (const auto &b : d.breakpoints) {
-            if (b.enabled && b.routine == d.snapshot.routine &&
-                b.schema == d.snapshot.schema && b.line <= 0)
-                continue;
-            const QString key = QStringLiteral("%1:%2:%3:%4")
-                                    .arg(b.schema, b.routine, b.key)
-                                    .arg(b.line);
-            if (!seenSnapped.contains(key)) {
-                seenSnapped.insert(key);
-                deduped.push_back(b);
-            }
-        }
-        d.breakpoints = std::move(deduped);
+        d.normalizeBreakpoints(std::move(d.breakpoints));
 
         const auto mode = start.definition.sqlMode;
         if (!QRegularExpression("^[A-Z0-9_,]*$").match(mode).hasMatch())
@@ -734,7 +747,12 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
             }
         });
         d.targetId = id.get();
-        return d.wait(true, cancel);
+        const bool hasEnabledBreakpoint = std::any_of(
+            d.breakpoints.cbegin(), d.breakpoints.cend(),
+            [&](const auto &b) {
+                return b.enabled && d.matchesRoutine(b) && b.line > 0;
+            });
+        return d.wait(!hasEnabledBreakpoint, cancel);
     } catch (const std::exception &e) {
         return d.failure(QString::fromUtf8(e.what()));
     }
@@ -760,7 +778,7 @@ DebugSnapshot MySqlRoutineDebugger::advance(DebugCommand command,
 }
 
 DebugSnapshot MySqlRoutineDebugger::refresh(QVector<DebugBreakpoint> points) {
-    impl_->breakpoints = std::move(points);
+    impl_->normalizeBreakpoints(std::move(points));
     return impl_->snapshot;
 }
 

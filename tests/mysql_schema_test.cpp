@@ -529,12 +529,6 @@ private slots:
                 return QString{};
             };
             auto paused = session.start(start, {breakpoint}, {}, token, cancellation());
-            requirePause(paused, 4);
-            QCOMPARE(value(paused, "p_value"), QString("1"));
-            QCOMPARE(value(paused, "v_total"), QString("1"));
-            paused = session.advance(DebugCommand::StepInto, token);
-            requirePause(paused, 5);
-            paused = session.advance(DebugCommand::Continue, token);
             requirePause(paused, 8);
             QCOMPARE(value(paused, "v_total"), QString("3"));
             QCOMPARE(exec("SELECT COUNT(*) FROM quesail_debug_target.debug_copy_data").rows[0][0].toInt(), 0);

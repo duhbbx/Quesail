@@ -1467,7 +1467,7 @@ struct DebugSession::Impl {
         for (const auto &expression : expressions)
             snapshot.watches << evaluate(expression, cancel);
     }
-    bool breakpointAllowsPause(const Cancellation &cancel) {
+    bool breakpointAllowsPause(const Cancellation &cancel, bool requireBreakpoint = false) {
         if (snapshot.state != DebugState::Paused || !snapshot.error.isEmpty())
             return true;
         const auto currentKey = snapshot.frames.isEmpty()
@@ -1497,7 +1497,7 @@ struct DebugSession::Impl {
                 if (value.value == "1")
                     return true;
             }
-        return !match;
+        return !match && !requireBreakpoint;
     }
     void targetError() {
         if (!targetResult || !targetResult->done.load())
@@ -1975,7 +1975,7 @@ DebugSnapshot DebugSession::start(const DebugStart &start,
         }
         d.setBreakpoints(d.breakpoints, cancel);
         d.collect(0, cancel);
-        if (!d.breakpointAllowsPause(cancel))
+        if (!d.breakpointAllowsPause(cancel, !d.installed.isEmpty()))
             return advance(DebugCommand::Continue, cancel);
         d.targetError();
         return d.snapshot;

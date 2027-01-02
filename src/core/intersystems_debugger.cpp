@@ -645,7 +645,7 @@ DebugSnapshot InterSystemsDebugger::start(const DebugStart& start,const QVector<
         d.activated=true;
         d.feature("debug_target",d.nameSpace.toUtf8()+":"+invocation.toUtf8(),cancel,true);
         d.updateBreakpoints(breakpoints,cancel);
-        d.progressed(d.command("step_into",{},{},cancel,60000),d.watches,cancel);
+        d.progressed(d.command(d.installed.isEmpty()?"step_into":"run",{},{},cancel,60000),d.watches,cancel);
     } catch (const std::exception& e) {
         const auto wasRunning=d.activated;
         d.close();

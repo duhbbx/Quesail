@@ -144,6 +144,7 @@ class RedshiftTraceDatabase final : public Database {
 struct Probe {
     QStringList calls;
     int continues = 0;
+    int continueLine = 4;
     bool nullCondition = false;
     bool failAdvance = false;
     bool denied = false;
@@ -181,8 +182,8 @@ class DebugDatabase final : public Database {
         if (sql.contains("pldbg_select_frame"))
             return rows({{101, 4, "demo"}});
         if (sql.contains("pldbg_get_stack"))
-            return rows(
-                {{0, "demo", 101, 4, "p_value=2"}, {1, "caller", 102, 7, ""}});
+            return rows({{0, "demo", 101, p_->continues > 0 ? p_->continueLine : 4, "p_value=2"},
+                         {1, "caller", 102, 7, ""}});
         if (sql.contains("pldbg_get_source"))
             return rows({{"\nDECLARE x integer;\nBEGIN\n x := 2;\nEND;"}});
         if (sql.contains("pldbg_get_variables"))
@@ -200,7 +201,7 @@ class DebugDatabase final : public Database {
             }
             ++p_->continues;
             return p_->continues < 3
-                       ? rows({{101, 4, "demo"}})
+                       ? rows({{101, p_->continueLine, "demo"}})
                        : rows({{QVariant{}, QVariant{}, QVariant{}}});
         }
         if (sql.startsWith("SELECT (CASE"))
@@ -688,6 +689,119 @@ class DebuggerTest : public QObject {
         QCOMPARE(paused2.frames.front().line, 4);
         session.stop();
     }
+    void mysqlStartRunsToEnabledBreakpointAndPausesFirstLineWhenNoneSet() {
+        struct DirectBpDb final : Database {
+            std::atomic<int> &event_;
+            std::atomic<bool> &skippedFirst_;
+            DirectBpDb(std::atomic<int> &event, std::atomic<bool> &skippedFirst)
+                : event_(event), skippedFirst_(skippedFirst) {}
+            QueryResult execute(const QString &sql, QueryLimits, const Cancellation &cancel) override {
+                if (sql == "SELECT DATABASE(), @@server_uuid") return rows({{"debug_test", "fixture-uuid"}});
+                if (sql == "SELECT CONNECTION_ID(), @@server_uuid") return rows({{101, "fixture-uuid"}});
+                if (sql.startsWith("CALL ")) {
+                    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                    while (!cancel->load() && event_.load() < 3 && std::chrono::steady_clock::now() < until)
+                        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    return {};
+                }
+                if (sql.startsWith("SELECT event_id, point, payload")) {
+                    const int cur = event_.load();
+                    if (cur == 0) {
+                        event_.store(1);
+                        return rows({{1, 1, QByteArray("[[\"MQ==\",0]]")}});
+                    }
+                    if (cur == 1)
+                        return rows({{1, 1, QByteArray("[[\"MQ==\",0]]")}});
+                    return rows({{2, 2, QByteArray("[[\"Mg==\",0]]")}});
+                }
+                if (sql.startsWith("UPDATE ") && sql.contains("acknowledged=1")) {
+                    skippedFirst_.store(true);
+                    event_.store(2);
+                }
+                if (sql.startsWith("UPDATE ") && sql.contains("stopped=1")) {
+                    event_.store(3);
+                }
+                return {};
+            }
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return "8.4.7"; }
+        };
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::MySQL;
+        profile.database = "debug_test";
+        CatalogNode node;
+        node.kind = "procedure";
+        node.object = "step_demo";
+        node.database = "debug_test";
+        node.schema = "debug_test";
+        DebugStart start;
+        start.definition.exists = true;
+        start.definition.node = node;
+        start.definition.sql =
+            "CREATE PROCEDURE step_demo(IN p INT)\n"
+            "BEGIN\n"
+            "  SET p = p + 1;\n"
+            "  SET p = p + 2;\n"
+            "END";
+        start.mysqlArguments << 1;
+
+        // Case 1: enabled breakpoint on line 4 skips first statement (line 3) and pauses on line 4.
+        {
+            std::atomic<int> event{0};
+            std::atomic<bool> skippedFirst{false};
+            DebugSession session(profile, [&](const auto &) {
+                return std::make_unique<DirectBpDb>(event, skippedFirst);
+            });
+            const auto cancel = cancellation();
+            QVERIFY(session.inspect(node, cancel).ready);
+            DebugBreakpoint bp;
+            bp.routine = node.object;
+            bp.schema = node.schema;
+            bp.line = 4;
+            const auto paused = session.start(start, {bp}, {}, cancel, cancellation());
+            QVERIFY2(paused.state == DebugState::Paused, qPrintable(paused.error));
+            QVERIFY(skippedFirst.load());
+            QCOMPARE(paused.line, 4);
+            QCOMPARE(paused.frames.size(), 1);
+            QCOMPARE(paused.frames.front().line, 4);
+            session.stop();
+        }
+        // Case 2: disabled breakpoint on line 4 pauses on first executable statement (line 3).
+        {
+            std::atomic<int> event{0};
+            std::atomic<bool> skippedFirst{false};
+            DebugSession session(profile, [&](const auto &) {
+                return std::make_unique<DirectBpDb>(event, skippedFirst);
+            });
+            const auto cancel = cancellation();
+            QVERIFY(session.inspect(node, cancel).ready);
+            DebugBreakpoint bp;
+            bp.routine = node.object;
+            bp.schema = node.schema;
+            bp.line = 4;
+            bp.enabled = false;
+            const auto paused = session.start(start, {bp}, {}, cancel, cancellation());
+            QVERIFY2(paused.state == DebugState::Paused, qPrintable(paused.error));
+            QVERIFY(!skippedFirst.load());
+            QCOMPARE(paused.line, 3);
+            session.stop();
+        }
+        // Case 3: no breakpoints pauses on first executable statement (line 3).
+        {
+            std::atomic<int> event{0};
+            std::atomic<bool> skippedFirst{false};
+            DebugSession session(profile, [&](const auto &) {
+                return std::make_unique<DirectBpDb>(event, skippedFirst);
+            });
+            const auto cancel = cancellation();
+            QVERIFY(session.inspect(node, cancel).ready);
+            const auto paused = session.start(start, {}, {}, cancel, cancellation());
+            QVERIFY2(paused.state == DebugState::Paused, qPrintable(paused.error));
+            QVERIFY(!skippedFirst.load());
+            QCOMPARE(paused.line, 3);
+            session.stop();
+        }
+    }
     void mysqlFunctionWithCharsetReturnAndCaseWhenInstrumentsCleanly() {
         const QString fnSql = QStringLiteral(
             "CREATE DEFINER=`root`@`%` FUNCTION `fn_ec_customer_tier`(p_total DECIMAL(14,2)) RETURNS varchar(20) CHARSET utf8mb4\n"
@@ -1159,6 +1273,24 @@ done
         snap = s.advance(DebugCommand::Continue, cancellation());
         QCOMPARE(snap.state, DebugState::Finished);
     }
+    void postgresStartAutoContinuesToBreakpointWhenNotAtEntry() {
+        auto probe = std::make_shared<Probe>();
+        probe->continueLine = 6;
+        DebugSession s(pg(), [probe](const auto &) {
+            return std::make_unique<DebugDatabase>(probe);
+        });
+        QVERIFY(s.inspect(node(), cancellation()).ready);
+        DebugBreakpoint b;
+        b.routine = "demo";
+        b.schema = "public";
+        b.key = "101";
+        b.line = 6;
+        auto snap =
+            s.start(attached(), {b}, {}, cancellation(), cancellation());
+        QCOMPARE(snap.state, DebugState::Paused);
+        QCOMPARE(snap.line, 6);
+        QCOMPARE(probe->continues, 1);
+    }
     void runtimeErrorInvalidatesValues() {
         auto probe = std::make_shared<Probe>();
         DebugSession s(pg(), [probe](const auto &) {
@@ -1549,8 +1681,6 @@ done
         bp.condition = "i = 3";
         snap =
             session.start(loop, {bp}, {"i", "v_total"}, token, cancellation());
-        QCOMPARE(snap.state, DebugState::Paused);
-        snap = session.advance(DebugCommand::Continue, token);
         QCOMPARE(snap.state, DebugState::Paused);
         QCOMPARE(snap.line, 6);
         bool third = false;
