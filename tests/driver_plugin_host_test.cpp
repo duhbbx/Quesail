@@ -14,6 +14,7 @@
 #include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
+#include <stdexcept>
 
 using namespace quesail;
 
@@ -257,6 +258,86 @@ private slots:
         QVERIFY(activeNativeDriverIsolationHost()->isOutOfProcess());
         resetNativeDriverIsolationHost();
         QVERIFY(!activeNativeDriverIsolationHost()->isOutOfProcess());
+    }
+
+    void pluginOwnedDatabaseForwardsDefinitionModeAndPreview() {
+        struct RecordingDb final : Database {
+            bool sawDefinitionExecute = false;
+            bool sawDefinitionBound = false;
+            bool sawPreviewExecute = false;
+            bool sawPreviewBound = false;
+            int releaseCount = 0;
+
+            QueryResult execute(const QString &sql, QueryLimits, const Cancellation &) override {
+                sawDefinitionExecute = definitionMode_;
+                sawPreviewExecute = bool(preview_);
+                if (!definitionMode_ && sql.contains(QLatin1Char(';')) &&
+                    sql.contains(QStringLiteral("BEGIN"), Qt::CaseInsensitive)) {
+                    throw std::runtime_error("每次运行一条 SQL；可选中需要运行的语句");
+                }
+                QueryResult r;
+                r.columns = QStringList{QStringLiteral("ok")};
+                r.rows.push_back({QVariant(1)});
+                if (preview_)
+                    preview_(r);
+                return r;
+            }
+            QueryResult executeBound(const QString &sql, const QVector<QVariant> &,
+                                     QueryLimits, const Cancellation &) override {
+                sawDefinitionBound = definitionMode_;
+                sawPreviewBound = bool(preview_);
+                if (!definitionMode_ && sql.contains(QLatin1Char(';')) &&
+                    sql.contains(QStringLiteral("BEGIN"), Qt::CaseInsensitive)) {
+                    throw std::runtime_error("每次运行一条 SQL；可选中需要运行的语句");
+                }
+                QueryResult r;
+                r.columns = QStringList{QStringLiteral("ok")};
+                r.rows.push_back({QVariant(2)});
+                if (preview_)
+                    preview_(r);
+                return r;
+            }
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return QStringLiteral("8.4.7"); }
+        };
+
+        auto *raw = new RecordingDb;
+        int released = 0;
+        const auto destroy = [](void *ptr) { delete static_cast<RecordingDb *>(ptr); };
+        auto wrapped = wrapPluginOwnedDatabase(raw, destroy, [&released] { ++released; });
+        const auto cancel = cancellation();
+        const QString procSql = QStringLiteral("CREATE PROCEDURE p() BEGIN SELECT 1; END");
+
+        // Regular execute must NOT set definitionMode_
+        bool rejected = false;
+        try {
+            (void)wrapped->execute(procSql, {}, cancel);
+        } catch (const std::exception &) {
+            rejected = true;
+        }
+        QVERIFY(rejected);
+        QVERIFY(!raw->sawDefinitionExecute);
+
+        // executeDefinition must forward definitionMode_ for both execute and executeBound
+        const auto defRes = wrapped->executeDefinition(procSql, {}, cancel);
+        QCOMPARE(defRes.rows.size(), 1);
+        QVERIFY(raw->sawDefinitionExecute);
+        const auto boundRes = wrapped->executeDefinition(procSql, {}, cancel, {QVariant(42)});
+        QCOMPARE(boundRes.rows.size(), 1);
+        QVERIFY(raw->sawDefinitionBound);
+
+        // executeWithPreview must forward preview_ callback for both execute and executeBound
+        int previewHits = 0;
+        auto preview = [&previewHits](const QueryResult &) { ++previewHits; };
+        (void)wrapped->executeWithPreview(QStringLiteral("SELECT 1"), nullptr, {}, cancel, preview);
+        QVERIFY(raw->sawPreviewExecute);
+        const QVector<QVariant> params{QVariant(7)};
+        (void)wrapped->executeWithPreview(QStringLiteral("SELECT ?"), &params, {}, cancel, preview);
+        QVERIFY(raw->sawPreviewBound);
+        QCOMPARE(previewHits, 2);
+
+        wrapped.reset();
+        QCOMPARE(released, 1);
     }
 };
 

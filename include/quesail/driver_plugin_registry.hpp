@@ -11,6 +11,7 @@
 #include <QStringList>
 #include <QVector>
 #include <cstdint>
+#include <functional>
 #include <memory>
 
 namespace quesail {
@@ -93,5 +94,9 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+
+std::unique_ptr<Database> wrapPluginOwnedDatabase(Database *raw,
+                                                  void (*destroyFn)(void *),
+                                                  std::function<void()> onRelease = {});
 
 } // namespace quesail

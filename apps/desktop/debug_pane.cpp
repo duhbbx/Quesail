@@ -735,7 +735,7 @@ void DebugPane::updateControls() {
             panels_->setCurrentWidget(output_);
     }
     startButton_->setText(paused ? QStringLiteral("继续") : QStringLiteral("启动调试"));
-    startButton_->setEnabled(!busy && (paused || (capabilities_.ready && source_->toPlainText() == definition_.sql)));
+    startButton_->setEnabled(!busy && (paused || (native && source_->toPlainText() == definition_.sql)));
     into_->setEnabled(!busy && paused);
     over_->setEnabled(!busy && paused);
     out_->setEnabled(!busy && paused && !mysqlCopy);
@@ -779,8 +779,7 @@ void DebugPane::start() {
         controller_->advance(quesail::DebugCommand::Continue);
         return;
     }
-    if (!capabilities_.ready)
-        return;
+    if (!capabilities_.ready) { autoStartOnReady_ = true; inspect(); return; }
     if (capabilities_.backend == quesail::DebugBackend::MySqlTestCopy) {
         startMySqlTestCopy();
         return;

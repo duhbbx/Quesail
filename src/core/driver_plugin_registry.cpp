@@ -280,6 +280,10 @@ public:
     }
 
     QueryResult execute(const QString &sql, QueryLimits limits, const Cancellation &cancel) override {
+        if (definitionMode_)
+            return raw_->executeDefinition(sql, limits, cancel);
+        if (preview_)
+            return raw_->executeWithPreview(sql, nullptr, limits, cancel, preview_);
         return raw_->execute(sql, limits, cancel);
     }
     BatchExecutionResult executeBatch(const QStringList &statements, const Cancellation &token) override {
@@ -296,6 +300,10 @@ public:
     }
     QueryResult executeBound(const QString &sql, const QVector<QVariant> &params, QueryLimits limits,
                              const Cancellation &cancel) override {
+        if (definitionMode_)
+            return raw_->executeDefinition(sql, limits, cancel, params);
+        if (preview_)
+            return raw_->executeWithPreview(sql, &params, limits, cancel, preview_);
         return raw_->executeBound(sql, params, limits, cancel);
     }
     QueryResult executeJdbcPage(const QString &sql, const QVector<QVariant> &params, int pageSize,
@@ -386,6 +394,12 @@ private:
 };
 
 } // namespace
+
+std::unique_ptr<Database> wrapPluginOwnedDatabase(Database *raw,
+                                                  void (*destroyFn)(void *),
+                                                  std::function<void()> onRelease) {
+    return std::make_unique<PluginOwnedDatabase>(raw, destroyFn, std::move(onRelease));
+}
 
 DriverPluginRegistry &DriverPluginRegistry::instance() {
     static DriverPluginRegistry registry;
@@ -514,7 +528,7 @@ std::unique_ptr<Database> DriverPluginRegistry::createDatabase(const ConnectionP
         return nullptr;
     }
 
-    return std::make_unique<PluginOwnedDatabase>(
+    return wrapPluginOwnedDatabase(
         static_cast<Database *>(raw),
         destroyFn,
         [implPtr, loadedId] { implPtr->releaseInstance(loadedId); });
@@ -558,7 +572,7 @@ std::unique_ptr<Database> DriverPluginRegistry::createDatabaseByPluginId(
         return nullptr;
     }
 
-    return std::make_unique<PluginOwnedDatabase>(
+    return wrapPluginOwnedDatabase(
         static_cast<Database *>(raw),
         destroyFn,
         [implPtr, loadedId] { implPtr->releaseInstance(loadedId); });
