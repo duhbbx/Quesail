@@ -9,6 +9,7 @@
 #include <QHash>
 #include <QMetaType>
 #include <QPair>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -78,6 +79,10 @@ struct DatabaseCloneOptions {
     bool syncSequences = true;
     bool tryPgTemplateFirst = true;
     bool continueOnError = false;
+    bool preserveTargetScopeOnDrop = false; // Table-level copy: never drop/recreate the target database or schema.
+    bool stripExternalForeignKeys = false;
+    QSet<QString> allowedForeignKeyTargets; // Lowercased unqualified target table names allowed when stripExternalForeignKeys is true.
+    bool truncateTargetBeforeDataCopy = false;
     int batchSize = 500;
     int concurrency = 1;
     QString charset;

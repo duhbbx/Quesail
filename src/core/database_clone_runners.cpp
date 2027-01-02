@@ -6,6 +6,7 @@
 
 #include <QElapsedTimer>
 #include <QHash>
+#include <QRegularExpression>
 #include <stdexcept>
 
 namespace quesail::clone_internal {
@@ -30,6 +31,36 @@ QString buildPlaceholderViewSql(DatabaseKind kind, const QString &dstScope, cons
 }
 
 } // namespace
+
+QString extractForeignKeyReferencedTable(const QString &fkSql, DatabaseKind kind) {
+    if (fkSql.trimmed().isEmpty())
+        return {};
+    const auto dialect = lexicalDialectFor(kind);
+    const std::string utf8 = fkSql.toUtf8().toStdString();
+    const auto lexed = sql::lex(utf8, dialect);
+    bool seenReferences = false;
+    QStringList identChain;
+    for (const auto &tok : lexed.tokens) {
+        if (tok.kind == sql::TokenKind::Comment)
+            continue;
+        const QString text = QString::fromUtf8(utf8.data() + tok.begin, int(tok.end - tok.begin));
+        if (!seenReferences) {
+            if (text.compare(QStringLiteral("REFERENCES"), Qt::CaseInsensitive) == 0)
+                seenReferences = true;
+            continue;
+        }
+        if (tok.kind == sql::TokenKind::Symbol && text == QStringLiteral("."))
+            continue;
+        if (tok.kind == sql::TokenKind::Symbol && text == QStringLiteral("("))
+            break;
+        if (tok.kind == sql::TokenKind::Identifier || tok.kind == sql::TokenKind::Word) {
+            identChain.push_back(stripIdentifierQuotes(text));
+        } else {
+            break;
+        }
+    }
+    return identChain.isEmpty() ? QString{} : identChain.last().trimmed().toLower();
+}
 
 void toggleForeignKeyChecks(Database &db, DatabaseKind kind, bool enable, const Cancellation &cancel) {
     const CloneFamily fam = classifyCloneFamily(kind);
@@ -66,6 +97,15 @@ void executeDeferredForeignKeys(Database &targetDb,
         const QString &sql = fks[i].second;
         if (!shouldIncludeObjectKey(request, DatabaseCloneObjectKind::ForeignKey, name))
             continue;
+        if (request.options.stripExternalForeignKeys) {
+            const QString refTable = extractForeignKeyReferencedTable(sql, request.target.driver);
+            if (!refTable.isEmpty() && !request.options.allowedForeignKeyTargets.contains(refTable)) {
+                recordItem(report, DatabaseCloneObjectKind::ForeignKey, name,
+                           DatabaseCloneItemStatus::Skipped, 0, 0,
+                           trText("已按策略剥离指向外部父表 %1 的外键约束").arg(refTable));
+                continue;
+            }
+        }
         QElapsedTimer t;
         t.start();
         progress.setStage(stageIndex, stageCount,

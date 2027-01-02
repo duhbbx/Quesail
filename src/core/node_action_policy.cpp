@@ -259,8 +259,9 @@ quint32 nodeActionAllowedRoles(NodeAction action) {
     case A::Dictionary:
         return kConn | kNs | kFolder | kRel | kUnknown;
     case A::ManageTableGroup:
-    case A::PasteTable:
         return kFolder | kRel | kUnknown;
+    case A::PasteTable:
+        return kNs | kFolder | kRel | kUnknown;
     case A::RenameTableGroup:
     case A::DeleteTableGroup:
         return kFolder;

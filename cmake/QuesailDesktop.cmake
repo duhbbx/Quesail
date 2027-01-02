@@ -361,6 +361,8 @@ set(quesail_quick_entry_sources
     apps/desktop/database_copy_dialog.cpp
     apps/desktop/database_clone_detail_dialog.cpp
     apps/desktop/database_clone_launcher.cpp
+    apps/desktop/drag_copy_tables_dialog.cpp
+    apps/desktop/table_copy_launcher.cpp
     apps/desktop/partition_ops_dialog.cpp
     apps/desktop/table_partition_editor.cpp
     apps/desktop/navigation_partition_actions.cpp
@@ -514,6 +516,7 @@ set(quesail_desktop_library_sources
     apps/desktop/grid_batch_edit_dialog.cpp
     apps/desktop/fk_inline_preview_popup.cpp
     apps/desktop/navigation_file_drop.cpp
+    apps/desktop/navigation_table_dnd.cpp
     apps/desktop/navigation_filter_actions.cpp
     apps/desktop/navigation_catalog_cache.cpp
     apps/desktop/navigation_project_bar.cpp

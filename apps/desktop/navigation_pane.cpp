@@ -5,6 +5,7 @@
 #include "navigation_project_actions.hpp"
 #include "duckdb_navigation_helpers.hpp"
 #include "navigation_file_drop.hpp"
+#include "navigation_table_dnd.hpp"
 #include "navigation_filter_actions.hpp" // NOLINT
 #include "navigation_locate.hpp"
 #include "quesail/driver_packages.hpp"
@@ -408,12 +409,18 @@ class NavigationTree final : public quesail::ui::ObjectTree {
   public:
     using Reorder = std::function<void(QTreeWidgetItem *source, QTreeWidgetItem *parent, const QTreeWidgetItem *anchor, bool after)>;
     using FileDrop = std::function<bool(QTreeWidgetItem *target, const QStringList &files, bool execute)>;
-    NavigationTree(QWidget *parent, std::function<bool()> canReorder, Reorder reorder, FileDrop fileDrop = {})
-        : ObjectTree(parent), canReorder_(std::move(canReorder)), reorder_(std::move(reorder)), fileDrop_(std::move(fileDrop)) {
+    NavigationTree(QWidget *parent, std::function<bool()> canReorder, Reorder reorder, FileDrop fileDrop = {}, quesail::ui::TableDndCallbacks tableDnd = {})
+        : ObjectTree(parent), canReorder_(std::move(canReorder)), reorder_(std::move(reorder)), fileDrop_(std::move(fileDrop)), tableDnd_(std::move(tableDnd)) {
         setSelectionMode(QAbstractItemView::ExtendedSelection);
         setDragDropMode(QAbstractItemView::DragDrop);
         setDefaultDropAction(Qt::MoveAction);
         setDropIndicatorShown(false);
+        hoverExpandTimer_.setSingleShot(true);
+        hoverExpandTimer_.setInterval(600);
+        connect(&hoverExpandTimer_, &QTimer::timeout, this, [this] {
+            if (auto *item = itemFromIndex(hoverExpandIndex_); item && tableDnd_.onHoverExpand)
+                tableDnd_.onHoverExpand(item);
+        });
     }
 
   protected:
@@ -473,75 +480,67 @@ class NavigationTree final : public quesail::ui::ObjectTree {
         return ObjectTree::viewportEvent(event);
     }
 
-    QStringList mimeTypes() const override { return {mimeType_}; }
-
+    QStringList mimeTypes() const override { return {mimeType_, QString::fromLatin1(quesail::ui::kTableDragMimeType)}; }
+    void keyPressEvent(QKeyEvent *event) override { if (!quesail::ui::handleTableKeyEvent(this, event, tableDnd_)) ObjectTree::keyPressEvent(event); }
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
     QMimeData *mimeData(const QList<QTreeWidgetItem *> &items) const override {
 #else
     QMimeData *mimeData(const QList<QTreeWidgetItem *> items) const override {
 #endif
-        if (items.size() != 1)
-            return nullptr;
-        const auto key = dragKey(items.front());
-        if (key.isEmpty())
-            return nullptr;
-        auto *data = new QMimeData;
-        data->setData(mimeType_, key);
-        return data;
+        if (items.size() == 1) {
+            if (const auto key = dragKey(items.front()); !key.isEmpty()) { auto *d = new QMimeData; d->setData(mimeType_, key); return d; }
+        }
+        return quesail::ui::buildTableDragMimeData(items, dragPrefix_, tableDnd_);
     }
-
     void startDrag(Qt::DropActions) override {
         auto *source = currentItem();
-        if (!source || selectedItems().size() != 1 || !canReorder_())
-            return;
-        auto *data = mimeData({source});
-        if (!data)
-            return;
-        auto *drag = new QDrag(this);
-        drag->setMimeData(data);
-        auto preview = visualItemRect(source).intersected(viewport()->rect());
-        preview.setWidth(qMin(preview.width(), 240));
-        if (!preview.isEmpty()) {
-            drag->setPixmap(viewport()->grab(preview));
-            drag->setHotSpot({8, preview.height() / 2});
+        if (selectedItems().size() == 1 && source && !dragKey(source).isEmpty() && canReorder_()) {
+            auto *data = mimeData({source});
+            if (!data) return;
+            auto *drag = new QDrag(this); drag->setMimeData(data);
+            auto preview = visualItemRect(source).intersected(viewport()->rect()); preview.setWidth(qMin(preview.width(), 240));
+            if (!preview.isEmpty()) { drag->setPixmap(viewport()->grab(preview)); drag->setHotSpot({8, preview.height() / 2}); }
+            drag->exec(Qt::MoveAction); clearDrop(); return;
         }
-        drag->exec(Qt::MoveAction);
-        clearDrop();
+        if (quesail::ui::tryStartTableDrag(this, dragPrefix_, tableDnd_)) clearDrop();
     }
-
     void dragEnterEvent(QDragEnterEvent *event) override {
         if (isOurDrag(event)) setMoveAccepted(event, true);
-        else if (fileDrop_ && quesail::ui::extractSupportedNavDropFiles(event->mimeData())) { event->setDropAction(Qt::CopyAction); event->accept(); }
+        else if (quesail::ui::isTableDragEvent(event, dragPrefix_, tableDnd_) || (fileDrop_ && quesail::ui::extractSupportedNavDropFiles(event->mimeData()))) { event->setDropAction(Qt::CopyAction); event->accept(); }
         else setMoveAccepted(event, false);
     }
     void dragMoveEvent(QDragMoveEvent *event) override {
+        QTreeWidgetItem *target = nullptr; bool ok = false; const auto pos = dropPoint(event);
+        if (quesail::ui::handleTableDragMove(this, event, pos, dragPrefix_, tableDnd_, &target, &ok)) {
+            if (target && quesail::ui::isTableHoverExpandableItem(target)) { if (hoverExpandIndex_ != indexFromItem(target)) { hoverExpandIndex_ = indexFromItem(target); hoverExpandTimer_.start(); } }
+            else { hoverExpandTimer_.stop(); hoverExpandIndex_ = QPersistentModelIndex{}; }
+            dropIntoGroup_ = ok; dropIndex_ = ok ? QPersistentModelIndex(indexFromItem(target)) : QPersistentModelIndex{};
+            if (hasAutoScroll() && (pos.y() < autoScrollMargin() || pos.y() >= viewport()->height() - autoScrollMargin())) startAutoScroll(); else stopAutoScroll();
+            viewport()->update(); return;
+        }
         QStringList files;
         if (!isOurDrag(event) && fileDrop_ && quesail::ui::extractSupportedNavDropFiles(event->mimeData(), &files)) {
-            auto *target = itemAt(dropPoint(event));
-            const bool ok = fileDrop_(target, files, false);
+            target = itemAt(pos); ok = fileDrop_(target, files, false);
             dropIntoGroup_ = ok; dropIndex_ = ok && target ? QPersistentModelIndex(indexFromItem(target)) : QPersistentModelIndex{};
             if (ok) { event->setDropAction(Qt::CopyAction); event->accept(); } else event->ignore();
             viewport()->update(); return;
         }
-        const auto drop = destination(event);
-        auto *marker = drop.anchor;
+        const auto drop = destination(event); auto *marker = drop.anchor;
         dropIntoGroup_ = drop.parent && !marker && drop.parent != invisibleRootItem();
         if (dropIntoGroup_) marker = drop.parent;
-        if (drop.parent && !marker) {
-            for (int i = topLevelItemCount() - 1; i >= 0; --i)
-                if (!topLevelItem(i)->isHidden()) { marker = topLevelItem(i); break; }
-        }
+        if (drop.parent && !marker) for (int i = topLevelItemCount() - 1; i >= 0; --i) if (!topLevelItem(i)->isHidden()) { marker = topLevelItem(i); break; }
         dropIndex_ = marker ? QPersistentModelIndex(indexFromItem(marker)) : QPersistentModelIndex{};
         dropAfter_ = drop.after || !drop.anchor;
-        const auto y = dropPoint(event).y();
-        if (isOurDrag(event) && hasAutoScroll() && (y < autoScrollMargin() || y >= viewport()->height() - autoScrollMargin())) startAutoScroll(); else stopAutoScroll();
+        if (isOurDrag(event) && hasAutoScroll() && (pos.y() < autoScrollMargin() || pos.y() >= viewport()->height() - autoScrollMargin())) startAutoScroll(); else stopAutoScroll();
         setMoveAccepted(event, drop.parent); viewport()->update();
     }
     void dragLeaveEvent(QDragLeaveEvent *event) override { clearDrop(); ObjectTree::dragLeaveEvent(event); }
     void dropEvent(QDropEvent *event) override {
+        const auto pos = dropPoint(event);
+        if (quesail::ui::isTableDragEvent(event, dragPrefix_, tableDnd_)) { clearDrop(); quesail::ui::handleTableDrop(this, event, pos, dragPrefix_, tableDnd_); return; }
         QStringList files;
         if (!isOurDrag(event) && fileDrop_ && quesail::ui::extractSupportedNavDropFiles(event->mimeData(), &files)) {
-            auto *target = itemAt(dropPoint(event)); clearDrop();
+            auto *target = itemAt(pos); clearDrop();
             if (fileDrop_(target, files, true)) { event->setDropAction(Qt::CopyAction); event->accept(); } else event->ignore();
             return;
         }
@@ -592,28 +591,23 @@ class NavigationTree final : public quesail::ui::ObjectTree {
     std::function<bool()> canReorder_;
     Reorder reorder_;
     FileDrop fileDrop_;
+    quesail::ui::TableDndCallbacks tableDnd_;
+    QTimer hoverExpandTimer_;
+    QPersistentModelIndex hoverExpandIndex_;
     QPersistentModelIndex dropIndex_;
     bool dropAfter_ = false;
     bool dropIntoGroup_ = false;
     bool adjustingSelection_ = false;
 
     QByteArray dragKey(const QTreeWidgetItem *item) const {
-        if (NavigationPane::isConnectionGroup(item))
-            return dragPrefix_ + 'g' +
-                   item->data(0, GroupRole).toString().toUtf8();
-        if (isConnectionRow(item))
-            return dragPrefix_ + 'c' +
-                   item->data(0, ProfileRole).toString().toUtf8();
+        if (NavigationPane::isConnectionGroup(item)) return dragPrefix_ + 'g' + item->data(0, GroupRole).toString().toUtf8();
+        if (isConnectionRow(item)) return dragPrefix_ + 'c' + item->data(0, ProfileRole).toString().toUtf8();
         return {};
     }
-
     bool isOurDrag(const QDropEvent *event) const {
         const auto key = dragKey(currentItem());
-        return !key.isEmpty() && canReorder_() &&
-               (event->possibleActions() & Qt::MoveAction) &&
-               event->mimeData()->data(mimeType_) == key;
+        return !key.isEmpty() && canReorder_() && (event->possibleActions() & Qt::MoveAction) && event->mimeData()->data(mimeType_) == key;
     }
-
     static QPoint dropPoint(const QDropEvent *event) {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
         return event->position().toPoint();
@@ -621,46 +615,26 @@ class NavigationTree final : public quesail::ui::ObjectTree {
         return event->pos();
 #endif
     }
-
     Destination destination(const QDropEvent *event) const {
-        if (!isOurDrag(event))
-            return {};
-        const auto pos = dropPoint(event);
-        const auto *source = currentItem();
-        auto *target = itemAt(pos);
-        const bool targetGroup = NavigationPane::isConnectionGroup(target);
-        auto *root = invisibleRootItem();
-        if (target == source)
-            return {};
-        if (NavigationPane::isConnectionGroup(source)) {
-            if (targetGroup)
-                return {root, target,
-                        pos.y() > visualItemRect(target).center().y()};
-            return {};
-        }
-        if (targetGroup)
-            return {target};
+        if (!isOurDrag(event)) return {};
+        const auto pos = dropPoint(event); const auto *source = currentItem(); auto *target = itemAt(pos);
+        const bool targetGroup = NavigationPane::isConnectionGroup(target); auto *root = invisibleRootItem();
+        if (target == source) return {};
+        if (NavigationPane::isConnectionGroup(source))
+            return targetGroup ? Destination{root, target, pos.y() > visualItemRect(target).center().y()} : Destination{};
+        if (targetGroup) return {target};
         if (isConnectionRow(target))
-            return {target->parent() ? target->parent() : root, target,
-                    pos.y() > visualItemRect(target).center().y()};
-        if (!target && viewport()->rect().contains(pos))
-            return {root};
+            return {target->parent() ? target->parent() : root, target, pos.y() > visualItemRect(target).center().y()};
+        if (!target && viewport()->rect().contains(pos)) return {root};
         return {};
     }
-
     static void setMoveAccepted(QDropEvent *event, bool accepted) {
-        if (accepted) {
-            event->setDropAction(Qt::MoveAction);
-            event->accept();
-        } else {
-            event->ignore();
-        }
+        if (accepted) { event->setDropAction(Qt::MoveAction); event->accept(); } else event->ignore();
     }
 
     void clearDrop() {
-        stopAutoScroll();
-        dropIndex_ = QPersistentModelIndex{};
-        viewport()->update();
+        hoverExpandTimer_.stop(); hoverExpandIndex_ = QPersistentModelIndex{};
+        stopAutoScroll(); dropIndex_ = QPersistentModelIndex{}; viewport()->update();
     }
 };
 
@@ -808,7 +782,12 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
               return quesail::ui::handleNavTreeFileDrop(this, profiles_, id, node, files, exec,
                   [this](const QString &pid, const quesail::CatalogNode &n, const QStringList &sqls) { QTimer::singleShot(0, this, [this, pid, n, sqls] { emit sqlFilesDropped(pid, n, sqls); }); },
                   [this](const quesail::ConnectionProfile &p, const quesail::CatalogNode &n, const QStringList &fs) { QTimer::singleShot(0, this, [this, p, n, fs, pid = p.id] { openDuckDbDropFileDialog(this, p, n, fs, [this, pid] { queueRefresh(pid); }); }); });
-          })),
+          },
+          quesail::ui::TableDndCallbacks{&profiles_, [this] { return !service_.busy() && !dialogOpen_ && !menuOpen_; },
+              [this](const quesail::TableCopySeed &seed) { QTimer::singleShot(0, this, [this, seed] { emit tablesDropped(seed); }); },
+              [this](const QString &pid, const quesail::CatalogNode &sc, const QStringList &ts) { emit copyTablesRequested(pid, sc, ts); },
+              [this](QTreeWidgetItem *t) { emit pasteTablesRequested(t); },
+              [this](QTreeWidgetItem *t) { if (t) { const auto n = t->data(0, CatalogRole).value<quesail::CatalogNode>(); if (n.kind == QLatin1String("connection")) openConnection(t); else if (!t->isExpanded()) { t->setExpanded(true); requestLoad(t); } } }})),
       search_(new quesail::ui::TextInput(this)),
       metadataPath_(std::move(metadataPath)), cachedResults_(new QWidget(this)),
       cachedResultsTitle_(new QLabel("正在搜索元数据缓存…", cachedResults_)),

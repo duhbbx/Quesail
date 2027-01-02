@@ -295,6 +295,12 @@ qint64 streamSingleTable(Database &sourceDb,
     const QString srcRef = qualifyObject(request.sourceScopeName(), tbl.name, srcKind);
     const QString dstTable = resolveTargetTableName(request.scope, tbl.name);
     const QString dstRef = qualifyObject(request.targetScopeName(), dstTable, dstKind);
+    if (request.options.truncateTargetBeforeDataCopy) {
+        try {
+            targetDb.execute(QStringLiteral("DELETE FROM %1").arg(dstRef), execLimits(), cancel);
+        } catch (...) {
+        }
+    }
     return streamQualifiedTableRows(sourceDb, targetDb, srcKind, dstKind, srcRef, dstRef,
                                     tbl, batchSize, cancel, onRowsChunk);
 }
@@ -356,21 +362,23 @@ DatabaseCloneReport executeCrossConnectionStreamClone(const DatabaseCloneRequest
 
     auto targetAdminDb = connectDatabase(targetBootstrap);
     const bool dstExists = queryScopeExistsOnDb(*targetAdminDb, kind, request.targetDatabase, request.targetSchema, request.isSchemaScope, task.cancel);
-    if (dstExists && request.conflictPolicy == DatabaseCloneConflictPolicy::Abort &&
-        request.mode != DatabaseCloneMode::DataOnly) {
-        recordItem(report, DatabaseCloneObjectKind::DatabaseOrSchema, dstScope,
-                   DatabaseCloneItemStatus::Failed, 0, 0,
-                   trText("目标已存在，已按策略中止：%1").arg(dstScope));
-        return report;
-    }
-    if (!dstExists && request.mode == DatabaseCloneMode::DataOnly) {
-        recordItem(report, DatabaseCloneObjectKind::DatabaseOrSchema, dstScope,
-                   DatabaseCloneItemStatus::Failed, 0, 0,
-                   trText("「仅数据」模式要求目标已存在：%1").arg(dstScope));
-        return report;
+    if (!request.options.preserveTargetScopeOnDrop) {
+        if (dstExists && request.conflictPolicy == DatabaseCloneConflictPolicy::Abort &&
+            request.mode != DatabaseCloneMode::DataOnly) {
+            recordItem(report, DatabaseCloneObjectKind::DatabaseOrSchema, dstScope,
+                       DatabaseCloneItemStatus::Failed, 0, 0,
+                       trText("目标已存在，已按策略中止：%1").arg(dstScope));
+            return report;
+        }
+        if (!dstExists && request.mode == DatabaseCloneMode::DataOnly) {
+            recordItem(report, DatabaseCloneObjectKind::DatabaseOrSchema, dstScope,
+                       DatabaseCloneItemStatus::Failed, 0, 0,
+                       trText("「仅数据」模式要求目标已存在：%1").arg(dstScope));
+            return report;
+        }
     }
 
-    if (request.mode != DatabaseCloneMode::DataOnly) {
+    if (request.mode != DatabaseCloneMode::DataOnly && !request.options.preserveTargetScopeOnDrop) {
         if (dstExists && request.conflictPolicy == DatabaseCloneConflictPolicy::DropAndRecreate) {
             if (fam == CloneFamily::MySql || fam == CloneFamily::AnalyticalMySql || fam == CloneFamily::ClickHouse) {
                 targetAdminDb->execute(QStringLiteral("DROP DATABASE IF EXISTS %1").arg(quoteIdent(dstScope, kind)), execLimits(), task.cancel);
@@ -397,6 +405,28 @@ DatabaseCloneReport executeCrossConnectionStreamClone(const DatabaseCloneRequest
 
     const auto dstProf = scopedProfile(request.target, request.targetDatabase, request.targetSchema, request.isSchemaScope);
     auto targetDb = connectDatabase(dstProf);
+
+    if (request.mode != DatabaseCloneMode::DataOnly &&
+        request.options.preserveTargetScopeOnDrop &&
+        request.conflictPolicy == DatabaseCloneConflictPolicy::DropAndRecreate) {
+        toggleForeignKeyChecks(*targetDb, kind, false, task.cancel);
+        for (int i = int(bundle.tables.size()) - 1; i >= 0; --i) {
+            throwIfCancelled(task.cancel);
+            const auto &tbl = bundle.tables[i];
+            if (!shouldIncludeObjectKey(request, DatabaseCloneObjectKind::Table, tbl.name))
+                continue;
+            const QString dstTable = resolveTargetTableName(request.scope, tbl.name);
+            const QString dstRef = qualifyObject(dstScope, dstTable, kind);
+            try {
+                const QString dropSql = (fam == CloneFamily::Postgres)
+                    ? QStringLiteral("DROP TABLE IF EXISTS %1 CASCADE").arg(dstRef)
+                    : QStringLiteral("DROP TABLE IF EXISTS %1").arg(dstRef);
+                targetDb->execute(dropSql, execLimits(), task.cancel);
+            } catch (...) {
+            }
+        }
+        toggleForeignKeyChecks(*targetDb, kind, true, cancellation());
+    }
 
     // Stage 2: pre-table partition objects, types, sequences, table skeletons
     QVector<QPair<QString, QString>> deferredFks;

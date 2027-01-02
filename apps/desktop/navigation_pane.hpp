@@ -3,6 +3,7 @@
 #include "application_settings.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/query_snippets.hpp"
+#include "quesail/table_drag_copy.hpp"
 #include <QHash>
 #include <QJsonObject>
 #include <QList>
@@ -205,6 +206,9 @@ class NavigationPane final : public QWidget {
                        const quesail::CatalogResult &result);
     void databaseOpened(const QString &id, const quesail::CatalogNode &node);
     void sqlFilesDropped(const QString &profileId, const quesail::CatalogNode &node, const QStringList &files);
+    void tablesDropped(const quesail::TableCopySeed &seed);
+    void copyTablesRequested(const QString &profileId, const quesail::CatalogNode &scope, const QStringList &tables);
+    void pasteTablesRequested(QTreeWidgetItem *targetItem);
     void statusChanged(const QString &message);
     void newLocalDatabaseRequested();
     void closeGroupConnectionsRequested(const QString &groupId);

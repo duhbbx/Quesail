@@ -208,6 +208,8 @@ QString buildCreateTableFromColumnsFallback(Database &db,
                                             QStringList *insertColsOut,
                                             bool *hasIdentityOut);
 
+QString extractForeignKeyReferencedTable(const QString &fkSql, DatabaseKind kind);
+
 void executeDeferredForeignKeys(Database &targetDb,
                                 const DatabaseCloneRequest &request,
                                 const QVector<QPair<QString, QString>> &fks,

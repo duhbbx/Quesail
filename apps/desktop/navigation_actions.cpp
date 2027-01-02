@@ -19,6 +19,7 @@
 #include "database_job.hpp"
 #include "metadata_controller.hpp"
 #include "navigation_pane.hpp"
+#include "navigation_table_dnd.hpp"
 #include "quesail/node_actions.hpp"
 #include "quesail/extended_objects.hpp"
 #include "quesail/mysql_event_design.hpp"
@@ -2770,31 +2771,14 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::CopyTableReference:
-      menu.addAction("复制", this, [this, actionNode, id] {
-        auto *mime = new QMimeData;
-        QJsonObject reference{{"profile", id},
-                              {"database", actionNode.database},
-                              {"schema", actionNode.schema},
-                              {"table", actionNode.object}};
-        mime->setData("application/x-quesail-table",
-                      QJsonDocument(reference).toJson(QJsonDocument::Compact));
-        mime->setText(actionNode.object);
-        QApplication::clipboard()->setMimeData(mime);
+      menu.addAction("复制", this, [actionNode, id] {
+        quesail::ui::copyTableReferenceToClipboard(id, actionNode.database, actionNode.schema, QStringList{actionNode.object});
       });
       break;
     case A::PasteTable: {
-      auto *mime = QApplication::clipboard()->mimeData();
-      auto reference = mime ? QJsonDocument::fromJson(
-                                  mime->data("application/x-quesail-table"))
-                                  .object()
-                            : QJsonObject{};
-      auto *paste =
-          menu.addAction("粘贴", this, [this, item] { pasteTable(item); });
-      paste->setEnabled(
-          idle && !readOnly && reference["profile"].toString() == id &&
-          reference["database"].toString() == actionNode.database &&
-          reference["schema"].toString() == actionNode.schema &&
-          quesail::supportsTableAction(driver, quesail::TableAction::CopyData));
+      auto *paste = menu.addAction("粘贴", this, [this, item] { pasteTable(item); });
+      paste->setEnabled(idle && !readOnly && quesail::ui::hasClipboardTablePayload() &&
+                        quesail::canUseTableDragCopyTarget(driver) && !quesail::isSystemCatalogNode(driver, actionNode));
       break;
     }
     }

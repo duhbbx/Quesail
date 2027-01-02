@@ -356,6 +356,7 @@ QVector<NodeAction> buildSqlNamespaceActions(DatabaseKind d,
     pushSeparator(actions);
 
     // Section 4: Refresh & Inspect
+    if (sqlNavigationCapabilities(d).canPasteTable) actions << A::PasteTable;
     actions << A::Refresh << A::CopyName;
     return actions;
 }

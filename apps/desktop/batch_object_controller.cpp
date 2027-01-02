@@ -11,6 +11,7 @@
 #include "export_paths.hpp"
 #include "message_dialog.hpp"
 #include "navigation_pane.hpp"
+#include "navigation_table_dnd.hpp"
 #include "quesail/database_tools.hpp"
 #include "quesail/dump_config.hpp"
 #include "object_dialogs.hpp"
@@ -231,6 +232,24 @@ void MainWindow::populateBatchObjectMenu(QMenu* menu, const QString& id, const Q
         }
         generate->setEnabled(!service_.busy() && !generate->isEmpty());
         exportMenu->setEnabled(!service_.busy() && !exportMenu->isEmpty());
+        if (kind == QLatin1String("table") && quesail::canUseTableDragCopySource(driver)) {
+            QStringList tableNames;
+            for (const auto &entry : nodes) {
+                const QString t = entry.object.trimmed().isEmpty() ? entry.name.trimmed() : entry.object.trimmed();
+                if (!t.isEmpty())
+                    tableNames.push_back(t);
+            }
+            if (!tableNames.isEmpty()) {
+                quesail::ui::addIconAction(*menu, quesail::ui::QuickActionIcon::Copy,
+                                           QStringLiteral("复制"), this,
+                                           [this, id, db = nodes.front().database, sc = nodes.front().schema, tableNames] {
+                                               quesail::ui::copyTableReferenceToClipboard(id, db, sc, tableNames);
+                                               if (status_)
+                                                   status_->setText(quesail::trText(QStringLiteral("已复制 %1 张表，可在目标库粘贴")).arg(int(tableNames.size())));
+                                           })
+                    ->setObjectName(QStringLiteral("contextBatchCopyTables"));
+            }
+        }
     }
     QVector<quesail::CatalogNode> compilable;
     QVector<quesail::CatalogNode> invalidCompilable;

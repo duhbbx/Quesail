@@ -146,6 +146,10 @@ quesail_add_core_test(quesail-namespace-rename-live-tests quesail-namespace-rena
 quesail_add_desktop_test(quesail-database-clone-ui-tests quesail-database-clone-ui
     SOURCES tests/database_clone_ui_test.cpp
     PCH)
+quesail_add_desktop_test(quesail-table-drag-copy-tests quesail-table-drag-copy
+    SOURCES tests/table_drag_copy_test.cpp
+    LIBS SQLite::SQLite3
+    PCH)
 quesail_add_core_test(quesail-db-monitor-tests quesail-db-monitor SOURCES tests/db_monitor_test.cpp)
 quesail_add_core_test(quesail-cassandra-deep-tests quesail-cassandra-deep SOURCES tests/cassandra_deep_test.cpp)
 quesail_add_core_test(quesail-cassandra-dba-tests quesail-cassandra-dba SOURCES tests/cassandra_dba_test.cpp)

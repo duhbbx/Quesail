@@ -796,6 +796,12 @@ DatabaseCloneReport executePostgresDatabaseClone(const DatabaseCloneRequest &req
                 QElapsedTimer t;
                 t.start();
                 try {
+                    if (request.options.truncateTargetBeforeDataCopy) {
+                        try {
+                            tDb->execute(QStringLiteral("DELETE FROM %1").arg(dstRef), execLimits(), task.cancel);
+                        } catch (...) {
+                        }
+                    }
                     const qint64 rows = streamQualifiedTableRows(
                         *sDb, *tDb, srcKind, dstKind, srcRef, dstRef, item.tbl,
                         request.options.batchSize, task.cancel,

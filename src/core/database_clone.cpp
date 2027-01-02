@@ -624,7 +624,8 @@ DatabaseClonePlan planDatabaseClone(const DatabaseCloneRequest &request) {
     if (plan.sameConnection &&
         request.sourceDatabase.trimmed().compare(request.targetDatabase.trimmed(), Qt::CaseInsensitive) == 0 &&
         request.sourceSchema.trimmed().compare(request.targetSchema.trimmed(), Qt::CaseInsensitive) == 0 &&
-        srcScope.compare(dstScope, Qt::CaseInsensitive) == 0) {
+        srcScope.compare(dstScope, Qt::CaseInsensitive) == 0 &&
+        !(request.options.preserveTargetScopeOnDrop && !request.scope.tableRenames.isEmpty())) {
         plan.error = trText("源与目标位置完全相同，请指定不同的目标连接、数据库或 Schema。");
         return plan;
     }

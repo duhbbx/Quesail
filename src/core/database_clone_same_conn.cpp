@@ -503,18 +503,20 @@ DatabaseCloneReport executeSameConnectionSqlClone(const DatabaseCloneRequest &re
     // Stage 1: inspect source & target existence
     progress.setStage(1, stageCount, trText("扫描源库对象与元数据"), 0, 1, TaskUnit::Items, 0, TaskUnit::Rows, true);
     const bool dstExists = queryScopeExistsOnDb(*db, kind, request.targetDatabase, request.targetSchema, request.isSchemaScope, task.cancel);
-    if (dstExists && request.conflictPolicy == DatabaseCloneConflictPolicy::Abort &&
-        request.mode != DatabaseCloneMode::DataOnly) {
-        recordItem(report, DatabaseCloneObjectKind::DatabaseOrSchema, dstScope,
-                   DatabaseCloneItemStatus::Failed, 0, 0,
-                   trText("目标已存在，已按策略中止：%1").arg(dstScope));
-        return report;
-    }
-    if (!dstExists && request.mode == DatabaseCloneMode::DataOnly) {
-        recordItem(report, DatabaseCloneObjectKind::DatabaseOrSchema, dstScope,
-                   DatabaseCloneItemStatus::Failed, 0, 0,
-                   trText("「仅数据」模式要求目标已存在：%1").arg(dstScope));
-        return report;
+    if (!request.options.preserveTargetScopeOnDrop) {
+        if (dstExists && request.conflictPolicy == DatabaseCloneConflictPolicy::Abort &&
+            request.mode != DatabaseCloneMode::DataOnly) {
+            recordItem(report, DatabaseCloneObjectKind::DatabaseOrSchema, dstScope,
+                       DatabaseCloneItemStatus::Failed, 0, 0,
+                       trText("目标已存在，已按策略中止：%1").arg(dstScope));
+            return report;
+        }
+        if (!dstExists && request.mode == DatabaseCloneMode::DataOnly) {
+            recordItem(report, DatabaseCloneObjectKind::DatabaseOrSchema, dstScope,
+                       DatabaseCloneItemStatus::Failed, 0, 0,
+                       trText("「仅数据」模式要求目标已存在：%1").arg(dstScope));
+            return report;
+        }
     }
 
     const auto bundle = inspectSourceBundle(*db, request, task.cancel,
@@ -524,8 +526,8 @@ DatabaseCloneReport executeSameConnectionSqlClone(const DatabaseCloneRequest &re
                                                                   done, tot, TaskUnit::Items);
                                             });
 
-    // Drop & recreate target scope if requested.
-    if (request.mode != DatabaseCloneMode::DataOnly) {
+    // Drop & recreate target scope if requested (never drop scope for table-level drag-drop copy).
+    if (request.mode != DatabaseCloneMode::DataOnly && !request.options.preserveTargetScopeOnDrop) {
         if (dstExists && request.conflictPolicy == DatabaseCloneConflictPolicy::DropAndRecreate) {
             if (fam == CloneFamily::MySql || fam == CloneFamily::AnalyticalMySql || fam == CloneFamily::ClickHouse) {
                 db->execute(QStringLiteral("DROP DATABASE IF EXISTS %1").arg(quoteIdent(dstScope, kind)), execLimits(), task.cancel);
@@ -550,6 +552,26 @@ DatabaseCloneReport executeSameConnectionSqlClone(const DatabaseCloneRequest &re
                 }
             }
         }
+    } else if (request.mode != DatabaseCloneMode::DataOnly &&
+               request.options.preserveTargetScopeOnDrop &&
+               request.conflictPolicy == DatabaseCloneConflictPolicy::DropAndRecreate) {
+        toggleForeignKeyChecks(*db, kind, false, task.cancel);
+        for (int i = int(bundle.tables.size()) - 1; i >= 0; --i) {
+            throwIfCancelled(task.cancel);
+            const auto &tbl = bundle.tables[i];
+            if (!shouldIncludeObjectKey(request, DatabaseCloneObjectKind::Table, tbl.name))
+                continue;
+            const QString dstTable = resolveTargetTableName(request.scope, tbl.name);
+            const QString dstRef = qualifyObject(dstScope, dstTable, kind);
+            try {
+                const QString dropSql = (fam == CloneFamily::Postgres)
+                    ? QStringLiteral("DROP TABLE IF EXISTS %1 CASCADE").arg(dstRef)
+                    : QStringLiteral("DROP TABLE IF EXISTS %1").arg(dstRef);
+                db->execute(dropSql, execLimits(), task.cancel);
+            } catch (...) {
+            }
+        }
+        toggleForeignKeyChecks(*db, kind, true, cancellation());
     }
 
     // Create pre-table partition objects (SQL Server PF/PS), custom types & sequences first
@@ -708,6 +730,12 @@ DatabaseCloneReport executeSameConnectionSqlClone(const DatabaseCloneRequest &re
                     : QStringLiteral("INSERT INTO %1 (%2) SELECT %2 FROM %3").arg(dstRef, colExpr, srcRef);
 
             try {
+                if (request.options.truncateTargetBeforeDataCopy) {
+                    try {
+                        db->execute(QStringLiteral("DELETE FROM %1").arg(dstRef), execLimits(), task.cancel);
+                    } catch (...) {
+                    }
+                }
                 if (fam == CloneFamily::SqlServer && tbl.hasIdentityColumn)
                     db->execute(QStringLiteral("SET IDENTITY_INSERT %1 ON").arg(dstRef), execLimits(), task.cancel);
                 const auto res = db->execute(insertSql, execLimits(), task.cancel);

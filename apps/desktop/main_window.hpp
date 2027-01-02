@@ -23,6 +23,7 @@ enum class Db2MqtAction;
 enum class CqlTableAction;
 enum class DriverPackage;
 struct PiiMaskingConfig;
+struct TableCopySeed;
 }
 class ApplicationHelp;
 class AiAssistant;
@@ -557,6 +558,8 @@ class MainWindow final : public QMainWindow {
     void tableTaskDialog(const QString &id, quesail::CatalogNode, quesail::TableAction,
                          const QString &option = {}, bool withData = true, bool cascade = false);
     void pasteTable(QTreeWidgetItem *);
+    void installTableCopyWiring();
+    void openTableCopyDialog(const quesail::TableCopySeed &seed);
     int addWorkspaceTab(WorkspacePane *, const QString &, const QIcon &icon = {});
     int addTranslatedWorkspaceTab(WorkspacePane *, const QString &, const QIcon &icon = {});
     QVector<QPointer<WorkspacePane>> pendingCloseTabs_;

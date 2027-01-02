@@ -26,6 +26,7 @@ set(quesail_migration_sources
     src/core/migration_task.cpp
     src/core/migration_rollback.cpp
     src/core/migration_runtime.cpp
+    src/core/table_drag_copy.cpp
 )
 
 add_library(quesail_migration STATIC ${quesail_migration_sources})

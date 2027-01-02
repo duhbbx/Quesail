@@ -945,26 +945,6 @@ void MainWindow::tableTaskDialog(const QString &id, quesail::CatalogNode node,
     }
     status_->setText(dialog.outcome().report);
 }
-void MainWindow::pasteTable(QTreeWidgetItem *item) {
-    if (!item || service_.busy())
-        return;
-    auto *mime = QApplication::clipboard()->mimeData();
-    if (!mime)
-        return;
-    auto ref =
-        QJsonDocument::fromJson(mime->data("application/x-quesail-table"))
-            .object();
-    auto target = item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
-    const auto id = item->data(0, Qt::UserRole).toString();
-    if (ref["profile"].toString() != id ||
-        ref["database"].toString() != target.database ||
-        ref["schema"].toString() != target.schema)
-        return;
-    auto source = target;
-    source.kind = "table";
-    source.name = source.object = ref["table"].toString();
-    tableTaskDialog(id, std::move(source), quesail::TableAction::CopyData);
-}
 
 void MainWindow::exportCurrent() {
     if (auto *pane = dynamic_cast<DataPane *>(tabs_->currentWidget())) {
