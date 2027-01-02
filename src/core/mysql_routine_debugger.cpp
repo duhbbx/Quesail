@@ -1,4 +1,5 @@
 #include "mysql_routine_debugger.hpp"
+#include "quesail/debug_why_not.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/json_integer.hpp"
 #include "quesail/database_sql.hpp"
@@ -28,6 +29,10 @@ constexpr int maxValueBytes = 128;
 constexpr int maxEventBytes = 16 * 1024;
 constexpr int maxTraceSteps = 500;
 constexpr qint64 maxTraceBytes = 4 * 1024 * 1024;
+constexpr int maxPeekRows = 50;
+constexpr int maxPeekSqlBytes = 4096;
+constexpr int maxPeekOutputBytes = 32768;
+constexpr int maxPeekWaitMs = 10000;
 constexpr int maxRunMilliseconds = 60000;
 
 [[noreturn]] void fail(const QString &message) {
@@ -475,6 +480,49 @@ class Instrumentation {
     }
 };
 
+QString validateMySqlPeekSql(const QString &raw) {
+    const QString sql = raw.trimmed();
+    if (sql.isEmpty())
+        fail("请输入只读 SELECT 查询语句。");
+    if (sql.toUtf8().size() > maxPeekSqlBytes)
+        fail("透视查询超过 4 KB 上限。");
+    static const QSet<QString> forbidden = {
+        QStringLiteral("INSERT"), QStringLiteral("UPDATE"), QStringLiteral("DELETE"),
+        QStringLiteral("REPLACE"), QStringLiteral("DROP"), QStringLiteral("ALTER"),
+        QStringLiteral("CREATE"), QStringLiteral("TRUNCATE"), QStringLiteral("CALL"),
+        QStringLiteral("DO"), QStringLiteral("SET"), QStringLiteral("INTO"),
+        QStringLiteral("OUTFILE"), QStringLiteral("DUMPFILE"), QStringLiteral("LOCK"),
+        QStringLiteral("SLEEP"), QStringLiteral("FOR")};
+    const QByteArray bytes = sql.toUtf8();
+    const std::string src(bytes.constData(), static_cast<std::size_t>(bytes.size()));
+    const auto lexed = sql::lex(src, sql::Dialect::MySQL);
+    if (!lexed.diagnostics.empty() || lexed.tokens.empty())
+        fail("透视查询词法无效。");
+    bool checkedHead = false;
+    for (const auto &tok : lexed.tokens) {
+        const QString spelling =
+            QString::fromUtf8(bytes.constData() + static_cast<int>(tok.begin),
+                              static_cast<int>(tok.end - tok.begin));
+        if (tok.kind == sql::TokenKind::Comment)
+            fail("透视查询不允许包含注释。");
+        if (spelling == QLatin1String(";"))
+            fail("透视查询只允许单条语句，请勿包含分号。");
+        if (spelling.toCaseFolded().startsWith(QLatin1String("@nd_dbg_")))
+            fail("透视查询不允许访问保留前缀 @nd_dbg_。");
+        const QString upper = spelling.toUpper();
+        if (!checkedHead) {
+            checkedHead = true;
+            if (tok.kind != sql::TokenKind::Word ||
+                (upper != QLatin1String("SELECT") && upper != QLatin1String("WITH"))) {
+                fail("透视查询仅允许只读 SELECT 或 WITH 查询。");
+            }
+        }
+        if (tok.kind == sql::TokenKind::Word && forbidden.contains(upper))
+            fail(quesail::trText(QStringLiteral("透视查询不允许使用关键字 %1。")).arg(spelling));
+    }
+    return sql;
+}
+
 QString helperSql(const QString &name, const QString &mailbox) {
     // NOW() can be fixed for the duration of CALL. Counting quiet polls
     // against a heartbeat serial also works on servers with sysdate-is-now.
@@ -486,7 +534,10 @@ QString helperSql(const QString &name, const QString &mailbox) {
            "  DECLARE seen BIGINT DEFAULT -1;\n"
            "  DECLARE pulse BIGINT;\n"
            "  DECLARE quiet_checks INT DEFAULT 0;\n"
-           "  DECLARE released, end_run, in_step BOOLEAN DEFAULT FALSE;\n"
+           "  DECLARE released, end_run, in_step, want_peek, peek_failed BOOLEAN DEFAULT FALSE;\n"
+           "  DECLARE p_seq BIGINT DEFAULT 0;\n"
+           "  DECLARE p_sql VARBINARY(4096);\n"
+           "  DECLARE peek_msg VARCHAR(1024) DEFAULT '';\n"
            "  DECLARE now_ts DATETIME(6) DEFAULT SYSDATE(6);\n"
            "  DECLARE cur_hits INT DEFAULT 0;\n"
            "  DECLARE prev_hits INT DEFAULT 0;\n"
@@ -509,10 +560,27 @@ QString helperSql(const QString &name, const QString &mailbox) {
            mailbox +
            " SET event_id=event_id+1, point=point_no, payload=snapshot_bytes;\n"
            "  debug_wait: LOOP\n"
-           "    SELECT heartbeat, acknowledged=event_id, stopped INTO pulse, "
-           "released, end_run FROM " +
+           "    SELECT heartbeat, acknowledged=event_id, stopped, peek_seq>peek_ack, peek_seq, peek_sql "
+           "INTO pulse, released, end_run, want_peek, p_seq, p_sql FROM " +
            mailbox +
            ";\n"
+           "    IF want_peek THEN\n"
+           "      SET peek_failed = FALSE, peek_msg = '', @nd_dbg_peek_out = NULL;\n"
+           "      BEGIN\n"
+           "        DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN\n"
+           "          GET DIAGNOSTICS CONDITION 1 peek_msg = MESSAGE_TEXT;\n"
+           "          SET peek_failed = TRUE;\n"
+           "        END;\n"
+           "        SET @nd_dbg_peek_sql = CONVERT(p_sql USING utf8mb4);\n"
+           "        PREPARE nd_dbg_pk FROM @nd_dbg_peek_sql;\n"
+           "        EXECUTE nd_dbg_pk;\n"
+           "        DEALLOCATE PREPARE nd_dbg_pk;\n"
+           "      END;\n"
+           "      UPDATE " + mailbox +
+           " SET peek_ack=p_seq, peek_out=IF(peek_failed, NULL, LEFT(CAST(@nd_dbg_peek_out AS BINARY), 32768)), "
+           "peek_err=IF(peek_failed, LEFT(CAST(peek_msg AS BINARY), 1024), NULL);\n"
+           "      SET quiet_checks = 0;\n"
+           "    END IF;\n"
            "    IF released OR end_run OR quiet_checks>=2250 THEN LEAVE "
            "debug_wait; END IF;\n"
            "    SET quiet_checks=IF(pulse=seen, quiet_checks+1, 0), "
@@ -561,6 +629,7 @@ struct MySqlRoutineDebugger::Impl {
     QString copy, hook, mailbox, serverUuid;
     bool ready = false, hasMailbox = false, hasHook = false, hasCopy = false;
     qlonglong event = 0;
+    qlonglong peekSeq = 0;
     unsigned long long targetId = 0;
     Cancellation targetCancel;
     std::thread target;
@@ -899,6 +968,7 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
     d.breakpoints = std::move(points);
     d.targetCancel = targetCancel;
     d.event = 0;
+    d.peekSeq = 0;
     try {
         if (start.inContext || !start.definition.exists || !isRoutineObject(start.definition.node.kind))
             fail("请选择已保存的 MySQL 例程进行测试副本调试。");
@@ -943,7 +1013,10 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
                     "event_id BIGINT NOT NULL, acknowledged BIGINT NOT NULL, point "
                     "INT NOT NULL, "
                     "payload VARBINARY(16384), stopped TINYINT NOT NULL, heartbeat "
-                    "BIGINT NOT NULL, step_mode TINYINT NOT NULL DEFAULT 0"
+                    "BIGINT NOT NULL, step_mode TINYINT NOT NULL DEFAULT 0, "
+                    "peek_seq BIGINT NOT NULL DEFAULT 0, peek_ack BIGINT NOT NULL DEFAULT 0, "
+                    "peek_sql VARBINARY(4096), peek_out VARBINARY(32768), "
+                    "peek_err VARBINARY(1024)"
                     ") ENGINE=MEMORY",
                 cancel);
             d.hasMailbox = true;
@@ -951,7 +1024,7 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
                 QStringLiteral("INSERT INTO ") + d.mailbox +
                     QStringLiteral(" VALUES (0,0,0,NULL,0,0,") +
                     (hasEnabledBreakpoint ? QStringLiteral("0") : QStringLiteral("1")) +
-                    QStringLiteral(")"),
+                    QStringLiteral(",0,0,NULL,NULL,NULL)"),
                 cancel);
             run(*d.control, helperSql(d.hook, d.mailbox), cancel);
         }
@@ -1164,16 +1237,92 @@ DebugSnapshot MySqlRoutineDebugger::heartbeat() {
         return d.failure(QString::fromUtf8(e.what()));
     }
 }
-QString recordHelperSql(const QString &name, const QString &mailbox) {
-    return "CREATE PROCEDURE " + name +
-           "(IN point_no INT, IN snapshot_bytes VARBINARY(16384)) SQL SECURITY "
-           "INVOKER\n"
-           "BEGIN\n"
-           "  IF (SELECT COUNT(*) FROM " + mailbox + ") < " +
-           QString::number(maxTraceSteps) + " THEN\n"
-           "    INSERT INTO " + mailbox +
-           " (point, payload) VALUES (point_no, snapshot_bytes);\n"
-           "  END IF;\n"
-           "END";
+
+QueryResult MySqlRoutineDebugger::peekQuery(const QString &sql,
+                                            const Cancellation &cancel) {
+    auto &d = *impl_;
+    QueryResult out;
+    if (d.snapshot.state != DebugState::Paused || !d.control || !d.hasMailbox) {
+        out.error = quesail::trText(QStringLiteral("只有暂停中的 MySQL 调试会话支持透视未提交事务数据。"));
+        return out;
+    }
+    try {
+        const QString clean = validateMySqlPeekSql(sql);
+        const QString substituted =
+            substituteDebugVariablesInSql(clean, d.snapshot.variables, d.profile.driver);
+        const auto meta = run(
+            *d.control,
+            QStringLiteral("SELECT * FROM (") + substituted + QStringLiteral(") _q_pk_meta LIMIT 0"),
+            cancel, {1, 16384, 4096});
+        if (meta.columns.isEmpty()) {
+            out.error = quesail::trText(QStringLiteral("未能获取透视查询列信息。"));
+            return out;
+        }
+        out.columns = meta.columns;
+        QStringList exprs;
+        for (const auto &col : meta.columns)
+            exprs << QStringLiteral("CAST(") + quote(col) + QStringLiteral(" AS CHAR(512))");
+        const QString packedSql =
+            QStringLiteral("SELECT COALESCE(CAST(JSON_ARRAYAGG(JSON_ARRAY(") +
+            exprs.join(QLatin1Char(',')) +
+            QStringLiteral(")) AS CHAR(32768)), '[]') INTO @nd_dbg_peek_out FROM (SELECT * FROM (") +
+            substituted + QStringLiteral(") _q_pk_in LIMIT ") +
+            QString::number(maxPeekRows) + QStringLiteral(") _q_pk_lim");
+        const QByteArray sqlBytes = packedSql.toUtf8();
+        if (sqlBytes.size() > maxPeekSqlBytes)
+            fail("生成的透视 SQL 超过 4 KB 上限，请减少查询列数。");
+
+        const qlonglong seq = ++d.peekSeq;
+        run(*d.control,
+            QStringLiteral("UPDATE ") + d.mailbox +
+                QStringLiteral(" SET peek_seq=") + QString::number(seq) +
+                QStringLiteral(", peek_sql=X'") + QString::fromLatin1(sqlBytes.toHex()) +
+                QStringLiteral("', heartbeat=heartbeat+1"),
+            cancel);
+
+        QElapsedTimer timer;
+        timer.start();
+        while (!cancel->load() && timer.elapsed() < maxPeekWaitMs) {
+            const auto poll = run(
+                *d.control,
+                QStringLiteral("SELECT peek_ack, peek_out, peek_err FROM ") + d.mailbox,
+                cancel, {1, maxPeekOutputBytes + 4096, maxPeekOutputBytes});
+            const auto row = firstRow(poll);
+            if (row.value(0).toLongLong() >= seq) {
+                const QVariant errVar = row.value(2);
+                if (errVar.isValid() && !errVar.isNull()) {
+                    const QString errMsg = errVar.userType() == QMetaType::QByteArray
+                                               ? QString::fromUtf8(errVar.toByteArray())
+                                               : errVar.toString();
+                    if (!errMsg.isEmpty()) {
+                        out.error = errMsg;
+                        return out;
+                    }
+                }
+                const QVariant outVar = row.value(1);
+                const QByteArray jsonBytes =
+                    outVar.userType() == QMetaType::QByteArray
+                        ? outVar.toByteArray()
+                        : outVar.toString().toUtf8();
+                const auto doc = QJsonDocument::fromJson(jsonBytes);
+                if (doc.isArray()) {
+                    for (const auto &rowVal : doc.array()) {
+                        QVector<QVariant> rowCells;
+                        for (const auto &cellVal : rowVal.toArray())
+                            rowCells.push_back(cellVal.isNull() ? QVariant{} : cellVal.toVariant());
+                        out.rows.push_back(std::move(rowCells));
+                    }
+                }
+                return out;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+        out.error = cancel->load()
+                        ? quesail::trText(QStringLiteral("透视查询已取消。"))
+                        : quesail::trText(QStringLiteral("透视查询等待目标会话响应超时。"));
+    } catch (const std::exception &e) {
+        out.error = QString::fromUtf8(e.what());
+    }
+    return out;
 }
 } // namespace quesail

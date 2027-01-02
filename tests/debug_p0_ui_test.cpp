@@ -1,5 +1,6 @@
 #include "debug_pane.hpp"
 #include "debug_timeline_bar.hpp"
+#include "debug_why_not_panel.hpp"
 #include "editor.hpp"
 #include "editor_debug_overlay.hpp"
 #include "quesail/debugger.hpp"
@@ -204,6 +205,36 @@ class DebugP0UiTest final : public QObject {
             }
         }
         QVERIFY(foundBpView);
+    }
+
+    void variableSliceOverlayAndDiagnosticsPanelRenderCleanly() {
+        SqlEditor editor;
+        editor.setPlainText(
+            QStringLiteral("BEGIN\n  SET v_tier = 'A';\n  RETURN v_tier;\nEND"));
+        editor.setDebugVariableSlice(QStringLiteral("v_tier"), {2}, {3});
+        auto *overlay = editor.debugOverlay();
+        QVERIFY(overlay != nullptr);
+        QCOMPARE(overlay->slicedVariable(), QStringLiteral("v_tier"));
+        QVERIFY(overlay->sliceWriteLines().contains(2));
+        QVERIFY(overlay->sliceReadLines().contains(3));
+        editor.clearDebugVariableSlice();
+        QVERIFY(overlay->slicedVariable().isEmpty());
+
+        DebugDiagnosticsPanel panel;
+        WhyNotReport report;
+        report.summary = QStringLiteral("定位到过滤归零条件：dept_id = 999");
+        report.steps.push_back({QStringLiteral("基础表 employees"), {}, {}, 100, 0, false});
+        report.steps.push_back({QStringLiteral("dept_id = 999"), {}, {}, 0, 100, true});
+        panel.showWhyNotReport(report);
+        QCOMPARE(panel.whyNotRowCount(), 2);
+        QVERIFY(panel.hasCulpritRow());
+        QVERIFY(panel.whyNotSummaryText().contains(QStringLiteral("dept_id = 999")));
+
+        QueryResult peek;
+        peek.columns = QStringList{QStringLiteral("id"), QStringLiteral("name")};
+        peek.rows = {{42, QStringLiteral("Alice")}};
+        panel.showPeekResult(peek);
+        QCOMPARE(panel.peekRowCount(), 1);
     }
 };
 

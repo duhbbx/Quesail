@@ -179,6 +179,8 @@ public:
     void clearDebugVariables();
     void setDebugLineProfile(const QSet<int>&, const QMap<int, quesail::DebugLineProfile>&);
     void clearDebugLineProfile();
+    void setDebugVariableSlice(const QString&, const QSet<int>&, const QSet<int>&);
+    void clearDebugVariableSlice();
     EditorDebugOverlay *debugOverlay() const { return debugOverlay_.get(); }
     void setDebugAssistanceEnabled(bool enabled, bool splTrace = false, bool jdbcTrace = false){
         debugAssistance_=enabled;

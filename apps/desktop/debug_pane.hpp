@@ -5,6 +5,7 @@
 class SqlEditor;
 class DebugController;
 class DebugTimelineBar;
+class DebugDiagnosticsPanel;
 class QTabWidget;
 class QTreeView;
 class QStandardItemModel;
@@ -63,6 +64,7 @@ class DebugPane final : public QWidget {
     QTabWidget *panels_;
     QWidget *inlineBanner_ = nullptr;
     DebugTimelineBar *timelineBar_ = nullptr;
+    DebugDiagnosticsPanel *diagnosticsPanel_ = nullptr;
     QToolButton *startButton_, *into_, *over_, *out_, *stop_, *check_,
         *collapse_, *mysqlCopyButton_, *recordButton_ = nullptr;
     QToolButton *runAssistButton_, *outputButton_, *selectionButton_;

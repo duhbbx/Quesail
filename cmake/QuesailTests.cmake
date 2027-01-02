@@ -78,6 +78,7 @@ quesail_add_core_test(quesail-query-preview-stream-tests quesail-query-preview-s
     TIMEOUT 30)
 quesail_add_core_test(quesail-debugger-tests quesail-debugger SOURCES tests/debugger_test.cpp)
 quesail_add_core_test(quesail-debug-p1-tests quesail-debug-p1 SOURCES tests/debug_p1_test.cpp)
+quesail_add_core_test(quesail-debug-p2-tests quesail-debug-p2 SOURCES tests/debug_p2_test.cpp)
 quesail_add_desktop_test(quesail-debug-p0-ui-tests quesail-debug-p0-ui SOURCES tests/debug_p0_ui_test.cpp PCH TIMEOUT 60)
 quesail_add_core_test(quesail-plan-tests quesail-estimated-plan SOURCES tests/plan_test.cpp)
 quesail_add_core_test(quesail-result-export-tests quesail-result-exports SOURCES tests/result_export_test.cpp LIBS quesail_datagen)

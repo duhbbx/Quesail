@@ -21,7 +21,8 @@ void appendVariableRows(QStandardItem *parent, const quesail::DebugVariable &v,
                         int depth = 0);
 void installDebugVariableContextMenu(
     QTreeView *view, std::function<void(const QString &)> onPrevChange,
-    std::function<void(const QString &)> onNextChange);
+    std::function<void(const QString &)> onNextChange,
+    std::function<void(const QString &)> onSliceVariable = {});
 } // namespace quesail::ui::debug_helpers
 
 class DebugTimelineBar final : public QWidget {
@@ -51,6 +52,7 @@ class DebugTimelineBar final : public QWidget {
     int currentIndex() const { return currentIndex_; }
     bool isReplaying() const;
     const quesail::DebugSnapshot *currentSnapshot() const;
+    const QVector<quesail::DebugSnapshot> &steps() const { return steps_; }
     void applyTheme();
 
   signals:

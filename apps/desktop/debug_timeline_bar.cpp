@@ -66,14 +66,16 @@ void appendVariableRows(QStandardItem *parent, const quesail::DebugVariable &v,
 
 void installDebugVariableContextMenu(
     QTreeView *view, std::function<void(const QString &)> onPrevChange,
-    std::function<void(const QString &)> onNextChange) {
+    std::function<void(const QString &)> onNextChange,
+    std::function<void(const QString &)> onSliceVariable) {
     if (!view)
         return;
     view->setContextMenuPolicy(Qt::CustomContextMenu);
     QObject::connect(
         view, &QWidget::customContextMenuRequested, view,
         [view, onPrevChange = std::move(onPrevChange),
-         onNextChange = std::move(onNextChange)](const QPoint &point) {
+         onNextChange = std::move(onNextChange),
+         onSliceVariable = std::move(onSliceVariable)](const QPoint &point) {
             const auto idx = view->indexAt(point);
             if (!idx.isValid())
                 return;
@@ -91,6 +93,12 @@ void installDebugVariableContextMenu(
                     menu, QuickActionIcon::Next,
                     QStringLiteral("跳到下次变化"), view,
                     [onNextChange, varName] { onNextChange(varName); });
+            }
+            if (!varName.isEmpty() && onSliceVariable) {
+                quesail::ui::addIconAction(
+                    menu, QuickActionIcon::Filter,
+                    QStringLiteral("动态变量切片"), view,
+                    [onSliceVariable, varName] { onSliceVariable(varName); });
             }
             quesail::ui::addIconAction(
                 menu, QuickActionIcon::Copy, QStringLiteral("复制值"), view,

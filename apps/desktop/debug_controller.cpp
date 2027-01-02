@@ -174,3 +174,41 @@ void DebugController::sampleInputs(quesail::ConnectionProfile profile,
             Qt::QueuedConnection);
     });
 }
+void DebugController::diagnoseWhyNot(quesail::ConnectionProfile profile,
+                                     QString defaultSchema,
+                                     QString statementSql,
+                                     QVector<quesail::DebugVariable> variables) {
+    if (busy_)
+        return;
+    task([this, profile = std::move(profile),
+          defaultSchema = std::move(defaultSchema),
+          statementSql = std::move(statementSql),
+          variables = std::move(variables)] {
+        quesail::WhyNotReport report;
+        try {
+            auto db = quesail::connectDatabase(profile);
+            report = quesail::diagnoseWhyNot(*db, profile, defaultSchema,
+                                             statementSql, variables, cancel_);
+        } catch (const std::exception &e) {
+            report.error = QString::fromUtf8(e.what());
+        }
+        QMetaObject::invokeMethod(
+            this, [this, report = std::move(report)] { emit whyNotReady(report); },
+            Qt::QueuedConnection);
+    });
+}
+void DebugController::peekTransaction(QString sql) {
+    if (!active_ || busy_)
+        return;
+    task([this, sql = std::move(sql)] {
+        quesail::QueryResult out;
+        if (!session_) {
+            out.error = QStringLiteral("当前无活动调试会话。");
+        } else {
+            out = session_->peekQuery(sql, cancel_);
+        }
+        QMetaObject::invokeMethod(
+            this, [this, out = std::move(out)] { emit peekReady(out); },
+            Qt::QueuedConnection);
+    });
+}

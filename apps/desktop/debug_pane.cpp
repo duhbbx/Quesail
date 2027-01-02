@@ -3,6 +3,8 @@
 #include "debug_controller.hpp"
 #include "debug_start_dialog.hpp"
 #include "debug_timeline_bar.hpp"
+#include "debug_why_not_panel.hpp"
+#include "quesail/debug_why_not.hpp"
 #include "editor.hpp"
 #include "export_paths.hpp"
 #include "quesail/catalog.hpp"
@@ -182,8 +184,18 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
         if (idx >= 0) timelineBar_->jumpTo(idx);
         else appendOutput(quesail::trText(QStringLiteral("变量 %1 在当前步骤之后没有更新的变化记录。")).arg(name));
     };
-    installDebugVariableContextMenu(variablesView_, jumpPrev, jumpNext);
-    installDebugVariableContextMenu(parametersView_, jumpPrev, jumpNext);
+    auto sliceVar = [this](const QString &name) {
+        const auto res = quesail::computeDynamicVariableSlice(code_->toPlainText(), profile_.driver, name, timelineBar_->steps());
+        code_->setDebugVariableSlice(name, res.writeLines, res.readLines);
+        if (source_ && viewingActiveRoutine()) {
+            const int offset = sourceToCodeLineOffset(); QSet<int> sw, sr;
+            for (int ln : res.writeLines) sw.insert(ln + offset); for (int ln : res.readLines) sr.insert(ln + offset);
+            source_->setDebugVariableSlice(name, sw, sr);
+        }
+        if (diagnosticsPanel_) { diagnosticsPanel_->setSliceBanner(name, int(res.writeLines.size()), int(res.readLines.size())); panels_->setCurrentWidget(diagnosticsPanel_); }
+    };
+    installDebugVariableContextMenu(variablesView_, jumpPrev, jumpNext, sliceVar);
+    installDebugVariableContextMenu(parametersView_, jumpPrev, jumpNext, sliceVar);
 
     auto *watches = new QWidget(panels_);
     auto *watchLayout = new QVBoxLayout(watches);
@@ -244,6 +256,17 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
     splTraceOutput_->setPlaceholderText(QStringLiteral("将服务器生成的 TRACE 文件下载到本机后，点击“打开追踪文件”。"));
     installSqlTextAppearance(*splTraceOutput_);
     panels_->addTab(splTraceOutput_, QStringLiteral("SPL 追踪"));
+
+    diagnosticsPanel_ = new DebugDiagnosticsPanel(panels_); panels_->addTab(diagnosticsPanel_, QStringLiteral("诊断与透视"));
+    connect(diagnosticsPanel_, &DebugDiagnosticsPanel::whyNotRequested, this, [this] {
+        const auto *activeSnap = timelineBar_->currentSnapshot();
+        const QString stmt = quesail::extractDebugStatementAtLine(code_->toPlainText(), activeSnap ? activeSnap->line : snapshot_.line, profile_.driver);
+        controller_->diagnoseWhyNot(mysqlTestProfile_.value_or(profile_), definition_.node.schema, stmt.isEmpty() ? code_->textCursor().selectedText().replace(QChar(0x2029), QLatin1Char('\n')) : stmt, activeSnap ? activeSnap->variables : snapshot_.variables);
+    });
+    connect(diagnosticsPanel_, &DebugDiagnosticsPanel::peekRequested, this, [this](const QString &sql) { controller_->peekTransaction(sql); });
+    connect(diagnosticsPanel_, &DebugDiagnosticsPanel::clearSliceRequested, this, [this] { code_->clearDebugVariableSlice(); if (source_) source_->clearDebugVariableSlice(); });
+    connect(controller_, &DebugController::whyNotReady, this, [this](const quesail::WhyNotReport &report) { diagnosticsPanel_->showWhyNotReport(report); panels_->setCurrentWidget(diagnosticsPanel_); });
+    connect(controller_, &DebugController::peekReady, this, [this](const quesail::QueryResult &result) { diagnosticsPanel_->showPeekResult(result); });
 
     splitter_->addWidget(panels_);
     splitter_->setStretchFactor(0, 3);
@@ -500,6 +523,7 @@ void DebugPane::applyThemeColors() {
     labelPal.setColor(QPalette::WindowText, QColor(bannerIsError_ ? c.badgeProdFg : c.badgeStagingFg));
     bannerLabel_->setPalette(labelPal);
     if (timelineBar_) timelineBar_->applyTheme();
+    if (diagnosticsPanel_) diagnosticsPanel_->applyTheme();
 }
 
 void DebugPane::showBanner(const QString &text, bool isError, bool showRetry,
@@ -567,9 +591,11 @@ void DebugPane::setContext(const quesail::ConnectionProfile &profile,
     autoStartOnReady_ = false;
     recordTraceOnNextStart_ = false;
     timelineBar_->clear();
+    if (diagnosticsPanel_) diagnosticsPanel_->clearAll();
     code_->clearDebugVariables();
     code_->clearDebugLineProfile();
-    if (source_) { source_->clearDebugVariables(); source_->clearDebugLineProfile(); }
+    code_->clearDebugVariableSlice();
+    if (source_) { source_->clearDebugVariables(); source_->clearDebugLineProfile(); source_->clearDebugVariableSlice(); }
     code_->setDiagnosticContext(profile.driver);
     code_->setPlainText(routineBody(definition, profile.driver));
     const bool splTrace = quesail::supportsSplFileTrace(profile.driver);
@@ -668,6 +694,8 @@ void DebugPane::updateControls() {
         capabilities_.backend != quesail::DebugBackend::SqlServerExternal;
     const bool mysqlCopy =
         capabilities_.backend == quesail::DebugBackend::MySqlTestCopy;
+    const bool pgTempCopy =
+        capabilities_.backend == quesail::DebugBackend::PostgresTempCopy;
     const bool spl = quesail::supportsSplFileTrace(profile_.driver);
     const bool jdbcTrace = quesail::supportsJdbcRoutineTrace(profile_.driver);
     const bool loadedSpl = spl && quesail::canTraceSplDefinition(definition_);
@@ -682,7 +710,7 @@ void DebugPane::updateControls() {
         button->setVisible(visible);
     };
     for (auto *b : {startButton_, over_, into_, out_, stop_, check_})
-        showControl(b, native && (!mysqlCopy || b != out_));
+        showControl(b, native && ((!mysqlCopy && !pgTempCopy) || b != out_) && (!pgTempCopy || (b != over_ && b != into_)));
     showControl(mysqlCopyButton_, supportsMySqlTestCopy());
     mysqlCopyButton_->setEnabled(!busy && !controller_->active());
     showControl(recordButton_, supportsMySqlTestCopy() && !spl && !jdbcTrace);
@@ -716,14 +744,16 @@ void DebugPane::updateControls() {
     bpView_->setColumnHidden(3, false);
     bpView_->setColumnHidden(4, false);
     bpView_->setColumnHidden(5, !mysqlCopy);
-    // Tabs: 0=局部变量, 1=参数, 2=监视, 3=调用堆栈, 4=断点, 5=调试输出, 6=SPL 追踪
+    // Tabs: 0=局部变量, 1=参数, 2=监视, 3=调用堆栈, 4=断点, 5=调试输出, 6=SPL 追踪, 7=诊断与透视
     panels_->setTabVisible(0, native);
     panels_->setTabVisible(1, native);
-    panels_->setTabVisible(2, native && !mysqlCopy);
+    panels_->setTabVisible(2, native && !mysqlCopy && !pgTempCopy);
     panels_->setTabVisible(3, native);
     panels_->setTabVisible(4, native);
     panels_->setTabVisible(5, !spl);
     panels_->setTabVisible(6, spl);
+    panels_->setTabVisible(7, native);
+    if (diagnosticsPanel_) diagnosticsPanel_->setPeekAvailable(mysqlCopy && paused && !busy);
     if (!native && panels_->currentIndex() < 5) {
         if (spl)
             panels_->setCurrentWidget(splTraceOutput_);
@@ -1088,9 +1118,11 @@ void DebugPane::startMySqlTestCopy(bool recordTrace) {
     frame_ = 0;
     snapshot_.state = quesail::DebugState::Starting;
     timelineBar_->clear();
+    if (diagnosticsPanel_) diagnosticsPanel_->clearAll();
     code_->clearDebugVariables();
     code_->clearDebugLineProfile();
-    if (source_) { source_->clearDebugVariables(); source_->clearDebugLineProfile(); }
+    code_->clearDebugVariableSlice();
+    if (source_) { source_->clearDebugVariables(); source_->clearDebugLineProfile(); source_->clearDebugVariableSlice(); }
     appendOutput(start_.recordTrace ? QStringLiteral("正在录制完整执行轨迹…") : QStringLiteral("正在创建并启动调试会话…"));
     controller_->start(start_, breakpoints_, {});
 }

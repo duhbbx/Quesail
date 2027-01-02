@@ -1,5 +1,6 @@
 #pragma once
 #include "quesail/debug_input_suggester.hpp"
+#include "quesail/debug_why_not.hpp"
 #include "quesail/debugger.hpp"
 #include <QObject>
 #include <QThread>
@@ -25,6 +26,10 @@ class DebugController final : public QObject {
     void execute(quesail::ConnectionProfile, QString);
     void sampleInputs(quesail::ConnectionProfile, QString defaultSchema,
                       QVector<quesail::DebugColumnReference>);
+    void diagnoseWhyNot(quesail::ConnectionProfile, QString defaultSchema,
+                        QString statementSql,
+                        QVector<quesail::DebugVariable>);
+    void peekTransaction(QString sql);
   signals:
     void capabilitiesReady(const quesail::DebugCapabilities &);
     void snapshotReady(const quesail::DebugSnapshot &);
@@ -32,6 +37,8 @@ class DebugController final : public QObject {
     void executionStarted();
     void executionReady(const quesail::QueryResult &);
     void inputSamplesReady(const DebugSampleResult &);
+    void whyNotReady(const quesail::WhyNotReport &);
+    void peekReady(const quesail::QueryResult &);
     void failed(const QString &);
 
   private:

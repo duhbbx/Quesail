@@ -178,6 +178,24 @@ void EditorDebugOverlay::clearLineProfile() {
     editor_.viewport()->update();
 }
 
+void EditorDebugOverlay::setVariableSlice(const QString &varName,
+                                          const QSet<int> &writeLines,
+                                          const QSet<int> &readLines) {
+    slicedVar_ = varName;
+    sliceWriteLines_ = writeLines;
+    sliceReadLines_ = readLines;
+    editor_.viewport()->update();
+}
+
+void EditorDebugOverlay::clearVariableSlice() {
+    if (slicedVar_.isEmpty() && sliceWriteLines_.isEmpty() && sliceReadLines_.isEmpty())
+        return;
+    slicedVar_.clear();
+    sliceWriteLines_.clear();
+    sliceReadLines_.clear();
+    editor_.viewport()->update();
+}
+
 int EditorDebugOverlay::coveredLineCount() const {
     int count = 0;
     for (int ln : executableLines_) {
@@ -337,7 +355,8 @@ void EditorDebugOverlay::paint(const QRect &clipRect, int debugLine,
         }
     }
 
-    if (inlineLines_.isEmpty() && executableLines_.isEmpty() && lineStats_.isEmpty())
+    if (inlineLines_.isEmpty() && executableLines_.isEmpty() &&
+        lineStats_.isEmpty() && slicedVar_.isEmpty())
         return;
 
     qint64 totalProfileMicros = 0;
@@ -376,6 +395,19 @@ void EditorDebugOverlay::paint(const QRect &clipRect, int debugLine,
             railColor.setAlpha(covered ? 205 : 145);
             painter.fillRect(QRectF(1.0, geom.top() + 1.0, 3.0, qMax<qreal>(2.0, geom.height() - 2.0)),
                              railColor);
+        }
+        // Dynamic variable slice rail & subtle line tint.
+        if (!slicedVar_.isEmpty()) {
+            const bool isWrite = sliceWriteLines_.contains(lineNo);
+            const bool isRead = !isWrite && sliceReadLines_.contains(lineNo);
+            if (isWrite || isRead) {
+                QColor tint(isWrite ? c.accentSoft : c.bgSubtle);
+                tint.setAlpha(isWrite ? 90 : 55);
+                painter.fillRect(QRectF(0.0, geom.top(), vpWidth, geom.height()), tint);
+                QColor bar(isWrite ? c.accent : c.accentBorder);
+                bar.setAlpha(isWrite ? 235 : 165);
+                painter.fillRect(QRectF(5.0, geom.top() + 1.0, 3.0, qMax<qreal>(2.0, geom.height() - 2.0)), bar);
+            }
         }
 
         const auto lastLine =

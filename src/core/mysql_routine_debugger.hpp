@@ -17,6 +17,7 @@ class MySqlRoutineDebugger {
     DebugSnapshot refresh(QVector<DebugBreakpoint>);
     DebugSnapshot stop();
     DebugSnapshot heartbeat();
+    QueryResult peekQuery(const QString &sql, const Cancellation &cancel);
 
   private:
     struct Impl;

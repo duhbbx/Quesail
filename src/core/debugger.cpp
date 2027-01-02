@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 #include "postgres_catalog_names.hpp"
 #include "mysql_routine_debugger.hpp"
+#include "postgres_temp_debugger.hpp"
 #include "dameng_debugger.hpp"
 #include "yashan_debugger.hpp"
 #include "intersystems_debugger.hpp"
@@ -849,6 +850,7 @@ struct DebugSession::Impl {
     ConnectionProfile profile;
     Factory factory;
     std::unique_ptr<MySqlRoutineDebugger> mysql;
+    std::unique_ptr<PostgresTempDebugger> pgTemp;
     std::unique_ptr<DamengDebugger> dameng;
     std::unique_ptr<YashanDebugger> yashan;
     std::unique_ptr<InterSystemsDebugger> interSystems;
@@ -1620,31 +1622,20 @@ DebugCapabilities DebugSession::inspect(const CatalogNode &n,
         d.mysql = std::make_unique<MySqlRoutineDebugger>(d.profile, d.factory);
         return d.mysql->inspect(n, cancel);
     }
-    d.mysql.reset();
-    if (local.backend == DebugBackend::InterSystems) {
-        if (!d.interSystems) d.interSystems=std::make_unique<InterSystemsDebugger>(d.profile,d.factory);
-        return d.interSystems->inspect(n,cancel);
-    }
-    if (local.backend == DebugBackend::YashanDb) {
-        if (!d.yashan) d.yashan = std::make_unique<YashanDebugger>(d.profile, d.factory);
-        return d.yashan->inspect(n, cancel);
-    }
-    if (local.backend == DebugBackend::Dameng) {
-        if (!d.dameng) d.dameng = std::make_unique<DamengDebugger>(d.profile);
-        return d.dameng->inspect(n,cancel);
-    }
-    if (local.backend == DebugBackend::None) {
-        local.checks.push_back({"交互式调试接口", local.summary, {}, false, true});
-        d.capabilities = local;
-        return local;
-    }
+    d.mysql.reset(); d.pgTemp.reset();
+    if (local.backend == DebugBackend::InterSystems) { if (!d.interSystems) d.interSystems=std::make_unique<InterSystemsDebugger>(d.profile,d.factory); return d.interSystems->inspect(n,cancel); }
+    if (local.backend == DebugBackend::YashanDb) { if (!d.yashan) d.yashan = std::make_unique<YashanDebugger>(d.profile, d.factory); return d.yashan->inspect(n, cancel); }
+    if (local.backend == DebugBackend::Dameng) { if (!d.dameng) d.dameng = std::make_unique<DamengDebugger>(d.profile); return d.dameng->inspect(n,cancel); }
+    if (local.backend == DebugBackend::None) { local.checks.push_back({"交互式调试接口", local.summary, {}, false, true}); d.capabilities = local; return local; }
     auto connection=d.profile;
-    if (connection.driver==K::Oscar) {
-        connection.advanced.initialSql.clear();
-        connection.advanced.readTimeout=60;
-    }
+    if (connection.driver==K::Oscar) { connection.advanced.initialSql.clear(); connection.advanced.readTimeout=60; }
     d.control = d.factory(connection);
     d.capabilities = inspectDebugEnvironment(*d.control, d.profile, n, cancel);
+    if (d.capabilities.backend == DebugBackend::Postgres && !d.capabilities.ready && supportsPostgresTempFallback(d.profile.driver)) {
+        auto fb = std::make_unique<PostgresTempDebugger>(d.profile, d.factory);
+        auto fbCaps = fb->inspect(n, cancel);
+        if (fbCaps.ready) { d.pgTemp = std::move(fb); d.capabilities = fbCaps; return fbCaps; }
+    }
     return d.capabilities;
 }
 DebugSnapshot DebugSession::start(const DebugStart &start,
@@ -1653,9 +1644,8 @@ DebugSnapshot DebugSession::start(const DebugStart &start,
                                   const Cancellation &cancel,
                                   const Cancellation &targetCancel) {
     auto &d = *impl_;
-    if (d.mysql)
-        return d.mysql->start(start, std::move(breakpoints), cancel,
-                              targetCancel);
+    if (d.mysql) return d.mysql->start(start, std::move(breakpoints), cancel, targetCancel);
+    if (d.pgTemp) return d.pgTemp->start(start, std::move(breakpoints), cancel, targetCancel);
     if (d.dameng) return d.dameng->start(start,breakpoints,expressions,cancel,targetCancel);
     if (d.interSystems) return d.interSystems->start(start,breakpoints,expressions,cancel,targetCancel);
     if (d.yashan) return d.yashan->start(start,breakpoints,expressions,cancel);
@@ -2092,8 +2082,8 @@ DebugSnapshot DebugSession::refresh(int frame,
                                     QStringList expressions,
                                     const Cancellation &cancel) {
     auto &d = *impl_;
-    if (d.mysql)
-        return d.mysql->refresh(std::move(breakpoints));
+    if (d.mysql) return d.mysql->refresh(std::move(breakpoints));
+    if (d.pgTemp) return d.pgTemp->refresh(std::move(breakpoints));
     if (d.dameng) return d.dameng->refresh(frame,breakpoints,expressions,cancel);
     if (d.interSystems) return d.interSystems->refresh(frame,breakpoints,expressions,cancel);
     if (d.yashan) return d.yashan->refresh(frame,breakpoints,expressions,cancel);
@@ -2108,8 +2098,8 @@ DebugSnapshot DebugSession::refresh(int frame,
 }
 DebugSnapshot DebugSession::stop() {
     auto &d = *impl_;
-    if (d.mysql)
-        return d.mysql->stop();
+    if (d.mysql) return d.mysql->stop();
+    if (d.pgTemp) return d.pgTemp->stop();
     if (d.dameng) return d.dameng->stop();
     if (d.interSystems) return d.interSystems->stop();
     if (d.yashan) return d.yashan->stop();
@@ -2123,17 +2113,18 @@ DebugSnapshot DebugSession::stop() {
 }
 std::optional<DebugSnapshot> DebugSession::heartbeat() {
     auto &d = *impl_;
-    if (d.mysql) {
-        auto snapshot = d.mysql->heartbeat();
-        if (snapshot.state != DebugState::Paused)
-            return snapshot;
-    }
+    if (d.mysql) { auto snapshot = d.mysql->heartbeat(); if (snapshot.state != DebugState::Paused) return snapshot; }
+    if (d.pgTemp) return d.pgTemp->heartbeat();
     if (d.dameng) return d.dameng->heartbeat();
     if (d.interSystems) return d.interSystems->heartbeat();
     if (d.yashan) return {};
-    if (d.attached && d.snapshot.state == DebugState::Paused &&
-        d.capabilities.backend == DebugBackend::Oracle)
+    if (d.attached && d.snapshot.state == DebugState::Paused && d.capabilities.backend == DebugBackend::Oracle)
         checked(*d.control, "BEGIN DBMS_DEBUG.PING; END;", cancellation());
     return std::nullopt;
+}
+QueryResult DebugSession::peekQuery(const QString &sql, const Cancellation &cancel) {
+    auto &d = *impl_;
+    if (d.mysql) return d.mysql->peekQuery(sql, cancel);
+    QueryResult out; out.error = quesail::trText(QStringLiteral("当前调试后端暂不支持透视未提交事务数据。")); return out;
 }
 } // namespace quesail

@@ -33,6 +33,7 @@ enum class DebugLevel { Interactive, Limited, Assisted };
 enum class DebugBackend {
     None,
     Postgres,
+    PostgresTempCopy,
     Oracle,
     OpenGauss,
     MySqlTestCopy,
@@ -155,6 +156,7 @@ class DebugSession {
                           const Cancellation &);
     DebugSnapshot stop();
     std::optional<DebugSnapshot> heartbeat();
+    QueryResult peekQuery(const QString &sql, const Cancellation &cancel);
 
   private:
     struct Impl;

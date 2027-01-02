@@ -23,6 +23,12 @@ class EditorDebugOverlay final {
     void setLineProfile(const QSet<int> &executableLines,
                         const QMap<int, quesail::DebugLineProfile> &lineStats);
     void clearLineProfile();
+    void setVariableSlice(const QString &varName, const QSet<int> &writeLines,
+                          const QSet<int> &readLines);
+    void clearVariableSlice();
+    QString slicedVariable() const { return slicedVar_; }
+    QSet<int> sliceWriteLines() const { return sliceWriteLines_; }
+    QSet<int> sliceReadLines() const { return sliceReadLines_; }
     int coveredLineCount() const;
     int uncoveredLineCount() const;
     QString profileTextForLine(int line) const;
@@ -50,6 +56,9 @@ class EditorDebugOverlay final {
     QMap<int, InlineLine> inlineLines_;
     QSet<int> executableLines_;
     QMap<int, quesail::DebugLineProfile> lineStats_;
+    QString slicedVar_;
+    QSet<int> sliceWriteLines_;
+    QSet<int> sliceReadLines_;
     int activeLine_ = 0;
     bool isReplay_ = false;
 };
