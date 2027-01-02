@@ -113,6 +113,7 @@ struct DebugStart {
     QVector<QVariant> objectScriptArguments;
     bool inContext = false;
     bool recordTrace = false;
+    bool coverageOnly = false;
     QString attachId, attachNode;
     int attachPort = 0, targetPid = 0;
 };

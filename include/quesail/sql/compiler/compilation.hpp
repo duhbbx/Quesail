@@ -5,6 +5,7 @@
 #include "model_ir.hpp"
 #include "language_options.hpp"
 #include "expected_tokens.hpp"
+#include "phase_trace.hpp"
 
 namespace quesail::sql::cst {
 struct GreenNode;
@@ -44,6 +45,7 @@ struct Compilation {
   bool syntaxValid = false;
   std::size_t lookaheadMemoHits = 0;
   ExpectedTokenSet expectedTokens;
+  CompilePhaseTrace phaseTrace;
   bool ok() const { return syntaxValid && diagnostics.empty(); }
   void report(DiagnosticCode code, SourceRange range, std::string message,
               std::string expected = {}, std::string found = {});

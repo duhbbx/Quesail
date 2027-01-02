@@ -47,17 +47,27 @@ inline constexpr int operationLogMaxEntries = 512;
 inline constexpr int operationLogMaxFileBytes = 128 * 1024;
 
 void recordOperationTiming(TimedOperation operation, qint64 elapsedMs);
+void recordOperationTraceSpan(TimedOperation operation, qint64 startUs, qint64 durUs);
+qint64 operationTraceNowUs();
 
 class OperationTimer final {
 public:
-    explicit OperationTimer(TimedOperation operation) : operation_(operation) { timer_.start(); }
-    ~OperationTimer() { recordOperationTiming(operation_, timer_.elapsed()); }
+    explicit OperationTimer(TimedOperation operation)
+        : operation_(operation), startUs_(operationTraceNowUs()) {
+        timer_.start();
+    }
+    ~OperationTimer() {
+        const qint64 durUs = qMax<qint64>(0, timer_.nsecsElapsed() / 1000);
+        recordOperationTiming(operation_, timer_.elapsed());
+        recordOperationTraceSpan(operation_, startUs_, durUs);
+    }
 
     OperationTimer(const OperationTimer&) = delete;
     OperationTimer& operator=(const OperationTimer&) = delete;
 
 private:
     TimedOperation operation_;
+    qint64 startUs_ = 0;
     QElapsedTimer timer_;
 };
 

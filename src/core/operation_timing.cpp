@@ -1,4 +1,5 @@
 #include "quesail/operation_timing.hpp"
+#include "quesail/chrome_trace.hpp"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -80,6 +81,21 @@ QString sanitizeTraceField(QString text, int maxLen) {
     return text;
 }
 } // namespace
+
+qint64 operationTraceNowUs() {
+    return chromeTraceNowUs();
+}
+
+void recordOperationTraceSpan(TimedOperation operation, qint64 startUs, qint64 durUs) {
+    if (!isChromeTraceEnabled())
+        return;
+    const auto *app = QCoreApplication::instance();
+    const bool ui = app && QThread::currentThread() == app->thread();
+    recordChromeTraceSpan(ui ? QStringLiteral("ui.op") : QStringLiteral("worker.op"),
+                          QString::fromLatin1(operationName(operation)),
+                          startUs,
+                          durUs);
+}
 
 void recordOperationTiming(TimedOperation operation, qint64 elapsedMs) {
     if (elapsedMs < operationLogThresholdMs)

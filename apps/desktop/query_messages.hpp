@@ -92,6 +92,8 @@ private:
         int totalStatements = 0;
         qint64 elapsedMs = -1;
         qint64 rowOrAffectedCount = -1;
+        QString stageSummary;
+        QString traceId;
         QueryMessageSource source;
         int begin = 0;
         int end = 0;

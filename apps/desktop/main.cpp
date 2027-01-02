@@ -9,6 +9,7 @@
 #include "quesail/agent_access.hpp"
 #include "quesail/agent_desktop.hpp"
 #include "quesail/app_logger.hpp"
+#include "quesail/chrome_trace.hpp"
 #include "quesail/brand_compatibility.hpp"
 #include "quesail/compare_runtime.hpp"
 #include "quesail/database.hpp"
@@ -68,8 +69,12 @@ public:
     using QApplication::QApplication;
 
     bool notify(QObject *receiver, QEvent *event) override {
+        auto &perf = quesail::ui::UiPerfMonitor::instance();
+        const bool traceSlow = perf.isSlowEventTracingEnabled() && !recordingSlowEvent_ && event != nullptr;
+        const qint64 startUs = traceSlow ? quesail::chromeTraceNowUs() : 0;
+        bool result = false;
         try {
-            return QApplication::notify(receiver, event);
+            result = QApplication::notify(receiver, event);
         } catch (const std::exception &error) {
             const QString detail = QString::fromUtf8(error.what());
             quesail::recordUnhandledExceptionReport(
@@ -83,6 +88,19 @@ public:
             handleUncaughtException(detail);
             return false;
         }
+        if (traceSlow) {
+            const qint64 elapsedUs = qMax<qint64>(0, quesail::chromeTraceNowUs() - startUs);
+            if (elapsedUs >= perf.slowEventThresholdMs() * 1000) {
+                recordingSlowEvent_ = true;
+                const QString recvName = receiver ? receiver->objectName() : QString();
+                const QString recvClass = (receiver && receiver->metaObject())
+                                              ? QString::fromLatin1(receiver->metaObject()->className())
+                                              : QString();
+                perf.recordSlowEvent(int(event->type()), recvName, recvClass, startUs, elapsedUs);
+                recordingSlowEvent_ = false;
+            }
+        }
+        return result;
     }
 
     bool event(QEvent *ev) override {
@@ -134,6 +152,7 @@ private:
 
     bool handlingException_ = false;
     bool showingDialog_ = false;
+    bool recordingSlowEvent_ = false;
     QStringList pendingOpenFiles_;
     std::function<void(const QString &)> fileOpenHandler_;
 };

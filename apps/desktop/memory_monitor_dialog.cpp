@@ -28,6 +28,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QSignalBlocker>
 #include <QSplitter>
 #include <QTabWidget>
 #include <QTableWidget>
@@ -444,9 +445,16 @@ MemoryMonitorDialog::MemoryMonitorDialog(SnapshotCollector collectWorkspace,
         quesail::trText(QStringLiteral("重置统计")), QStringLiteral("resetSmoothnessButton"), smoothPage);
     auto *copySmoothBtn = new quesail::ui::Button(
         quesail::trText(QStringLiteral("复制流畅度报告")), QStringLiteral("copySmoothnessReportButton"), smoothPage);
+    exportTraceButton_ = new quesail::ui::Button(
+        quesail::trText(QStringLiteral("导出 Perfetto 追踪")), QStringLiteral("exportPerfettoTraceButton"), smoothPage);
+    slowEventTraceCheck_ = new QCheckBox(quesail::trText(QStringLiteral("慢事件归因追踪")), smoothPage);
+    slowEventTraceCheck_->setObjectName(QStringLiteral("slowEventTraceCheck"));
+    slowEventTraceCheck_->setChecked(quesail::ui::UiPerfMonitor::instance().isSlowEventTracingEnabled());
     smoothActions->addWidget(refreshSmoothBtn);
     smoothActions->addWidget(resetSmoothBtn);
     smoothActions->addWidget(copySmoothBtn);
+    smoothActions->addWidget(exportTraceButton_);
+    smoothActions->addWidget(slowEventTraceCheck_);
     smoothActions->addStretch();
     smoothLayout->addLayout(smoothActions);
 
@@ -471,6 +479,30 @@ MemoryMonitorDialog::MemoryMonitorDialog(SnapshotCollector collectWorkspace,
     stallTable_->setAlternatingRowColors(true);
     smoothLayout->addWidget(stallTable_, 1);
 
+    auto *slowEventsLabel = new QLabel(quesail::trText(QStringLiteral("慢事件归因记录")), smoothPage);
+    smoothLayout->addWidget(slowEventsLabel);
+    slowEventsTable_ = new QTableWidget(0, 4, smoothPage);
+    slowEventsTable_->setObjectName(QStringLiteral("uiSlowEventsTable"));
+    slowEventsTable_->setHorizontalHeaderLabels(QStringList{
+        quesail::trText(QStringLiteral("时间")),
+        quesail::trText(QStringLiteral("耗时 (ms)")),
+        quesail::trText(QStringLiteral("事件类型")),
+        quesail::trText(QStringLiteral("目标控件")),
+    });
+    slowEventsTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
+    slowEventsTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Interactive);
+    slowEventsTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Interactive);
+    slowEventsTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
+    slowEventsTable_->setColumnWidth(0, 105);
+    slowEventsTable_->setColumnWidth(1, 95);
+    slowEventsTable_->setColumnWidth(2, 160);
+    slowEventsTable_->verticalHeader()->setVisible(false);
+    slowEventsTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    slowEventsTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    slowEventsTable_->setAlternatingRowColors(true);
+    slowEventsTable_->setMaximumHeight(140);
+    smoothLayout->addWidget(slowEventsTable_);
+
     auto *startupLabel = new QLabel(quesail::trText(QStringLiteral("冷启动阶段耗时")), smoothPage);
     smoothLayout->addWidget(startupLabel);
     startupTimingView_ = new QPlainTextEdit(smoothPage);
@@ -489,6 +521,30 @@ MemoryMonitorDialog::MemoryMonitorDialog(SnapshotCollector collectWorkspace,
             cb->setText(quesail::ui::UiPerfMonitor::instance().formatSummaryReport());
         if (statusLabel_)
             statusLabel_->setText(quesail::trText(QStringLiteral("已复制界面流畅度报告到剪贴板")));
+    });
+    connect(slowEventTraceCheck_, &QCheckBox::toggled, this, [this](bool enabled) {
+        quesail::ui::UiPerfMonitor::instance().setSlowEventTracingEnabled(enabled);
+        refreshSmoothness();
+    });
+    connect(exportTraceButton_, &QToolButton::clicked, this, [this] {
+        const QString defaultPath =
+            quesail::ui::defaultSaveFilePath(this, QStringLiteral("quesail-perfetto-trace.json"));
+        const QString path = QFileDialog::getSaveFileName(
+            this, quesail::trText(QStringLiteral("导出 Perfetto 追踪")),
+            defaultPath, QStringLiteral("Chrome Trace JSON (*.json)"));
+        if (path.isEmpty())
+            return;
+        const QByteArray payload = quesail::ui::UiPerfMonitor::instance().exportPerfettoTraceJson();
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly) || file.write(payload) != payload.size() || !file.commit()) {
+            if (statusLabel_)
+                quesail::ui::setStatusLabelText(
+                    statusLabel_, quesail::trText(QStringLiteral("导出追踪文件失败")),
+                    quesail::ui::StatusTone::Error);
+            return;
+        }
+        if (statusLabel_)
+            statusLabel_->setText(quesail::trText(QStringLiteral("已导出 Perfetto 追踪文件：%1")).arg(path));
     });
     tabs_->addTab(smoothPage, quesail::trText(QStringLiteral("界面流畅度")));
 
@@ -662,6 +718,29 @@ void MemoryMonitorDialog::refreshSmoothness() {
     }
     if (suppress)
         stallTable_->setUpdatesEnabled(true);
+
+    if (slowEventTraceCheck_ && slowEventTraceCheck_->isChecked() != snap.slowEventTracingEnabled) {
+        const QSignalBlocker blocker(slowEventTraceCheck_);
+        slowEventTraceCheck_->setChecked(snap.slowEventTracingEnabled);
+    }
+    if (slowEventsTable_) {
+        const bool suppressSlow = slowEventsTable_->updatesEnabled();
+        if (suppressSlow)
+            slowEventsTable_->setUpdatesEnabled(false);
+        slowEventsTable_->setRowCount(int(snap.recentSlowEvents.size()));
+        for (int i = 0; i < int(snap.recentSlowEvents.size()); ++i) {
+            const auto &ev = snap.recentSlowEvents.at(int(snap.recentSlowEvents.size()) - 1 - i);
+            const QString target = ev.receiverName.isEmpty()
+                                       ? ev.receiverClass
+                                       : (ev.receiverName + QStringLiteral(" (") + ev.receiverClass + QLatin1Char(')'));
+            setTableCellText(slowEventsTable_, i, 0, ev.timestamp.toString(QStringLiteral("HH:mm:ss.zzz")));
+            setTableCellText(slowEventsTable_, i, 1, QString::number(static_cast<double>(ev.elapsedUs) / 1000.0, 'f', 2));
+            setTableCellText(slowEventsTable_, i, 2, ev.eventTypeName);
+            setTableCellText(slowEventsTable_, i, 3, target);
+        }
+        if (suppressSlow)
+            slowEventsTable_->setUpdatesEnabled(true);
+    }
 
     startupTimingView_->setPlainText(
         snap.startupReport.trimmed().isEmpty()

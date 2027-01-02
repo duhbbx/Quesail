@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -34,9 +36,27 @@ static std::unique_ptr<Compilation> compileSource(
   if (options.extension == SqlExtension::Redshift && !names.redshiftSuperSettings)
     names.redshiftSuperSettings.emplace();
   out->names = names;
+  const bool tracePhases = options.collectPhaseTrace;
+  using PhaseClock = std::chrono::steady_clock;
+  const auto phaseNow = []() { return PhaseClock::now(); };
+  const auto microsSince = [](PhaseClock::time_point t0) -> std::uint64_t {
+    const auto d = std::chrono::duration_cast<std::chrono::microseconds>(PhaseClock::now() - t0).count();
+    return d > 0 ? static_cast<std::uint64_t>(d) : 0;
+  };
+  const PhaseClock::time_point totalStart = tracePhases ? phaseNow() : PhaseClock::time_point();
+  if (tracePhases) {
+    out->phaseTrace.enabled = true;
+    out->phaseTrace.sourceBytes = static_cast<std::uint64_t>(out->source.text().size());
+  }
   try {
     checkStop(*out);
-    lex(*out);
+    if (tracePhases) {
+      const auto t0 = phaseNow();
+      lex(*out);
+      out->phaseTrace.record(CompilePhase::Lex, microsSince(t0), static_cast<std::uint64_t>(out->tokens.size()));
+    } else {
+      lex(*out);
+    }
     cst::ParserCstEventRecorder localRecorder;
     cst::ParserCstEventRecorder *activeRecorder = cstRecorder ? cstRecorder : &localRecorder;
     std::unique_ptr<Parser> parser;
@@ -44,21 +64,51 @@ static std::unique_ptr<Compilation> compileSource(
       parser = createParser(*out);
       parser->setNameCompletionProbe(probe);
       parser->setCstEventRecorder(activeRecorder);
-      parser->parse();
+      if (tracePhases) {
+        const auto t0 = phaseNow();
+        parser->parse();
+        out->phaseTrace.record(CompilePhase::Parse, microsSince(t0));
+      } else {
+        parser->parse();
+      }
       if (!out->tokens.empty() && activeRecorder->recordedCount() > 0) {
-        out->cstRoot =
-            cst::buildGreenCstFromParserEvents(d, out->source.text(), *out, *activeRecorder).green;
+        if (tracePhases) {
+          const auto t0 = phaseNow();
+          out->cstRoot =
+              cst::buildGreenCstFromParserEvents(d, out->source.text(), *out, *activeRecorder).green;
+          out->phaseTrace.record(CompilePhase::CstBuild, microsSince(t0),
+                                 static_cast<std::uint64_t>(activeRecorder->recordedCount()));
+        } else {
+          out->cstRoot =
+              cst::buildGreenCstFromParserEvents(d, out->source.text(), *out, *activeRecorder).green;
+        }
       }
       parser->setCstEventRecorder(nullptr);
     }
     out->syntaxValid = out->diagnostics.empty();
     if (out->syntaxValid && parser && !parser->analysisDiagnostics().empty()) {
       out->diagnostics = parser->analysisDiagnostics();
+      if (tracePhases) {
+        out->phaseTrace.tokenCount = static_cast<std::uint64_t>(out->tokens.size());
+        out->phaseTrace.diagnosticCount = static_cast<std::uint64_t>(out->diagnostics.size());
+        out->phaseTrace.totalUs = microsSince(totalStart);
+        out->phaseTrace.record(CompilePhase::Total, out->phaseTrace.totalUs);
+      }
       return out;
     }
     if (out->syntaxValid) {
-      lowerAndAnalyze(*out, parser ? parser->takeParsed() : ParsedProgram{}, catalog, names);
-      validateTypedDialectSemantics(*out);
+      if (tracePhases) {
+        const auto t0 = phaseNow();
+        lowerAndAnalyze(*out, parser ? parser->takeParsed() : ParsedProgram{}, catalog, names);
+        out->phaseTrace.record(CompilePhase::LowerAndAnalyze, microsSince(t0),
+                               static_cast<std::uint64_t>(out->model.queries.size()));
+        const auto t1 = phaseNow();
+        validateTypedDialectSemantics(*out);
+        out->phaseTrace.record(CompilePhase::TypedDialectValidation, microsSince(t1));
+      } else {
+        lowerAndAnalyze(*out, parser ? parser->takeParsed() : ParsedProgram{}, catalog, names);
+        validateTypedDialectSemantics(*out);
+      }
       const auto exactSignedDomain = [](const SqlType &type, int dimensions) {
         return type.family == TypeFamily::Integer && type.unsignedInteger == false &&
                (type.bits == 16 || type.bits == 32 || type.bits == 64) &&
@@ -111,6 +161,12 @@ static std::unique_ptr<Compilation> compileSource(
     out->syntaxValid = false;
     out->model.queries.clear();
     out->model.roots.clear();
+  }
+  if (tracePhases) {
+    out->phaseTrace.tokenCount = static_cast<std::uint64_t>(out->tokens.size());
+    out->phaseTrace.diagnosticCount = static_cast<std::uint64_t>(out->diagnostics.size());
+    out->phaseTrace.totalUs = microsSince(totalStart);
+    out->phaseTrace.record(CompilePhase::Total, out->phaseTrace.totalUs);
   }
   return out;
 }

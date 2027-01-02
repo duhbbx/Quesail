@@ -112,7 +112,10 @@ private:
     QPlainTextEdit *diagnosticsGuide_ = nullptr;
     QToolButton *copyCommandsButton_ = nullptr;
     QLabel *smoothnessSummary_ = nullptr;
+    QCheckBox *slowEventTraceCheck_ = nullptr;
+    QToolButton *exportTraceButton_ = nullptr;
     QTableWidget *stallTable_ = nullptr;
+    QTableWidget *slowEventsTable_ = nullptr;
     QPlainTextEdit *startupTimingView_ = nullptr;
     QLabel *metadataSummary_ = nullptr;
     QTableWidget *metadataScopesTable_ = nullptr;

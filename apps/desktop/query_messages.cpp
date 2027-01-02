@@ -201,6 +201,10 @@ QString QueryMessages::Entry::displayMeta() const {
         parts << quesail::trText(QStringLiteral("输出 %1 条")).arg(serverMessages.size());
     if (lineNumber > 0)
         parts << quesail::trText(QString("第 %1 行")).arg(lineNumber);
+    if (!stageSummary.isEmpty())
+        parts << stageSummary;
+    if (!traceId.isEmpty())
+        parts << QStringLiteral("trace=%1").arg(traceId.left(12));
     if (!timestamp.isEmpty())
         parts << timestamp;
     return parts.join(QStringLiteral(" · "));
@@ -946,6 +950,10 @@ bool QueryMessages::attachStatementTraces(const QVector<quesail::QueryStatementT
                 }
                 if (res->elapsedMs >= 0)
                     e.elapsedMs = res->elapsedMs;
+                if (res->stageTimings.hasAnyStage())
+                    e.stageSummary = res->stageTimings.formatCompactSummary();
+                if (!res->traceId.isEmpty())
+                    e.traceId = res->traceId;
             } else if (matchesFinalFailure) {
                 if (finalResult.cancelled) {
                     e.status = Status::Cancelled;
@@ -985,9 +993,17 @@ bool QueryMessages::attachStatementTraces(const QVector<quesail::QueryStatementT
             if (res) {
                 e.elapsedMs = res->elapsedMs;
                 e.rowOrAffectedCount = res->rows.isEmpty() ? res->affectedRows : res->rows.size();
+                if (res->stageTimings.hasAnyStage())
+                    e.stageSummary = res->stageTimings.formatCompactSummary();
+                if (!res->traceId.isEmpty())
+                    e.traceId = res->traceId;
             } else if (total == 1) {
                 e.elapsedMs = finalResult.elapsedMs;
                 e.rowOrAffectedCount = finalResult.rows.isEmpty() ? finalResult.affectedRows : finalResult.rows.size();
+                if (finalResult.stageTimings.hasAnyStage())
+                    e.stageSummary = finalResult.stageTimings.formatCompactSummary();
+                if (!finalResult.traceId.isEmpty())
+                    e.traceId = finalResult.traceId;
             }
             if (isFailed) {
                 const QString resErr = res ? res->error : QString{};

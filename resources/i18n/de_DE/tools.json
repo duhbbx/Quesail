@@ -6182,6 +6182,7 @@
     "最近卡顿事件（%1 条）：": "Letzte Hänger-Ereignisse (%1):",
     "最近失败原因": "Letzter Fehlergrund",
     "最近完成时间": "Zuletzt abgeschlossen",
+    "最近慢事件（%1 条）：": "Letzte langsame Ereignisse (%1):",
     "最近执行时间": "Zuletzt ausgeführt",
     "最近更新 %1 · 会话 %2 · 锁边 %3 · 慢查询 %4": "Zuletzt aktualisiert %1 · Sitzungen %2 · Sperrkanten %3 · Langsame Abfragen %4",
     "最近查询 Profile (SHOW QUERY PROFILE)": "Aktuelle Query Profiles (SHOW QUERY PROFILE)",

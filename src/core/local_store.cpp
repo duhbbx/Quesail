@@ -1,5 +1,6 @@
 #include "quesail/local_store.hpp"
 #include "quesail/brand_compatibility.hpp"
+#include "quesail/fault_injection.hpp"
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -276,6 +277,12 @@ std::optional<QByteArray> LocalStore::document(const QString &key) const {
 void LocalStore::putDocument(const QString &key, const QByteArray &bytes) {
   if (bytes.size() > 8 * 1024 * 1024)
     throw std::runtime_error("本地配置超过 8 MiB");
+  if (const FaultHit hit = evaluateFaultPoint("local_store.before_write"); hit.triggered()) {
+    if (hit.action == FaultAction::ReturnBusy)
+      throw BusyError(hit.errorMessage.isEmpty() ? std::string("SQLITE_BUSY (injected)") : hit.errorMessage.toStdString());
+    if (hit.action == FaultAction::FailWithError)
+      throw std::runtime_error(hit.errorMessage.isEmpty() ? std::string("Injected fault at local_store.before_write") : hit.errorMessage.toStdString());
+  }
   retryBusy([&] {
     Statement s(d->db, "INSERT INTO app_documents(key,value) VALUES(?,?) ON "
                        "CONFLICT(key) DO UPDATE SET value=excluded.value");

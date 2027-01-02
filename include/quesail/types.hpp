@@ -207,6 +207,7 @@ struct QueryExecutionOptions {
     bool continueOnError = false;
     QString cassandraConsistency;
     QByteArray pageCursor;
+    std::optional<SqlTraceContextConfig> traceContext;
 };
 struct QueryLimits {
     static constexpr int kMinRows = 1;
@@ -304,6 +305,8 @@ struct QueryResult {
     QString nextPageCursorKind;
     QStringList serverMessages;
     bool serverMessagesTruncated = false;
+    QueryStageTimings stageTimings;
+    QString traceId, traceparent;
 };
 struct EditableQuerySnapshot;
 struct QueryDataSource {
@@ -339,6 +342,7 @@ struct QueryOutcome {
     int attemptedStatements=0; // Original statements actually handed to a driver.
     bool scriptCommitted = false, scriptRolledBack = false;
     CatalogDatabaseSet committedCatalogDatabases;
+    QString traceId, traceparent;
 };
 }
 Q_DECLARE_METATYPE(quesail::QueryResult)

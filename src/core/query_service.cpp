@@ -13,7 +13,9 @@
 #include "quesail/consul_commands.hpp"
 #include "quesail/nacos_commands.hpp"
 #include "quesail/operation_timing.hpp"
+#include "quesail/fault_injection.hpp"
 #include "quesail/query_cursor_paging.hpp"
+#include "quesail/query_instrumentation.hpp"
 #include "quesail/query_service.hpp"
 #include "quesail/session_language_sync.hpp"
 #include "query_preview_dispatcher.hpp"
@@ -343,7 +345,7 @@ public:
             for (int attempt = 0; attempt < 2; ++attempt) {
             bool reused = false, retryWholeSql = false, stmtReadOnly = preExecReadOnly, stmtTxActive = false, stmtProtected = false;
             try {
-            auto& active=session(profile,options.sessionId,&reused); stmtProtected = active.protectedSessionContext;
+            QElapsedTimer connectTimer; connectTimer.start(); auto& active=session(profile,options.sessionId,&reused); const qint64 connectUs = qMax<qint64>(0, connectTimer.nsecsElapsed() / 1000); stmtProtected = active.protectedSessionContext; if (const auto f = evaluateFaultPoint("query.after_connect", cancel); f.triggered() && f.action == FaultAction::FailWithError) throw std::runtime_error(f.errorMessage.isEmpty() ? "Injected fault at query.after_connect" : f.errorMessage.toStdString());
             if(active.schema!=options.schema){
                 const auto transactionState=active.db->transactionState(); stmtTxActive = (transactionState != TransactionState::Idle && transactionState != TransactionState::Unavailable);
                 if(stmtTxActive)throw std::runtime_error("请先提交或回滚当前事务，再切换 Schema");
@@ -465,18 +467,16 @@ public:
                     stmtProtected = active.protectedSessionContext;
                     Database::ProgressGuard progressGuard(*active.db, [&](double pct, qint64 rows, qint64 total) { if (onProgress) onProgress({options.sessionId, int(i) + 1, int(statements.size()), {}, false, true, false, 0, 0, {}, int(span.begin), int(span.end), pct, rows, total}); });
                     try {
-                        if (preview && i == 0 && !span.compound && (first == "SELECT" || first == "WITH")) {
-                            result = active.db->executeWithPreview(bound ? bound->sql : text,
-                                bound ? &bound->values : nullptr, current, cancel, preview);
-                            if (flushPreview && result.error.isEmpty() && !result.cancelled) flushPreview(result);
-                        } else if (!span.compound && (bound || true) && (!options.pageCursor.isEmpty() || quesail::supportsQueryCursorPaging(profile.driver))) { result = quesail::executeWithCursorPaging(*active.db, profile, bound ? bound->sql : text, bound ? bound->values : QVector<QVariant>{}, current, options.pageCursor, cancel); } else if (bound) { result = span.compound ? active.db->executeDefinition(bound->sql, current, cancel, bound->values) : active.db->executeBound(bound->sql, bound->values, current, cancel); } else result = span.compound ? active.db->executeDefinition(text, current, cancel) : active.db->execute(text, current, cancel);
+                        const bool usePreview = preview && i == 0 && !span.compound && (first == "SELECT" || first == "WITH");
+                        const bool useCursor = !span.compound && (!options.pageCursor.isEmpty() || quesail::supportsQueryCursorPaging(profile.driver));
+                        result = executeStatementInstrumented(*active.db, profile, text, bound, span.compound, usePreview, useCursor, current, options.pageCursor, cancel, preview, flushPreview, options.traceContext ? &*options.traceContext : nullptr, connectUs, reused);
                     } catch (const std::exception &error) {
                         result.error = QString::fromUtf8(error.what()); result.cancelled = cancel->load(); result.elapsedMs = statementTimer.elapsed();
                         SessionRetryContext rctx; rctx.reusedSession = reused; rctx.alreadyRetried = (attempt > 0); rctx.cancelled = result.cancelled || cancel->load(); rctx.readOnlyOperation = stmtReadOnly; rctx.inActiveTransaction = stmtTxActive; rctx.atomicScript = options.atomicScript; rctx.protectedSessionContext = stmtProtected; rctx.sessionHealthy = active.db->healthy(); rctx.hadPartialOutput = !result.rows.isEmpty(); rctx.executedStatements = outcome.executedStatements; rctx.errorMessage = result.error;
                         if (i == 0 && canTransparentlyRetryAfterDisconnect(rctx)) { retryWholeSql = true; break; }
                         if (!scriptErrors.enabled || result.cancelled || cancel->load() || !active.db->healthy()) { reportCompletion(result); throw; }
                     }
-                    result.elapsedMs = statementTimer.elapsed();
+                    result.elapsedMs = statementTimer.elapsed(); if (!result.traceId.isEmpty()) { outcome.traceId = result.traceId; outcome.traceparent = result.traceparent; }
                     if (i == 0 && !result.error.isEmpty()) {
                         SessionRetryContext rctx; rctx.reusedSession = reused; rctx.alreadyRetried = (attempt > 0); rctx.cancelled = result.cancelled || cancel->load(); rctx.readOnlyOperation = stmtReadOnly; rctx.inActiveTransaction = stmtTxActive; rctx.atomicScript = options.atomicScript; rctx.protectedSessionContext = stmtProtected; rctx.sessionHealthy = active.db->healthy(); rctx.hadPartialOutput = !result.rows.isEmpty(); rctx.executedStatements = outcome.executedStatements; rctx.errorMessage = result.error;
                         if (canTransparentlyRetryAfterDisconnect(rctx)) { retryWholeSql = true; break; }

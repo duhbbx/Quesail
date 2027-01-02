@@ -36,4 +36,32 @@ struct QueryStatementTrace {
 
 enum class ImpactQueryKind { MatchingRows, TotalRows };
 using ImpactQueryTrace = std::function<void(int, ImpactQueryKind, QString)>;
+
+struct SqlTraceContextConfig {
+    bool enabled = false;
+    QString application = QStringLiteral("quesail");
+    QString connectionName;
+    QString tabLabel;
+    QString traceId;
+    QString spanId;
+    bool includeTraceparent = true;
+};
+
+struct QueryStageTimings {
+    qint64 connectUs = -1;
+    qint64 prepareUs = -1;
+    qint64 executeUs = -1;
+    qint64 firstRowUs = -1;
+    qint64 fetchUs = -1;
+    qint64 decodeUs = -1;
+    qint64 totalUs = 0;
+    bool sessionReused = false;
+
+    bool hasAnyStage() const noexcept {
+        return connectUs >= 0 || prepareUs >= 0 || executeUs >= 0 ||
+               firstRowUs >= 0 || fetchUs >= 0 || decodeUs >= 0 || totalUs > 0;
+    }
+
+    QString formatCompactSummary() const;
+};
 }

@@ -1,10 +1,14 @@
 #include "ui_perf_monitor.hpp"
+#include "quesail/chrome_trace.hpp"
 #include "quesail/i18n.hpp"
 
 #include <QApplication>
 #include <QDebug>
+#include <QEvent>
 #include <QGuiApplication>
+#include <QMetaEnum>
 #include <QTimer>
+#include <QVariantMap>
 #include <QWidget>
 #include <algorithm>
 
@@ -43,6 +47,15 @@ UiPerfMonitor::UiPerfMonitor(QObject *parent) : QObject(parent) {
         if (ok) {
             stallThresholdMs_ = qBound(qint64(16), parsed, qint64(5000));
             logStalls_ = true;
+        }
+    }
+    const QByteArray traceEnv = qgetenv("QUESAIL_UI_EVENT_TRACE_MS");
+    if (!traceEnv.isEmpty()) {
+        bool traceOk = false;
+        const qint64 parsed = traceEnv.toLongLong(&traceOk);
+        if (traceOk && parsed > 0) {
+            slowEventThresholdMs_.store(qBound(qint64(1), parsed, qint64(5000)), std::memory_order_relaxed);
+            slowEventTracingEnabled_.store(true, std::memory_order_relaxed);
         }
     }
     lagRing_.reserve(kMaxLagSamples);
@@ -86,6 +99,61 @@ void UiPerfMonitor::setStartupReport(const QString &report) {
 
 void UiPerfMonitor::setStallThresholdMs(qint64 thresholdMs) {
     stallThresholdMs_ = qBound(qint64(16), thresholdMs, qint64(5000));
+}
+
+void UiPerfMonitor::setSlowEventTracingEnabled(bool enabled) {
+    slowEventTracingEnabled_.store(enabled, std::memory_order_relaxed);
+}
+
+void UiPerfMonitor::setSlowEventThresholdMs(qint64 thresholdMs) {
+    slowEventThresholdMs_.store(qBound(qint64(1), thresholdMs, qint64(5000)), std::memory_order_relaxed);
+}
+
+void UiPerfMonitor::recordSlowEvent(int eventType,
+                                    const QString &receiverName,
+                                    const QString &receiverClass,
+                                    qint64 traceStartUs,
+                                    qint64 elapsedUs) {
+    const QMetaEnum eventEnum = QMetaEnum::fromType<QEvent::Type>();
+    const char *rawKey = eventEnum.valueToKey(eventType);
+    const QString typeName = rawKey ? QString::fromLatin1(rawKey) : QString::number(eventType);
+
+    UiSlowEvent ev;
+    ev.timestamp = QDateTime::currentDateTime();
+    ev.elapsedUs = qMax<qint64>(0, elapsedUs);
+    ev.traceStartUs = qMax<qint64>(0, traceStartUs);
+    ev.eventType = eventType;
+    ev.eventTypeName = typeName;
+    ev.receiverName = receiverName;
+    ev.receiverClass = receiverClass;
+    if (int(recentSlowEvents_.size()) >= kMaxSlowEvents)
+        recentSlowEvents_.removeFirst();
+    recentSlowEvents_.push_back(ev);
+
+    QVariantMap args;
+    args.insert(QStringLiteral("eventType"), typeName);
+    args.insert(QStringLiteral("receiver"), receiverName);
+    args.insert(QStringLiteral("class"), receiverClass);
+    quesail::recordChromeTraceSpan(QStringLiteral("ui.event"),
+                                   typeName + QLatin1Char(':') + (receiverName.isEmpty() ? receiverClass : receiverName),
+                                   ev.traceStartUs,
+                                   ev.elapsedUs,
+                                   args);
+}
+
+void UiPerfMonitor::recordSqlPhaseSummary(const QString &dialect,
+                                          qint64 sourceBytes,
+                                          qint64 totalUs,
+                                          const QString &breakdown) {
+    SqlPhaseReportEntry entry;
+    entry.timestamp = QDateTime::currentDateTime();
+    entry.dialect = dialect;
+    entry.sourceBytes = qMax<qint64>(0, sourceBytes);
+    entry.totalUs = qMax<qint64>(0, totalUs);
+    entry.breakdown = breakdown;
+    if (int(recentSqlPhases_.size()) >= kMaxSqlPhases)
+        recentSqlPhases_.removeFirst();
+    recentSqlPhases_.push_back(entry);
 }
 
 void UiPerfMonitor::onHeartbeatTick() {
@@ -157,6 +225,8 @@ void UiPerfMonitor::reset() {
     over200MsCount_ = 0;
     suppressedInactiveStalls_ = 0;
     recentStalls_.clear();
+    recentSlowEvents_.clear();
+    recentSqlPhases_.clear();
 }
 
 UiPerfSnapshot UiPerfMonitor::snapshot() const {
@@ -169,7 +239,11 @@ UiPerfSnapshot UiPerfMonitor::snapshot() const {
     snap.suppressedInactiveStalls = suppressedInactiveStalls_;
     snap.stallThresholdMs = stallThresholdMs_;
     snap.active = active_;
+    snap.slowEventTracingEnabled = isSlowEventTracingEnabled();
+    snap.slowEventThresholdMs = slowEventThresholdMs();
     snap.recentStalls = recentStalls_;
+    snap.recentSlowEvents = recentSlowEvents_;
+    snap.recentSqlPhases = recentSqlPhases_;
     snap.startupReport = startupReport_;
 
     if (!lagRing_.isEmpty()) {
@@ -207,11 +281,25 @@ QString UiPerfMonitor::formatSummaryReport() const {
                          .arg(ev.activeWindow, ev.focusWidget);
         }
     }
+    if (!s.recentSlowEvents.isEmpty()) {
+        lines << quesail::trText(QStringLiteral("最近慢事件（%1 条）：")).arg(int(s.recentSlowEvents.size()));
+        for (int i = int(s.recentSlowEvents.size()) - 1; i >= 0; --i) {
+            const auto &ev = s.recentSlowEvents.at(i);
+            lines << QStringLiteral("  %1  %2 ms  event=%3  target=%4 (%5)")
+                         .arg(ev.timestamp.toString(QStringLiteral("HH:mm:ss.zzz")))
+                         .arg(QString::number(static_cast<double>(ev.elapsedUs) / 1000.0, 'f', 2))
+                         .arg(ev.eventTypeName, ev.receiverName, ev.receiverClass);
+        }
+    }
     if (!s.startupReport.trimmed().isEmpty()) {
         lines << QString();
         lines << s.startupReport.trimmed();
     }
     return lines.join(QLatin1Char('\n'));
+}
+
+QByteArray UiPerfMonitor::exportPerfettoTraceJson() const {
+    return quesail::exportChromeTraceJson(startupReport_);
 }
 
 } // namespace quesail::ui

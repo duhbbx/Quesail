@@ -957,7 +957,7 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
     d.snapshot.routine = start.definition.node.object;
     d.snapshot.schema = start.definition.node.schema;
     d.snapshot.sourceKey = start.definition.node.key;
-    d.breakpoints = std::move(points);
+    d.breakpoints = start.coverageOnly ? QVector<DebugBreakpoint>() : std::move(points);
     d.targetCancel = targetCancel;
     d.event = 0;
     d.peekSeq = 0;
@@ -991,7 +991,8 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
         run(*d.control, "SET SESSION lock_wait_timeout=3", cancel);
         const bool singleSessionReplay =
             mySqlCopyRequiresSingleSessionReplay(d.profile.driver);
-        const bool recordTrace = start.recordTrace || singleSessionReplay;
+        const bool recordTrace =
+            start.recordTrace || start.coverageOnly || singleSessionReplay;
         if (recordTrace) {
             run(*d.control,
                 "CREATE TABLE " + d.mailbox +
@@ -1169,7 +1170,7 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
                 if (totalBytes > maxTraceBytes)
                     break;
                 d.capture(point, payload);
-                if (!hadServerProfile)
+                if (!hadServerProfile && d.snapshot.line > 0)
                     d.snapshot.lineStats[d.snapshot.line].hitCount += 1;
                 for (const auto &b : d.breakpoints) {
                     if (b.enabled && b.line == d.snapshot.line &&
@@ -1178,6 +1179,8 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
                             d.snapshot.line, b.logMessage, d.snapshot.variables);
                     }
                 }
+                if (start.coverageOnly && !start.recordTrace)
+                    continue;
                 auto step = d.snapshot;
                 step.traceSteps.clear();
                 step.error.clear();

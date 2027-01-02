@@ -111,7 +111,11 @@ set(quesail_core_sources
     src/core/system_metadata.cpp
     src/core/multi_query.cpp
     src/core/multi_query_scope.cpp
+    src/core/chrome_trace.cpp
+    src/core/fault_injection.cpp
     src/core/operation_timing.cpp
+    src/core/query_instrumentation.cpp
+    src/core/routine_coverage.cpp
     src/core/planner_statistics.cpp
     src/core/query_analysis.cpp
     src/core/query_context.cpp

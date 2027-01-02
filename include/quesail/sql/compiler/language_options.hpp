@@ -92,6 +92,7 @@ struct LanguageOptions : ServerVersionOptions {
   std::optional<bool> duckDbIntegerDivision; // Effective integer_division setting, when known.
   bool calciteExtensions = false;
   bool describeSelectArity = false, describeQueryOutput = false;
+  bool collectPhaseTrace = false;
   SqlServerResultAnalysis sqlServerResultAnalysis = SqlServerResultAnalysis::None;
   bool checkEmbeddedSql = false; // Runtime advisory on directly quoted SQL text.
   // MySQL/MariaDB/TiDB native function-token lookup skips whitespace in this mode.

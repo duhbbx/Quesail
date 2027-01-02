@@ -1235,6 +1235,10 @@ quesail_add_desktop_test(quesail-git-versioning-tests quesail-git-versioning
     SOURCES tests/git_versioning_test.cpp
     PCH)
 
+quesail_add_desktop_test(quesail-instrumentation-suite-tests quesail-instrumentation-suite
+    SOURCES tests/instrumentation_suite_test.cpp
+    PCH)
+
 quesail_add_core_test(quesail-docker-deep-tests quesail-docker-deep
     SOURCES tests/docker_deep_test.cpp
     INCLUDES src/core

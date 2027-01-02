@@ -6182,6 +6182,7 @@
     "最近卡顿事件（%1 条）：": "Recent stall events (%1):",
     "最近失败原因": "Latest failure reason",
     "最近完成时间": "Last Completed",
+    "最近慢事件（%1 条）：": "Recent slow events (%1):",
     "最近执行时间": "Last Executed",
     "最近更新 %1 · 会话 %2 · 锁边 %3 · 慢查询 %4": "Last Updated %1 · Sessions %2 · Lock Edges %3 · Slow Queries %4",
     "最近查询 Profile (SHOW QUERY PROFILE)": "Recent Query Profiles (SHOW QUERY PROFILE)",
