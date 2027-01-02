@@ -135,6 +135,7 @@ set(quesail_desktop_editor_sources
     apps/desktop/editor_statement_gutter.cpp
     apps/desktop/editor_statement_frame.cpp
     apps/desktop/editor_git_gutter.cpp
+    apps/desktop/editor_debug_overlay.cpp
     apps/desktop/sql_diff_view.cpp
     apps/desktop/editor_indent_guides.cpp
     apps/desktop/editor_bracket_pairs.cpp
@@ -415,6 +416,7 @@ set(quesail_desktop_library_sources
     apps/desktop/db2_mqt_dialog.cpp
     apps/desktop/debug_controller.cpp
     apps/desktop/debug_pane.cpp
+    apps/desktop/debug_timeline_bar.cpp
     apps/desktop/routine_profiler_panel.cpp
     apps/desktop/routine_test_window.cpp
     apps/desktop/ops_script_dialog.cpp

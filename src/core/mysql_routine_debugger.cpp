@@ -24,6 +24,8 @@ constexpr int maxPoints = 512;
 constexpr int maxVariables = 48;
 constexpr int maxValueBytes = 128;
 constexpr int maxEventBytes = 16 * 1024;
+constexpr int maxTraceSteps = 500;
+constexpr qint64 maxTraceBytes = 4 * 1024 * 1024;
 constexpr int maxRunMilliseconds = 60000;
 
 [[noreturn]] void fail(const QString &message) {
@@ -331,6 +333,18 @@ QString helperSql(const QString &name, const QString &mailbox) {
            "  IF NOT released OR end_run THEN\n"
            "    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Quesail test debug "
            "paused without a controller';\n"
+           "  END IF;\n"
+           "END";
+}
+QString recordHelperSql(const QString &name, const QString &mailbox) {
+    return "CREATE PROCEDURE " + name +
+           "(IN point_no INT, IN snapshot_bytes VARBINARY(16384)) SQL SECURITY "
+           "INVOKER\n"
+           "BEGIN\n"
+           "  IF (SELECT COUNT(*) FROM " + mailbox + ") < " +
+           QString::number(maxTraceSteps) + " THEN\n"
+           "    INSERT INTO " + mailbox +
+           " (point, payload) VALUES (point_no, snapshot_bytes);\n"
            "  END IF;\n"
            "END";
 }
@@ -674,19 +688,30 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
             fail("无法复用原例程的 SQL 模式。");
         run(*d.control, "SET SESSION sql_mode='" + mode + "'", cancel);
         run(*d.control, "SET SESSION lock_wait_timeout=3", cancel);
-        run(*d.control,
-            "CREATE TABLE " + d.mailbox +
-                " ("
-                "event_id BIGINT NOT NULL, acknowledged BIGINT NOT NULL, point "
-                "INT NOT NULL, "
-                "payload VARBINARY(16384), stopped TINYINT NOT NULL, heartbeat "
-                "BIGINT NOT NULL"
-                ") ENGINE=MEMORY",
-            cancel);
-        d.hasMailbox = true;
-        run(*d.control, "INSERT INTO " + d.mailbox + " VALUES (0,0,0,NULL,0,0)",
-            cancel);
-        run(*d.control, helperSql(d.hook, d.mailbox), cancel);
+        const bool recordTrace = start.recordTrace;
+        if (recordTrace) {
+            run(*d.control,
+                "CREATE TABLE " + d.mailbox +
+                    " (event_id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, "
+                    "point INT NOT NULL, payload VARBINARY(16384)) ENGINE=MEMORY",
+                cancel);
+            d.hasMailbox = true;
+            run(*d.control, recordHelperSql(d.hook, d.mailbox), cancel);
+        } else {
+            run(*d.control,
+                "CREATE TABLE " + d.mailbox +
+                    " ("
+                    "event_id BIGINT NOT NULL, acknowledged BIGINT NOT NULL, point "
+                    "INT NOT NULL, "
+                    "payload VARBINARY(16384), stopped TINYINT NOT NULL, heartbeat "
+                    "BIGINT NOT NULL"
+                    ") ENGINE=MEMORY",
+                cancel);
+            d.hasMailbox = true;
+            run(*d.control, "INSERT INTO " + d.mailbox + " VALUES (0,0,0,NULL,0,0)",
+                cancel);
+            run(*d.control, helperSql(d.hook, d.mailbox), cancel);
+        }
         d.hasHook = true;
         run(*d.control, d.plan.definition, cancel);
         d.hasCopy = true;
@@ -747,6 +772,58 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
             }
         });
         d.targetId = id.get();
+        if (recordTrace) {
+            QElapsedTimer elapsed;
+            elapsed.start();
+            while (!cancel->load() && elapsed.elapsed() < maxRunMilliseconds) {
+                if (d.result.wait_for(std::chrono::seconds(0)) ==
+                    std::future_status::ready)
+                    break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            }
+            if (d.result.wait_for(std::chrono::seconds(0)) !=
+                std::future_status::ready) {
+                fail(cancel->load() ? "调试操作已停止。"
+                                    : "测试副本执行超过 60 秒，已停止。");
+            }
+            const auto finished = d.result.get();
+            const auto traceResult = run(
+                *d.control,
+                "SELECT event_id, point, payload FROM " + d.mailbox +
+                    " ORDER BY event_id ASC LIMIT " +
+                    QString::number(maxTraceSteps),
+                cancel, {maxTraceSteps, int(maxTraceBytes), maxEventBytes});
+            QVector<DebugSnapshot> steps;
+            qint64 totalBytes = 0;
+            for (const auto &row : traceResult.rows) {
+                const int point = row.value(1).toInt();
+                if (point < 1 || point > int(d.plan.points.size()))
+                    continue;
+                const QByteArray payload = row.value(2).toByteArray();
+                totalBytes += payload.size();
+                if (totalBytes > maxTraceBytes)
+                    break;
+                d.capture(point, payload);
+                auto step = d.snapshot;
+                step.traceSteps.clear();
+                step.error.clear();
+                step.output.clear();
+                steps.push_back(std::move(step));
+            }
+            d.snapshot.traceSteps = std::move(steps);
+            d.snapshot.state =
+                finished.error.isEmpty() ? DebugState::Finished : DebugState::Error;
+            d.snapshot.error = finished.error;
+            if (!finished.error.isEmpty())
+                d.stale();
+            if (!finished.output.isEmpty()) {
+                if (!d.snapshot.output.isEmpty())
+                    d.snapshot.output += '\n';
+                d.snapshot.output += finished.output;
+            }
+            d.cleanup(false);
+            return d.snapshot;
+        }
         const bool hasEnabledBreakpoint = std::any_of(
             d.breakpoints.cbegin(), d.breakpoints.cend(),
             [&](const auto &b) {
@@ -804,5 +881,17 @@ DebugSnapshot MySqlRoutineDebugger::heartbeat() {
     } catch (const std::exception &e) {
         return d.failure(QString::fromUtf8(e.what()));
     }
+}
+QString recordHelperSql(const QString &name, const QString &mailbox) {
+    return "CREATE PROCEDURE " + name +
+           "(IN point_no INT, IN snapshot_bytes VARBINARY(16384)) SQL SECURITY "
+           "INVOKER\n"
+           "BEGIN\n"
+           "  IF (SELECT COUNT(*) FROM " + mailbox + ") < " +
+           QString::number(maxTraceSteps) + " THEN\n"
+           "    INSERT INTO " + mailbox +
+           " (point, payload) VALUES (point_no, snapshot_bytes);\n"
+           "  END IF;\n"
+           "END";
 }
 } // namespace quesail

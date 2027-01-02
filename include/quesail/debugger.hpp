@@ -88,6 +88,7 @@ struct DebugSnapshot {
     QSet<int> executableLines;
     QString source, sourceKey, routine, schema, error, output;
     int line = 0, selectedFrame = 0;
+    QVector<DebugSnapshot> traceSteps;
 };
 struct DebugStart {
     SourceDefinition definition;
@@ -96,6 +97,7 @@ struct DebugStart {
     QVector<QVariant> mysqlArguments;
     QVector<QVariant> objectScriptArguments;
     bool inContext = false;
+    bool recordTrace = false;
     QString attachId, attachNode;
     int attachPort = 0, targetPid = 0;
 };

@@ -802,6 +802,100 @@ class DebuggerTest : public QObject {
             session.stop();
         }
     }
+    void mysqlRecordTraceCapturesStepsAndSurvivesRollback() {
+        struct TraceDb final : Database {
+            QStringList &calls_;
+            std::mutex &mutex_;
+            bool failCall_;
+            TraceDb(QStringList &calls, std::mutex &mutex, bool failCall)
+                : calls_(calls), mutex_(mutex), failCall_(failCall) {}
+            QueryResult execute(const QString &sql, QueryLimits, const Cancellation &) override {
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    calls_ << sql;
+                }
+                if (sql == "SELECT DATABASE(), @@server_uuid") return rows({{"debug_test", "fixture-uuid"}});
+                if (sql == "SELECT CONNECTION_ID(), @@server_uuid") return rows({{101, "fixture-uuid"}});
+                if (sql.startsWith("CALL ") && failCall_) {
+                    QueryResult r;
+                    r.error = "division by zero";
+                    return r;
+                }
+                if (sql.startsWith("SELECT event_id, point, payload") && sql.contains("ORDER BY event_id ASC")) {
+                    QueryResult r;
+                    r.rows << QVector<QVariant>{1, 1, QByteArray("[[\"MQ==\",0]]")};
+                    if (!failCall_)
+                        r.rows << QVector<QVariant>{2, 2, QByteArray("[[\"Mg==\",0]]")};
+                    return r;
+                }
+                if (sql == "SELECT @nd_dbg_return") return rows({{"2"}});
+                return {};
+            }
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return "8.4.7"; }
+        };
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::MySQL;
+        profile.database = "debug_test";
+        CatalogNode node;
+        node.kind = "procedure";
+        node.object = "trace_demo";
+        node.database = "debug_test";
+        node.schema = "debug_test";
+        DebugStart start;
+        start.definition.exists = true;
+        start.definition.node = node;
+        start.definition.sql =
+            "CREATE PROCEDURE trace_demo(IN p INT)\n"
+            "BEGIN\n"
+            "  SET p = p + 1;\n"
+            "  SET p = p + 2;\n"
+            "END";
+        start.mysqlArguments << 1;
+        start.recordTrace = true;
+
+        // Case A: normal completion captures full trace, rolls back, cleans up, no DO SLEEP.
+        {
+            QStringList calls;
+            std::mutex mutex;
+            DebugSession session(profile, [&](const auto &) {
+                return std::make_unique<TraceDb>(calls, mutex, false);
+            });
+            const auto cancel = cancellation();
+            QVERIFY(session.inspect(node, cancel).ready);
+            const auto res = session.start(start, {}, {}, cancel, cancellation());
+            QVERIFY2(res.state == DebugState::Finished, qPrintable(res.error));
+            QCOMPARE(res.traceSteps.size(), 2);
+            QCOMPARE(res.traceSteps.at(0).line, 3);
+            QCOMPARE(res.traceSteps.at(0).variables.at(0).value, QString("1"));
+            QVERIFY(!res.traceSteps.at(0).variables.at(0).changed);
+            QCOMPARE(res.traceSteps.at(1).line, 4);
+            QCOMPARE(res.traceSteps.at(1).variables.at(0).value, QString("2"));
+            QVERIFY(res.traceSteps.at(1).variables.at(0).changed);
+            QVERIFY(calls.contains("ROLLBACK"));
+            QCOMPARE(calls.filter(QRegularExpression("^DROP PROCEDURE IF EXISTS ")).size(), 2);
+            QCOMPARE(calls.filter(QRegularExpression("^DROP TABLE IF EXISTS ")).size(), 1);
+            const auto helpers = calls.filter(QRegularExpression("^CREATE PROCEDURE .+_hook"));
+            QCOMPARE(helpers.size(), 1);
+            QVERIFY(helpers.front().contains("INSERT INTO"));
+            QVERIFY(!helpers.front().contains("DO SLEEP"));
+        }
+        // Case B: mid-run error preserves post-mortem trace steps.
+        {
+            QStringList calls;
+            std::mutex mutex;
+            DebugSession session(profile, [&](const auto &) {
+                return std::make_unique<TraceDb>(calls, mutex, true);
+            });
+            const auto cancel = cancellation();
+            QVERIFY(session.inspect(node, cancel).ready);
+            const auto res = session.start(start, {}, {}, cancel, cancellation());
+            QCOMPARE(res.state, DebugState::Error);
+            QVERIFY(res.error.contains("division by zero"));
+            QCOMPARE(res.traceSteps.size(), 1);
+            QCOMPARE(res.traceSteps.at(0).line, 3);
+        }
+    }
     void mysqlFunctionWithCharsetReturnAndCaseWhenInstrumentsCleanly() {
         const QString fnSql = QStringLiteral(
             "CREATE DEFINER=`root`@`%` FUNCTION `fn_ec_customer_tier`(p_total DECIMAL(14,2)) RETURNS varchar(20) CHARSET utf8mb4\n"

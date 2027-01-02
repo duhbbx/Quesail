@@ -1,6 +1,7 @@
 #include "debug_pane.hpp"
 #include "components.hpp"
 #include "debug_controller.hpp"
+#include "debug_timeline_bar.hpp"
 #include "editor.hpp"
 #include "export_paths.hpp"
 #include "quesail/catalog.hpp"
@@ -11,6 +12,7 @@
 #include "quesail/script_document.hpp"
 #include "quesail/ui_theme.hpp"
 #include <QApplication>
+#include <QCheckBox>
 #include <QClipboard>
 #include <QDateTime>
 #include <QDialogButtonBox>
@@ -38,55 +40,10 @@
 #include <algorithm>
 
 namespace {
-QTreeView *makeDebugTable(QStandardItemModel *&model, const QStringList &columns,
-                          QWidget *parent) {
-    auto *view = new QTreeView(parent);
-    view->setAlternatingRowColors(true);
-    view->setUniformRowHeights(true);
-    view->setSelectionMode(QAbstractItemView::ExtendedSelection);
-    view->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    model = new QStandardItemModel(view);
-    model->setHorizontalHeaderLabels(columns);
-    view->setModel(model);
-    view->header()->setStretchLastSection(true);
-    view->header()->setDefaultSectionSize(180);
-    return view;
-}
-
-QStandardItem *makeCell(const QString &text) {
-    auto *item = new QStandardItem(text.left(32768));
-    item->setEditable(false);
-    item->setToolTip(text.left(32768));
-    return item;
-}
-
-void appendVariableRows(QStandardItem *parent, const quesail::DebugVariable &v,
-                        int depth = 0) {
-    if (depth > 8)
-        return;
-    const auto &c = quesail::activeThemeSpec().colors;
-    auto *name = makeCell(v.name);
-    auto *type = makeCell(v.type);
-    const QString text = v.stale
-        ? quesail::trText(QStringLiteral("执行后未更新：%1")).arg(v.value)
-        : !v.error.isEmpty()
-            ? quesail::trText(QStringLiteral("不可用：%1")).arg(v.error)
-            : v.value;
-    auto *value = makeCell(text);
-    if (v.changed) {
-        const QColor changedBg(c.badgeStagingBg);
-        const QColor changedFg(c.badgeStagingFg);
-        for (auto *item : {name, type, value}) {
-            item->setBackground(changedBg);
-            item->setForeground(changedFg);
-        }
-    }
-    if (v.stale || !v.error.isEmpty())
-        value->setForeground(QColor(c.danger));
-    parent->appendRow({name, type, value});
-    for (const auto &child : v.children)
-        appendVariableRows(name, child, depth + 1);
-}
+using quesail::ui::debug_helpers::appendVariableRows;
+using quesail::ui::debug_helpers::installDebugVariableContextMenu;
+using quesail::ui::debug_helpers::makeCell;
+using quesail::ui::debug_helpers::makeDebugTable;
 
 QString routineBody(const quesail::SourceDefinition &d,
                     quesail::DatabaseKind kind) {
@@ -134,6 +91,7 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
     auto *toolbarStrip = new quesail::ui::OverflowStrip;
     auto *toolbar = toolbarStrip->row();
     startButton_ = new quesail::ui::Button(QStringLiteral("启动 / 继续"), QStringLiteral("debugContinue"), Icon::Run);
+    recordButton_ = new quesail::ui::Button(QStringLiteral("录制回放"), QStringLiteral("debugRecordTrace"), Icon::Undo);
     over_ = new quesail::ui::Button(QStringLiteral("逐过程"), QStringLiteral("debugStepOver"), Icon::Next);
     into_ = new quesail::ui::Button(QStringLiteral("逐语句"), QStringLiteral("debugStepInto"), Icon::Down);
     out_ = new quesail::ui::Button(QStringLiteral("跳出"), QStringLiteral("debugStepOut"), Icon::Up);
@@ -161,7 +119,7 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
     keymap_->setToolTip(QStringLiteral("调试快捷键方案（仅在当前调试页生效）"));
     keymap_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
 
-    for (auto *b : {startButton_, over_, into_, out_, stop_, check_,
+    for (auto *b : {startButton_, recordButton_, over_, into_, out_, stop_, check_,
                     mysqlCopyButton_, runAssistButton_, outputButton_,
                     selectionButton_, splStartButton_, splStopButton_,
                     splCallButton_, splOpenButton_, collapse_})
@@ -170,7 +128,7 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
     toolbar->addStretch();
     toolbar->addWidget(copy);
     toolbarStrip->complete(
-        {startButton_, over_, into_, out_, stop_, check_, mysqlCopyButton_,
+        {startButton_, recordButton_, over_, into_, out_, stop_, check_, mysqlCopyButton_,
          runAssistButton_, outputButton_, selectionButton_, splStartButton_,
          splStopButton_, splCallButton_, splOpenButton_, collapse_, copy},
         keymap_);
@@ -196,6 +154,8 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
     bannerLayout->addWidget(bannerCopyButton_);
     inlineBanner_->hide();
     layout->addWidget(inlineBanner_);
+    timelineBar_ = new DebugTimelineBar(this);
+    layout->addWidget(timelineBar_);
 
     splitter_ = new QSplitter(Qt::Vertical, this);
     splitter_->setObjectName(QStringLiteral("debugSplitter"));
@@ -207,10 +167,22 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
 
     panels_ = new QTabWidget(splitter_);
     panels_->setObjectName(QStringLiteral("debugPanels"));
-    panels_->addTab(makeDebugTable(variables_, QStringList{QStringLiteral("名称"), QStringLiteral("类型"), QStringLiteral("值")}, panels_),
-                    QStringLiteral("局部变量"));
-    panels_->addTab(makeDebugTable(parameters_, QStringList{QStringLiteral("名称"), QStringLiteral("类型 / 模式"), QStringLiteral("值")}, panels_),
-                    QStringLiteral("参数"));
+    variablesView_ = makeDebugTable(variables_, QStringList{QStringLiteral("名称"), QStringLiteral("类型"), QStringLiteral("值")}, panels_);
+    parametersView_ = makeDebugTable(parameters_, QStringList{QStringLiteral("名称"), QStringLiteral("类型 / 模式"), QStringLiteral("值")}, panels_);
+    panels_->addTab(variablesView_, QStringLiteral("局部变量"));
+    panels_->addTab(parametersView_, QStringLiteral("参数"));
+    auto jumpPrev = [this](const QString &name) {
+        const int idx = timelineBar_->findPreviousChange(name);
+        if (idx >= 0) timelineBar_->jumpTo(idx);
+        else appendOutput(quesail::trText(QStringLiteral("变量 %1 在当前步骤之前没有更早的变化记录。")).arg(name));
+    };
+    auto jumpNext = [this](const QString &name) {
+        const int idx = timelineBar_->findNextChange(name);
+        if (idx >= 0) timelineBar_->jumpTo(idx);
+        else appendOutput(quesail::trText(QStringLiteral("变量 %1 在当前步骤之后没有更新的变化记录。")).arg(name));
+    };
+    installDebugVariableContextMenu(variablesView_, jumpPrev, jumpNext);
+    installDebugVariableContextMenu(parametersView_, jumpPrev, jumpNext);
 
     auto *watches = new QWidget(panels_);
     auto *watchLayout = new QVBoxLayout(watches);
@@ -285,6 +257,16 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
     layout->addWidget(status_);
 
     connect(mysqlCopyButton_, &QToolButton::clicked, this, &DebugPane::mysqlTestCopyRequested);
+    connect(recordButton_, &QToolButton::clicked, this, [this] {
+        if (active()) return;
+        recordTraceOnNextStart_ = true;
+        if (!capabilities_.ready) { autoStartOnReady_ = true; inspect(); return; }
+        recordTraceOnNextStart_ = false;
+        startMySqlTestCopy(true);
+    });
+    connect(timelineBar_, &DebugTimelineBar::stepSelected, this, [this](int, const quesail::DebugSnapshot &snap, bool replay) {
+        renderSnapshotState(snap, replay);
+    });
     connect(bannerRetryButton_, &QToolButton::clicked, this, [this] {
         hideBanner();
         inspect();
@@ -441,7 +423,10 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
             updateControls();
             if (autoStartOnReady_) {
                 autoStartOnReady_ = false;
-                start();
+                const bool rec = recordTraceOnNextStart_;
+                recordTraceOnNextStart_ = false;
+                if (rec && c.backend == quesail::DebugBackend::MySqlTestCopy) startMySqlTestCopy(true);
+                else start();
             }
             return;
         }
@@ -497,6 +482,7 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
     check_->setToolTip(QStringLiteral("检测组件、权限和连接条件"));
     collapse_->setToolTip(QStringLiteral("折叠 / 展开辅助面板；拖动分隔条调整高度"));
     mysqlCopyButton_->setToolTip(QStringLiteral("切换执行临时调试对象的连接与数据库"));
+    recordButton_->setToolTip(QStringLiteral("在独立事务内高速运行并录制完整执行轨迹，结束后可沿时间轴任意回看"));
 
     applyThemeColors();
     updateControls();
@@ -512,6 +498,7 @@ void DebugPane::applyThemeColors() {
     QPalette labelPal = bannerLabel_->palette();
     labelPal.setColor(QPalette::WindowText, QColor(bannerIsError_ ? c.badgeProdFg : c.badgeStagingFg));
     bannerLabel_->setPalette(labelPal);
+    if (timelineBar_) timelineBar_->applyTheme();
 }
 
 void DebugPane::showBanner(const QString &text, bool isError, bool showRetry,
@@ -577,6 +564,10 @@ void DebugPane::setContext(const quesail::ConnectionProfile &profile,
     snapshot_ = {};
     frame_ = 0;
     autoStartOnReady_ = false;
+    recordTraceOnNextStart_ = false;
+    timelineBar_->clear();
+    code_->clearDebugVariables();
+    if (source_) source_->clearDebugVariables();
     code_->setDiagnosticContext(profile.driver);
     code_->setPlainText(routineBody(definition, profile.driver));
     const bool splTrace = quesail::supportsSplFileTrace(profile.driver);
@@ -692,6 +683,8 @@ void DebugPane::updateControls() {
         showControl(b, native && (!mysqlCopy || b != out_));
     showControl(mysqlCopyButton_, supportsMySqlTestCopy());
     mysqlCopyButton_->setEnabled(!busy && !controller_->active());
+    showControl(recordButton_, supportsMySqlTestCopy() && !spl && !jdbcTrace);
+    recordButton_->setEnabled(!busy && !controller_->active() && source_->toPlainText() == definition_.sql);
     keymap_->setVisible(native);
 
     showControl(runAssistButton_, !native && !spl && !jdbcTrace);
@@ -1048,7 +1041,7 @@ void DebugPane::start() {
     controller_->start(start_, breakpoints_, watches_);
 }
 
-void DebugPane::startMySqlTestCopy() {
+void DebugPane::startMySqlTestCopy(bool recordTrace) {
     const auto activeProfile = mysqlTestProfile_.value_or(profile_);
     const QString dbName = activeProfile.database.isEmpty() ? definition_.node.database : activeProfile.database;
 
@@ -1061,10 +1054,14 @@ void DebugPane::startMySqlTestCopy() {
     if (paramCount == 0) {
         start_ = {};
         start_.definition = definition_;
+        start_.recordTrace = recordTrace;
         start_.invocation = quesail::trText(QStringLiteral("调试库 %1 / %2")).arg(activeProfile.name, dbName);
         frame_ = 0;
         snapshot_.state = quesail::DebugState::Starting;
-        appendOutput(QStringLiteral("正在创建并启动调试会话…"));
+        timelineBar_->clear();
+        code_->clearDebugVariables();
+        if (source_) source_->clearDebugVariables();
+        appendOutput(recordTrace ? QStringLiteral("正在录制完整执行轨迹…") : QStringLiteral("正在创建并启动调试会话…"));
         controller_->start(start_, breakpoints_, {});
         return;
     }
@@ -1116,6 +1113,10 @@ void DebugPane::startMySqlTestCopy() {
             params->item(item->row(), 3)->setCheckState(Qt::Unchecked);
     });
 
+    auto *recordCheck = new QCheckBox(QStringLiteral("录制完整轨迹（时间旅行回放）"), &dialog);
+    recordCheck->setObjectName(QStringLiteral("mysqlRecordTraceCheck"));
+    recordCheck->setChecked(recordTrace);
+    layout->addWidget(recordCheck);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("启动调试"));
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
@@ -1130,6 +1131,7 @@ void DebugPane::startMySqlTestCopy() {
 
     start_ = {};
     start_.definition = definition_;
+    start_.recordTrace = recordCheck->isChecked();
     start_.invocation = quesail::trText(QStringLiteral("调试库 %1 / %2")).arg(activeProfile.name, dbName);
     for (int i = 0; i < params->rowCount(); ++i) {
         const bool isNull = params->item(i, 3)->checkState() == Qt::Checked;
@@ -1140,79 +1142,69 @@ void DebugPane::startMySqlTestCopy() {
     }
     frame_ = 0;
     snapshot_.state = quesail::DebugState::Starting;
-    appendOutput(QStringLiteral("正在创建并启动调试会话…"));
+    timelineBar_->clear();
+    code_->clearDebugVariables();
+    if (source_) source_->clearDebugVariables();
+    appendOutput(start_.recordTrace ? QStringLiteral("正在录制完整执行轨迹…") : QStringLiteral("正在创建并启动调试会话…"));
     controller_->start(start_, breakpoints_, {});
 }
 
 void DebugPane::applySnapshot(const quesail::DebugSnapshot &snapshot) {
     snapshot_ = snapshot;
+    const bool paused = snapshot.state == quesail::DebugState::Paused;
+    timelineBar_->setLiveSessionActive(paused);
+    if (!snapshot.traceSteps.isEmpty()) {
+        timelineBar_->loadTrace(snapshot.traceSteps, snapshot.error.isEmpty() ? 0 : int(snapshot.traceSteps.size()) - 1);
+        if (const auto *selected = timelineBar_->currentSnapshot()) renderSnapshotState(*selected, true);
+        appendOutput(quesail::trText(QStringLiteral("轨迹录制完成，共捕获 %1 步（事务已回滚），可拖动上方时间轴回放。")).arg(int(snapshot.traceSteps.size())));
+    } else if (paused) { timelineBar_->recordStep(snapshot); renderSnapshotState(snapshot, false);
+    } else { renderSnapshotState(snapshot, false); }
+    if (!snapshot.error.isEmpty()) {
+        showBanner(snapshot.error, true, capabilities_.backend != quesail::DebugBackend::None, supportsMySqlTestCopy(), true);
+        appendOutput(snapshot.error);
+        if (!paused && snapshot.traceSteps.isEmpty()) panels_->setCurrentWidget(output_);
+    } else {
+        hideBanner();
+        if ((paused || !snapshot.traceSteps.isEmpty()) && panels_->currentIndex() == 5) panels_->setCurrentIndex(0);
+    }
+    if (!paused) capabilities_.ready = false;
+    if (!snapshot.output.isEmpty()) appendOutput(snapshot.output);
+    updateControls();
+    emit activityChanged();
+}
+
+void DebugPane::renderSnapshotState(const quesail::DebugSnapshot &snapshot, bool replayMode) {
     frame_ = snapshot.selectedFrame;
     status_->setText(quesail::debugStateName(snapshot.state) +
                      (snapshot.routine.isEmpty()
                           ? QString{}
                           : QStringLiteral(" · ") + snapshot.routine + QStringLiteral(":") + QString::number(snapshot.line)));
-    variables_->removeRows(0, variables_->rowCount());
-    parameters_->removeRows(0, parameters_->rowCount());
-    watchModel_->removeRows(0, watchModel_->rowCount());
-    stack_->removeRows(0, stack_->rowCount());
-    for (const auto &v : snapshot.variables)
-        appendVariableRows((v.parameter ? parameters_ : variables_)->invisibleRootItem(), v);
-    for (const auto &v : snapshot.watches)
-        appendVariableRows(watchModel_->invisibleRootItem(), v);
+    variables_->removeRows(0, variables_->rowCount()); parameters_->removeRows(0, parameters_->rowCount());
+    watchModel_->removeRows(0, watchModel_->rowCount()); stack_->removeRows(0, stack_->rowCount());
+    for (const auto &v : snapshot.variables) appendVariableRows((v.parameter ? parameters_ : variables_)->invisibleRootItem(), v);
+    for (const auto &v : snapshot.watches) appendVariableRows(watchModel_->invisibleRootItem(), v);
     for (const auto &frame : snapshot.frames) {
         auto *item = makeCell(frame.routine + QStringLiteral(" : ") + QString::number(frame.line));
-        item->setData(frame.index, Qt::UserRole);
-        auto font = item->font();
-        font.setBold(frame.index == 0);
-        item->setFont(font);
+        item->setData(frame.index, Qt::UserRole); auto font = item->font(); font.setBold(frame.index == 0); item->setFont(font);
         stack_->appendRow({item, makeCell(frame.arguments)});
     }
-    if (!snapshot.source.isEmpty() && snapshot.source != code_->toPlainText())
-        code_->setPlainText(snapshot.source);
-    const bool paused = snapshot.state == quesail::DebugState::Paused;
+    if (!snapshot.source.isEmpty() && snapshot.source != code_->toPlainText()) code_->setPlainText(snapshot.source);
+    const bool showAtLine = snapshot.state == quesail::DebugState::Paused || replayMode;
     int line = snapshot.line;
-    for (const auto &frame : snapshot.frames)
-        if (frame.index == snapshot.selectedFrame)
-            line = frame.line;
-    const int activeLine = (paused || !snapshot.error.isEmpty()) && snapshot.selectedFrame == 0 ? line : 0;
+    for (const auto &frame : snapshot.frames) if (frame.index == snapshot.selectedFrame) line = frame.line;
+    const int activeLine = (showAtLine || !snapshot.error.isEmpty()) && snapshot.selectedFrame == 0 ? line : 0;
+    const int srcLine = (activeLine > 0 && viewingActiveRoutine()) ? activeLine + sourceToCodeLineOffset() : 0;
     code_->setDebugExecutionLine(activeLine, snapshot.error);
-    if (source_) {
-        const int srcLine = (activeLine > 0 && viewingActiveRoutine())
-            ? activeLine + sourceToCodeLineOffset()
-            : 0;
-        source_->setDebugExecutionLine(srcLine, snapshot.error);
+    if (source_) source_->setDebugExecutionLine(srcLine, snapshot.error);
+    if (showAtLine && !snapshot.variables.isEmpty()) {
+        code_->setDebugVariables(snapshot.variables, activeLine, replayMode);
+        if (source_ && viewingActiveRoutine()) source_->setDebugVariables(snapshot.variables, srcLine, replayMode);
+    } else { code_->clearDebugVariables(); if (source_) source_->clearDebugVariables(); }
+    if (showAtLine && line > 0) {
+        if (const auto block = code_->document()->findBlockByNumber(line - 1); block.isValid()) { code_->setTextCursor(QTextCursor(block)); code_->centerCursor(); }
     }
-    if (paused && line > 0) {
-        const auto block = code_->document()->findBlockByNumber(line - 1);
-        if (block.isValid()) {
-            code_->setTextCursor(QTextCursor(block));
-            code_->centerCursor();
-        }
-    }
-    if (!snapshot.error.isEmpty()) {
-        showBanner(snapshot.error, true, capabilities_.backend != quesail::DebugBackend::None,
-                   supportsMySqlTestCopy(), true);
-        appendOutput(snapshot.error);
-        if (!paused)
-            panels_->setCurrentWidget(output_);
-    } else {
-        hideBanner();
-        if (paused && panels_->currentIndex() == 5)
-            panels_->setCurrentIndex(0);
-    }
-    if (!paused) {
-        if (snapshot.error.isEmpty()) {
-            code_->setDebugExecutionLine(0);
-            if (source_)
-                source_->setDebugExecutionLine(0);
-        }
-        capabilities_.ready = false;
-    }
-    if (!snapshot.output.isEmpty())
-        appendOutput(snapshot.output);
+    if (!showAtLine && snapshot.error.isEmpty()) { code_->setDebugExecutionLine(0); if (source_) source_->setDebugExecutionLine(0); }
     renderBreakpoints();
-    updateControls();
-    emit activityChanged();
 }
 
 QString DebugPane::sourceKey() const {

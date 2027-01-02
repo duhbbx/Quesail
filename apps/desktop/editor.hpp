@@ -27,6 +27,7 @@ struct ActiveStatementFrame;
 enum class StatementFrameStyle : int;
 class EditorStatementGutter;
 class EditorGitGutter;
+class EditorDebugOverlay;
 // Appearance follows the nearest settings scope, including windows and dialogs.
 QFont sqlTextFont(const QString &family = {}, int size = 12);
 void setSqlTextAppearance(QWidget &, const QString &family, int size, int indent);
@@ -66,6 +67,7 @@ class QLabel;
 class QHideEvent;
 class QFrame;
 class QTreeView;
+namespace quesail { struct DebugVariable; }
 namespace quesail::ui { class DiagnosticCard; }
 
 class SqlHighlighter;
@@ -173,6 +175,9 @@ public:
     bool bracketPairGuidesEnabled() const { return bracketPairGuidesEnabled_; }
     void setDebugBreakpoints(const QMap<int,QPair<bool,QString>>&);
     void setDebugExecutionLine(int,const QString& error={});
+    void setDebugVariables(const QVector<quesail::DebugVariable>&, int activeLine = 0, bool isReplay = false);
+    void clearDebugVariables();
+    EditorDebugOverlay *debugOverlay() const { return debugOverlay_.get(); }
     void setDebugAssistanceEnabled(bool enabled, bool splTrace = false, bool jdbcTrace = false){
         debugAssistance_=enabled;
         splTraceAssistance_=splTrace;
@@ -376,6 +381,7 @@ protected:
 private:
     friend class EditorStatementGutter;
     friend class EditorGitGutter;
+    friend class EditorDebugOverlay;
     friend void paintEditorIndentGuides(const SqlEditor &, const QRect &);
     friend void onEditorIndentGuideCursorMoved(SqlEditor &);
     friend const BracketAnalysis &ensureEditorBracketAnalysis(const SqlEditor &);
@@ -395,6 +401,7 @@ private:
     quesail::sql::Dialect bracketLexicalDialect() const;
     std::unique_ptr<EditorStatementGutter> statementGutter_;
     std::unique_ptr<EditorGitGutter> gitGutter_;
+    std::unique_ptr<EditorDebugOverlay> debugOverlay_;
     bool indentGuidesEnabled_ = true;
     bool rainbowBracketsEnabled_ = true;
     bool bracketPairGuidesEnabled_ = true;

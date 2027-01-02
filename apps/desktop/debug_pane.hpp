@@ -4,6 +4,7 @@
 #include <QWidget>
 class SqlEditor;
 class DebugController;
+class DebugTimelineBar;
 class QTabWidget;
 class QTreeView;
 class QStandardItemModel;
@@ -55,13 +56,15 @@ class DebugPane final : public QWidget {
     QVector<quesail::DebugBreakpoint> breakpoints_;
     QStringList watches_;
     QString runId_;
-    bool updating_ = false, autoStartOnReady_ = false, bannerIsError_ = false;
+    bool updating_ = false, autoStartOnReady_ = false, bannerIsError_ = false,
+         recordTraceOnNextStart_ = false;
     int frame_ = 0;
     QSplitter *splitter_;
     QTabWidget *panels_;
     QWidget *inlineBanner_ = nullptr;
+    DebugTimelineBar *timelineBar_ = nullptr;
     QToolButton *startButton_, *into_, *over_, *out_, *stop_, *check_,
-        *collapse_, *mysqlCopyButton_;
+        *collapse_, *mysqlCopyButton_, *recordButton_ = nullptr;
     QToolButton *runAssistButton_, *outputButton_, *selectionButton_;
     QToolButton *splStartButton_, *splStopButton_, *splCallButton_,
         *splOpenButton_;
@@ -70,15 +73,17 @@ class DebugPane final : public QWidget {
     QLabel *status_, *bannerLabel_;
     QStandardItemModel *variables_, *parameters_, *watchModel_, *stack_,
         *bpModel_;
-    QTreeView *watchView_, *stackView_, *bpView_;
+    QTreeView *variablesView_ = nullptr, *parametersView_ = nullptr,
+              *watchView_, *stackView_, *bpView_;
     QPlainTextEdit *output_;
     QPlainTextEdit *splTraceOutput_;
     QComboBox *keymap_;
     void inspect();
     void start();
-    void startMySqlTestCopy();
+    void startMySqlTestCopy(bool recordTrace = false);
     bool supportsMySqlTestCopy() const;
     void applySnapshot(const quesail::DebugSnapshot &);
+    void renderSnapshotState(const quesail::DebugSnapshot &, bool replayMode);
     void updateControls();
     void renderBreakpoints();
     void toggleBreakpoint(int, bool disable = false);

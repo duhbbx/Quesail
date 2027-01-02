@@ -16,6 +16,7 @@
 #include "editor_statement_gutter.hpp"
 #include "editor_statement_frame.hpp"
 #include "editor_git_gutter.hpp"
+#include "editor_debug_overlay.hpp"
 #include "editor_indent_guides.hpp"
 #include "editor_bracket_pairs.hpp"
 #include "editor_smart_indent.hpp"
@@ -1038,7 +1039,7 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
   viewport()->installEventFilter(this);
   if (sqlGutter())
     sqlGutter()->installEventFilter(this);
-  statementGutter_ = std::make_unique<EditorStatementGutter>(*this); gitGutter_ = std::make_unique<EditorGitGutter>(*this);
+  statementGutter_ = std::make_unique<EditorStatementGutter>(*this); gitGutter_ = std::make_unique<EditorGitGutter>(*this); debugOverlay_ = std::make_unique<EditorDebugOverlay>(*this);
   jsonFoldTimer_.setSingleShot(true);
   connect(&jsonFoldTimer_, &QTimer::timeout, this, &SqlEditor::recomputeJsonFolds);
   connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] {
@@ -1527,10 +1528,7 @@ void SqlEditor::paintEvent(QPaintEvent *event) {
   const auto spec = quesail::activeThemeSpec();
   const auto &c = spec.colors;
   const auto &ed = spec.editor;
-  if(debugLine_>0 && !debugError_.isEmpty()){
-    auto block=document()->findBlockByNumber(debugLine_-1);
-    if(block.isValid()){QPainter hint(viewport());const auto rect=blockBoundingGeometry(block).translated(contentOffset());hint.fillRect(QRectF(0,rect.bottom(),viewport()->width(),fontMetrics().height()+4),QColor(ed.errorBg));hint.setPen(QColor(ed.errorText));hint.drawText(QPointF(8,rect.bottom()+fontMetrics().ascent()+2),debugError_.left(150));}
-  }
+  if (debugOverlay_) debugOverlay_->paint(event->rect(), debugLine_, debugError_);
   if (!multiCursors_.isEmpty()) {
     QPainter caretPainter(viewport());
     caretPainter.setPen(QPen(QColor(ed.foreground), 1.8));
@@ -3642,7 +3640,7 @@ bool SqlEditor::viewportEvent(QEvent *event) {
       }
     }
   }
-  if (event->type() == QEvent::ToolTip && (!diagnostics_.isEmpty() || hoverDdlPreviewEnabled_)) {
+  if (event->type() == QEvent::ToolTip && (!diagnostics_.isEmpty() || hoverDdlPreviewEnabled_ || (debugOverlay_ && debugOverlay_->hasVariables()))) {
     const auto *help = static_cast<QHelpEvent *>(event);
     auto cursor = cursorForPosition(help->pos());
     const auto rect = cursorRect(cursor);
@@ -3677,6 +3675,7 @@ bool SqlEditor::viewportEvent(QEvent *event) {
                       : (warning || lintAdvisory) ? quesail::trText(QStringLiteral(" · 依据当前脚本")) : quesail::trText(QStringLiteral(" · 此语法可能尚未覆盖")));
       diagnosticCard_->present(title,messages.join("\n\n"),footer,error,
         QRect(viewport()->mapToGlobal(rect.topLeft()),rect.size()), fixActions);
+    } else if (debugOverlay_ && inLineBounds && !completionList_->isVisible() && debugOverlay_->tryShowTooltip(pos, rect, diagnosticCard_)) {
     } else if (hoverDdlPreviewEnabled_ && inLineBounds && !completionList_->isVisible()) {
       using SK = quesail::sql::compiler::SqlSymbolKind;
       const auto anchor = QRect(viewport()->mapToGlobal(rect.topLeft()), rect.size());
@@ -4249,6 +4248,7 @@ void SqlEditor::setDebugBreakpoints(const QMap<int, QPair<bool, QString>> &marke
   sqlGutter()->update();
 }
 void SqlEditor::setDebugExecutionLine(int line,const QString& error){debugLine_=qMax(0,line);if(debugLine_)revealSqlLine(document()->findBlockByNumber(debugLine_-1));debugError_=error;updateEditorSelections();sqlGutter()->update();viewport()->update();}
+void SqlEditor::setDebugVariables(const QVector<quesail::DebugVariable>& vars,int activeLine,bool isReplay){if(debugOverlay_)debugOverlay_->setVariables(vars,activeLine,isReplay);} void SqlEditor::clearDebugVariables(){if(debugOverlay_)debugOverlay_->clear();}
 int SqlEditor::debugLineAt(int y) const { return lineAtViewportY(y); }
 
 int SqlEditor::computeSmartHomeColumn(const QString &lineText, int currentColumn) {
