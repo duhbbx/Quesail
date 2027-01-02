@@ -986,7 +986,7 @@ bool supportsTableAction(K k,A a) {
     return true;
 }
 QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
-    if((task.node.kind!="table" && !(p.driver==K::IoTDb && !p.iotdbTable && task.node.kind=="iotdbDevice")) ||
+    if((task.node.kind!="table" && !(hasOlapWorkbench(p.driver) && task.node.kind=="externalCatalogTable") && !(p.driver==K::IoTDb && !p.iotdbTable && task.node.kind=="iotdbDevice")) ||
         task.node.object.isEmpty())fail("请选择具体的表或设备");
     if(!supportsTableAction(p.driver,task.action))fail("此数据库尚未接通该操作");
     if (isGenericJdbc(p.driver)) {

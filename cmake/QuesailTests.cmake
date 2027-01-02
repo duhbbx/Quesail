@@ -289,6 +289,14 @@ quesail_add_core_test(quesail-cloud-auth-tests quesail-cloud-auth SOURCES tests/
 quesail_add_core_test(quesail-auto-updater-tests quesail-auto-updater SOURCES tests/auto_updater_test.cpp)
 quesail_add_core_test(quesail-olap-designer-tests quesail-olap-designer SOURCES tests/olap_designer_test.cpp)
 quesail_add_core_test(quesail-olap-designer-alter-tests quesail-olap-designer-alter SOURCES tests/olap_designer_alter_test.cpp)
+quesail_add_desktop_test(quesail-olap-external-catalog-tests quesail-olap-external-catalog SOURCES tests/olap_external_catalog_test.cpp PCH)
+quesail_add_core_test(quesail-live-doris-catalog-tests quesail-live-doris-catalog
+    SOURCES tests/live_doris_catalog_test.cpp
+    LABELS live-db
+    TIMEOUT 180)
+if(TARGET quesail_driver_plugins)
+    add_dependencies(quesail-live-doris-catalog-tests quesail_driver_plugins)
+endif()
 quesail_add_core_test(quesail-gaussdb-m-mode-tests quesail-gaussdb-m-mode SOURCES tests/gaussdb_m_mode_test.cpp LIBS quesail_dba)
 quesail_add_core_test(quesail-sqlite-ssh-fallback-tests quesail-sqlite-ssh-fallback SOURCES tests/sqlite_ssh_fallback_test.cpp INCLUDES src/core src/drivers)
 quesail_add_core_test(quesail-extended-live-regression-tests quesail-extended-live-regression

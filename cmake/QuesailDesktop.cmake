@@ -458,6 +458,7 @@ set(quesail_desktop_library_sources
     apps/desktop/dba_cluster_attach.cpp
     apps/desktop/opengauss_cluster_pages.cpp
     apps/desktop/clickhouse_tools_dialog.cpp
+    apps/desktop/doris_catalog_dialogs.cpp
     apps/desktop/doris_tools_dialog.cpp
     apps/desktop/olap_deep_ops_widgets.cpp
     apps/desktop/doris_stream_load_page.cpp
@@ -553,6 +554,7 @@ set(quesail_desktop_library_sources
     apps/desktop/connection_jdbc_fill.cpp
     apps/desktop/kv_browser_pane.cpp
     apps/desktop/nacos_editor.cpp
+    apps/desktop/navigation_olap_catalog.cpp
     apps/desktop/navigation_actions.cpp
     apps/desktop/navigation_inline_actions.cpp
     apps/desktop/navigation_pane.cpp

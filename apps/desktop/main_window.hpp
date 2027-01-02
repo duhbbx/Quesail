@@ -96,7 +96,7 @@ struct WorkspaceMemorySnapshot;
 class QEvent;
 namespace quesail::desktop { class SqlWorkspaceCoordinator; }
 class MainWindow;
-namespace quesail { struct CachedObjectName; }
+namespace quesail { struct CachedObjectName; enum class NodeAction; }
 namespace quesail::ui {
 void openFullTextDataSearchDialog(MainWindow *, const QString &, const QString &, const QString &);
 void openWireProxyPane(MainWindow *);
@@ -487,6 +487,7 @@ class MainWindow final : public QMainWindow {
     void openGitWorkspace();
     void openKeymapDialog();
     void openCloudSecretDialog();
+    void handleOlapCatalogAction(QTreeWidgetItem *, quesail::NodeAction);
     void openOlapTableDesignPane(const quesail::ConnectionProfile &profile,
                                  const quesail::CatalogNode &node,
                                  bool existing = false);

@@ -6,6 +6,7 @@
 #include "hsql_objects.hpp"
 #include "quesail/kwdb.hpp"
 #include "quesail/analytical_jdbc.hpp"
+#include "quesail/olap_external_catalog.hpp"
 #include "quesail/olap_workbench.hpp"
 #include "quesail/spanner.hpp"
 #include "quesail/risingwave.hpp"
@@ -676,6 +677,7 @@ QString exportTrinoSchema(const ConnectionProfile& profile,const CatalogNode& no
 
 ConnectionProfile scopeDatabase(ConnectionProfile profile, const CatalogNode& node) {
     if (isSpanner(profile.driver) || profile.driver==K::SapHana) return profile;
+    if (hasOlapWorkbench(profile.driver)) return scopeOlapCatalogDatabase(std::move(profile), node);
     if (profile.driver==K::BigQuery) {
         if (!node.schema.isEmpty()) {
             const auto project=profile.database.section('.',0,0);
@@ -687,8 +689,7 @@ ConnectionProfile scopeDatabase(ConnectionProfile profile, const CatalogNode& no
     }
     if (profile.driver==K::Kylin) return scopeKylinProject(std::move(profile),node.database);
     if (usesTranswarpWarehouse(profile.driver)) {
-        if (!node.schema.isEmpty()) profile.database=node.schema;
-        else if (!node.database.isEmpty()) profile.database=node.database;
+        profile.database = !node.schema.isEmpty() ? node.schema : (!node.database.isEmpty() ? node.database : profile.database);
         return profile;
     }
     if (profile.driver==K::SparkSql || (canUseSparkObjectDialect(profile) &&
@@ -696,11 +697,9 @@ ConnectionProfile scopeDatabase(ConnectionProfile profile, const CatalogNode& no
         return scopeSparkCatalog(std::move(profile),node.database);
     if (profile.driver==K::Kyuubi) return profile;
     if (profile.driver==K::Doltgres && profile.database.contains('/') &&
-        profile.database.section('/',0,0)==node.database)
-        return profile;
-    if (profile.driver != K::SQLite && profile.driver != K::DuckDb &&
-        !usesSchemaOnlyJdbc(profile.driver) && !usesOracleSql(profile.driver) && !node.database.isEmpty())
-        profile.database = node.database;
+        profile.database.section('/',0,0)==node.database) return profile;
+    if (profile.driver != K::SQLite && profile.driver != K::DuckDb && !usesSchemaOnlyJdbc(profile.driver) &&
+        !usesOracleSql(profile.driver) && !node.database.isEmpty()) profile.database = node.database;
     return profile;
 }
 

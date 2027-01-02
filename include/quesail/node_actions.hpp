@@ -191,10 +191,10 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (QStringList{"type","function","aggregate","trigger"}.contains(kind)) return {A::Definition, A::ObjectProperties, A::CopyName};
     }
     if (hasOlapWorkbench(driver)) {
-        if (kind=="externalCatalogs") return {A::Refresh,A::CopyName};
-        if (kind=="externalCatalog") return {A::Definition,A::Refresh,A::CopyName};
-        if (kind=="externalCatalogDb") return {A::NewQuery,A::Refresh,A::CopyName};
-        if (kind=="externalCatalogTable") return {A::Preview,A::Definition,A::NewQuery,A::Refresh,A::CopyName};
+        if (kind=="externalCatalogs") return {A::NewSource,A::Separator,A::Refresh,A::CopyName};
+        if (kind=="externalCatalog") return {A::OpenDatabase,A::NewDatabase,A::NewQuery,A::Separator,A::Definition,A::DropNamespace,A::Separator,A::Refresh,A::CopyName};
+        if (kind=="externalCatalogDb") return {A::NewTable,A::NewQuery,A::Separator,A::DropNamespace,A::Separator,A::Refresh,A::CopyName};
+        if (kind=="externalCatalogTable") return {A::Preview,A::NewQuery,A::Definition,A::Separator,A::TruncateTable,A::RenameTable,A::DropTable,A::Separator,A::Refresh,A::CopyName};
     }
     if (driver==DatabaseKind::Access && kind=="accessSavedQuery")
         return {A::Definition,A::ObjectProperties,A::CopyName};

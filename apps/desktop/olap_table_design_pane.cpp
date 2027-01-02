@@ -7,6 +7,7 @@
 #include "editor.hpp"
 #include "quesail/database.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/olap_external_catalog.hpp"
 #include "quesail/ui_theme.hpp"
 #include "theme_style.hpp"
 
@@ -285,7 +286,9 @@ OlapTableDesignPane::OlapTableDesignPane(const ConnectionProfile &profile,
     : WorkspacePane(parent), profile_(profile), node_(node), existing_(existing) {
     kind = existing_ ? WorkspaceTabKind::AlterTable : WorkspaceTabKind::CreateTable;
     profileId = profile.id;
-    database = node.database.isEmpty() ? profile.database : node.database;
+    catalogName_ = isClickHouse() ? QString{} : olapCatalogName(node, profile);
+    const QString rawDb = node.database.isEmpty() ? parseOlapCatalogDatabase(profile.database).database : node.database;
+    database = rawDb;
     tableName_ = node.object.isEmpty() ? node.name : node.object;
     setObjectName(QStringLiteral("olapTableDesignPane"));
 
@@ -300,9 +303,11 @@ OlapTableDesignPane::OlapTableDesignPane(const ConnectionProfile &profile,
     iconLabel->setPixmap(databaseIcon(profile_.driver).pixmap(16, 16));
     toolbar->addWidget(iconLabel);
 
-    const QString scopeBase = database.isEmpty()
+    const QString qualifiedDb = catalogName_.isEmpty() ? database
+                                                       : (database.isEmpty() ? catalogName_ : (catalogName_ + QLatin1Char('.') + database));
+    const QString scopeBase = qualifiedDb.isEmpty()
                                   ? QStringLiteral("%1 · %2").arg(engineLabel(), profile_.name)
-                                  : QStringLiteral("%1 · %2 / %3").arg(engineLabel(), profile_.name, database);
+                                  : QStringLiteral("%1 · %2 / %3").arg(engineLabel(), profile_.name, qualifiedDb);
     const QString scopeText = existing_ && !tableName_.isEmpty()
                                   ? scopeBase + QLatin1Char('.') + tableName_
                                   : scopeBase;
@@ -509,6 +514,7 @@ OlapTableDesignPane::OlapTableDesignPane(const ConnectionProfile &profile,
         dorisReplicationSpin_->setRange(1, 32);
         dorisReplicationSpin_->setValue(1);
 
+        dorisOptionsForm_ = optionsForm;
         optionsForm->addRow(quesail::trText(QStringLiteral("数据模型")), dorisModelSelect_);
         optionsForm->addRow(quesail::trText(QStringLiteral("Key 字段")), dorisKeyColumnsEdit_);
         optionsForm->addRow(QStringLiteral("Partition By"), dorisPartitionEdit_);
@@ -516,6 +522,22 @@ OlapTableDesignPane::OlapTableDesignPane(const ConnectionProfile &profile,
         optionsForm->addRow(quesail::trText(QStringLiteral("Hash 分桶列")), dorisHashColumnsEdit_);
         optionsForm->addRow(QStringLiteral("Buckets"), dorisBucketsSpin_);
         optionsForm->addRow(QStringLiteral("Replication"), dorisReplicationSpin_);
+        if (!catalogName_.isEmpty()) {
+            for (QWidget *w : {static_cast<QWidget *>(dorisModelSelect_),
+                               static_cast<QWidget *>(dorisKeyColumnsEdit_),
+                               static_cast<QWidget *>(dorisRandomCheck_),
+                               static_cast<QWidget *>(dorisHashColumnsEdit_),
+                               static_cast<QWidget *>(dorisBucketsSpin_),
+                               static_cast<QWidget *>(dorisReplicationSpin_)}) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 4, 0)
+                optionsForm->setRowVisible(w, false);
+#else
+                if (QWidget *lbl = optionsForm->labelForField(w))
+                    lbl->setVisible(false);
+                w->setVisible(false);
+#endif
+            }
+        }
     }
 
     if (existing_) {
@@ -656,7 +678,7 @@ OlapTableDesignPane::~OlapTableDesignPane() = default;
 
 bool OlapTableDesignPane::matchesTable(const QString &id, const CatalogNode &node) const {
     const QString targetTable = node.object.isEmpty() ? node.name : node.object;
-    return profileId == id && database == node.database && tableName_ == targetTable;
+    return profileId == id && catalogName_ == olapCatalogName(node, profile_) && database == node.database && tableName_ == targetTable;
 }
 
 bool OlapTableDesignPane::isClickHouse() const {
@@ -678,7 +700,9 @@ QString OlapTableDesignPane::engineLabel() const {
 }
 
 QString OlapTableDesignPane::tabTitle() const {
-    const QString scope = database.isEmpty() ? engineLabel() : database;
+    const QString qDb = catalogName_.isEmpty() ? database
+                                               : (database.isEmpty() ? catalogName_ : (catalogName_ + QLatin1Char('.') + database));
+    const QString scope = qDb.isEmpty() ? engineLabel() : qDb;
     if (existing_ && !tableName_.isEmpty())
         return scope + QLatin1Char('.') + tableName_ + QStringLiteral(" · ") +
                quesail::trText(QStringLiteral("修改表"));
@@ -942,8 +966,12 @@ void OlapTableDesignPane::bindExecution(
                 }
                 if (self->existing_)
                     self->executeAlterStatements(*auth, self->cachedStatements_, self->onTableChanged_);
-                else
-                    self->executeCreateSql(*auth, sql, self->onTableChanged_);
+                else {
+                    ConnectionProfile scoped = *auth;
+                    if (!self->catalogName_.isEmpty())
+                        scoped.database = encodeOlapCatalogDatabase(self->catalogName_, self->databaseEdit_->text().trimmed());
+                    self->executeCreateSql(scoped, sql, self->onTableChanged_);
+                }
             });
     if (existing_)
         loadExistingSpec();
@@ -1227,6 +1255,7 @@ ClickHouseTableSpec OlapTableDesignPane::currentClickHouseSpec() const {
 
 DorisTableSpec OlapTableDesignPane::currentDorisSpec() const {
     DorisTableSpec spec;
+    spec.catalog = catalogName_;
     spec.database = databaseEdit_->text().trimmed();
     spec.tableName = tableNameEdit_->text().trimmed();
     spec.comment = tableCommentEdit_->text();

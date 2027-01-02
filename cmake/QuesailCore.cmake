@@ -365,6 +365,7 @@ set(quesail_core_sources
     src/core/nebula_design.cpp
     src/core/neo4j.cpp
     src/core/oceanbase_dump.cpp
+    src/core/olap_external_catalog.cpp
     src/core/olap_workbench.cpp
     src/core/oracle_schema_export.cpp
     src/core/oscar.cpp

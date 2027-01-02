@@ -6,6 +6,7 @@
 #include "types.hpp"
 
 #include <QHash>
+#include <QPair>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -83,6 +84,7 @@ enum class DorisModelKind {
  * @brief Apache Doris / StarRocks OLAP table specification.
  */
 struct DorisTableSpec {
+    QString catalog;
     QString database;
     QString tableName;
     bool starRocks = false;
@@ -95,6 +97,7 @@ struct DorisTableSpec {
     int buckets = 8;
     int replicationNum = 1;
     QString comment;
+    QVector<QPair<QString, QString>> externalProperties;
 };
 
 /**

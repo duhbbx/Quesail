@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 #include "quesail/analytical_jdbc.hpp"
 #include "ignite3_objects.hpp"
+#include "quesail/olap_external_catalog.hpp"
 #include "quesail/olap_workbench.hpp"
 #include "quesail/spanner.hpp"
 #include "quesail/neo4j.hpp"
@@ -510,7 +511,17 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
         require(!cascade || supportsObjectCascade(profile.driver, "schema"), "此数据库不支持级联删除 Schema。");
         return "DROP SCHEMA " + quoteIdentifier(name, profile.driver) + (cascade ? " CASCADE;" : " RESTRICT;");
     }
-    if ((profile.driver==DatabaseKind::ClickHouse || profile.driver==DatabaseKind::Databend || hasOlapWorkbench(profile.driver)) && kind==NamespaceKind::Database) {
+    if (hasOlapWorkbench(profile.driver) && kind == NamespaceKind::Database) {
+        const auto parsed = parseOlapCatalogDatabase(name);
+        const QString cat = !parsed.catalog.isEmpty() ? parsed.catalog : parseOlapCatalogDatabase(profile.database).catalog;
+        const QString db = !parsed.database.isEmpty() ? parsed.database : name;
+        CatalogNode node;
+        node.kind = "database";
+        node.database = db;
+        require(!isSystemCatalogNode(profile.driver, node), "系统数据库不能删除。");
+        return buildOlapDropDatabaseSql(profile.driver, cat, db, false, cascade);
+    }
+    if ((profile.driver==DatabaseKind::ClickHouse || profile.driver==DatabaseKind::Databend) && kind==NamespaceKind::Database) {
         CatalogNode node;
         node.kind="database";
         node.database=name;
@@ -961,7 +972,12 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
                               : QStringLiteral("请选择库级兼容模式（A、B、C 或 PG）。"));
             sql += " DBCOMPATIBILITY '" + mode + "'";
         }
-    }else if(quesail::isMySqlFamily(p.driver)) {
+    } else if (hasOlapWorkbench(p.driver) && d.kind == NamespaceKind::Database) {
+        const auto parsed = parseOlapCatalogDatabase(d.name);
+        const QString cat = !parsed.catalog.isEmpty() ? parsed.catalog : parseOlapCatalogDatabase(p.database).catalog;
+        const QString db = !parsed.database.isEmpty() ? parsed.database : d.name;
+        return buildOlapCreateDatabaseSql(p.driver, cat, db, false);
+    } else if(quesail::isMySqlFamily(p.driver)) {
         require(!d.name.contains('/') && !d.name.contains('\\') && !d.name.contains('.') && !d.name.endsWith(' '),"数据库名称不能包含 /、\\、. 或以空格结尾。");
         if(!d.charset.isEmpty())sql+=" CHARACTER SET "+option(d.charset);
         if(!d.collation.isEmpty())sql+=" COLLATE "+option(d.collation);

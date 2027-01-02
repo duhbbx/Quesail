@@ -10,6 +10,7 @@
 #include <optional>
 
 class QFrame;
+class QFormLayout;
 class QLabel;
 class QTableView;
 class SqlReadOnlyView;
@@ -90,6 +91,7 @@ private:
 
     quesail::ConnectionProfile profile_;
     quesail::CatalogNode node_;
+    QString catalogName_;
     bool existing_ = false;
     bool loaded_ = false;
     bool loading_ = false;
@@ -145,6 +147,7 @@ private:
     quesail::ui::TextInput *dorisHashColumnsEdit_ = nullptr;
     quesail::ui::NumberInput *dorisBucketsSpin_ = nullptr;
     quesail::ui::NumberInput *dorisReplicationSpin_ = nullptr;
+    QFormLayout *dorisOptionsForm_ = nullptr;
 
     // Preview & validation
     QLabel *validationDetailLabel_ = nullptr;

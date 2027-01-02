@@ -5,6 +5,7 @@
 #include "quesail/i18n.hpp"
 #include "quesail/package_design.hpp"
 #include "dba_tools_launcher.hpp"
+#include "doris_catalog_dialogs.hpp"
 #include "navigation_partition_actions.hpp"
 #include "duckdb_navigation_helpers.hpp"
 #include "quesail/trigger_design.hpp"
@@ -1232,44 +1233,42 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added->setObjectName(QStringLiteral("contextOpenKvBrowser")); break;
     case A::OpenDatabase:
     case A::CloseDatabase: {
+      if (action == A::OpenDatabase && kind == "externalCatalog" && quesail::hasOlapWorkbench(driver)) {
+        const auto *profPtr = profile != profiles_.cend() ? &(*profile) : nullptr;
+        added = menu.addAction(olapCatalogActionLabel(action, node, profPtr), this, [this, item, action] { handleOlapCatalogAction(item, action); });
+        added->setObjectName("contextSetDefaultCatalog");
+        added->setEnabled(idle);
+        added = nullptr;
+        break;
+      }
       const bool close = action == A::CloseDatabase;
       auto *treeItem = refreshSearch ? navigation_->catalogItem(id, node) : item;
       const QPersistentModelIndex target(navigation_->indexFor(treeItem));
-      const auto label = close ? (kind == "schema" ? "关闭 Schema" : "关闭数据库")
-                               : (kind == "schema" ? "打开 Schema" : "打开数据库");
+      const auto label = close ? (kind == "schema" ? "关闭 Schema" : "关闭数据库") : (kind == "schema" ? "打开 Schema" : "打开数据库");
       added = menu.addAction(label, this, [this, target, close] {
-        if (auto *current = navigation_->itemFor(target)) {
-          if (close) closeDatabase(current);
-          else navigation_->openDatabase(current);
-        }
+        if (auto *current = navigation_->itemFor(target)) { if (close) closeDatabase(current); else navigation_->openDatabase(current); }
       });
-      if (refreshSearch && !target.isValid()) {
-        added->setToolTip("请先在左侧导航载入这个节点");
-        added->setEnabled(false);
-        added = nullptr;
-      }
+      if (refreshSearch && !target.isValid()) { added->setToolTip("请先在左侧导航载入这个节点"); added->setEnabled(false); added = nullptr; }
       break;
     }
     case A::NewDatabase:
-      added = menu.addAction("新建数据库", this, [this, item] {
-        namespaceDialog(item, quesail::NamespaceKind::Database);
-      });
-      added->setObjectName("contextNewDatabase");
-      added->setEnabled(!readOnly && idle);
-      added = nullptr;
-      break;
+      if (kind == "externalCatalog" && quesail::hasOlapWorkbench(driver)) {
+        added = menu.addAction(olapCatalogActionLabel(action, node, nullptr), this, [this, item, action] { handleOlapCatalogAction(item, action); });
+      } else {
+        added = menu.addAction("新建数据库", this, [this, item] { namespaceDialog(item, quesail::NamespaceKind::Database); });
+      }
+      added->setObjectName("contextNewDatabase"); added->setEnabled(!readOnly && idle); added = nullptr; break;
     case A::NewSchema:
       added = menu.addAction(
           driver == quesail::DatabaseKind::Oracle ? "新建用户 / Schema"
           : quesail::isCqlFamily(driver) ? "新建键空间" : driver==quesail::DatabaseKind::BigQuery ? "新建数据集" : "新建 Schema",
-          this, [this, item] {
-            namespaceDialog(item, quesail::NamespaceKind::Schema);
-          });
-      added->setObjectName("contextNewSchema");
-      added->setEnabled(!readOnly && idle);
-      added = nullptr;
-      break;
+          this, [this, item] { namespaceDialog(item, quesail::NamespaceKind::Schema); });
+      added->setObjectName("contextNewSchema"); added->setEnabled(!readOnly && idle); added = nullptr; break;
     case A::DropNamespace:
+      if ((kind == "externalCatalog" || kind == "externalCatalogDb") && quesail::hasOlapWorkbench(driver)) {
+        added = menu.addAction(olapCatalogActionLabel(action, node, nullptr), this, [this, item, action] { handleOlapCatalogAction(item, action); });
+        added->setObjectName("contextDropNamespace"); added->setEnabled(!readOnly && idle && !namespaceDeletion_); added = nullptr; break;
+      }
       added = menu.addAction(quesail::isCqlFamily(driver) ? "删除键空间"
                              : driver==quesail::DatabaseKind::BigQuery ? "删除数据集"
                              : kind == "database" ? "删除数据库"
@@ -1277,10 +1276,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
                                  ? "删除用户 / Schema"
                                  : "删除 Schema",
                              this, [this, item] { dropNamespaceDialog(item); });
-      added->setObjectName("contextDropNamespace");
-      added->setEnabled(!readOnly && idle && !namespaceDeletion_);
-      added = nullptr;
-      break;
+      added->setObjectName("contextDropNamespace"); added->setEnabled(!readOnly && idle && !namespaceDeletion_); added = nullptr; break;
     case A::EditDatabase:
     case A::DatabaseConsole:
     case A::RunDatabaseSqlFile:
@@ -1375,12 +1371,12 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
           ? "SELECT * FROM "+quesail::tableQualifiedName(*profile,node)+";"
           : quesail::isMongoFamily(driver) && node.kind=="mongoCollection"
               ? quesail::mongoCatalogCommand("find",node.object) : QString{};
-      added = menu.addAction("新建查询", this, [this,id,actionNode,draft] {
-        newQuery(draft,id,actionNode.database,quesail::WorkspaceTabKind::Query,actionNode.schema);
+      const QString targetDb = (profile != profiles_.cend() && quesail::hasOlapWorkbench(driver))
+          ? quesail::scopeDatabase(*profile, actionNode).database : actionNode.database;
+      added = menu.addAction("新建查询", this, [this,id,targetDb,actionNode,draft] {
+        newQuery(draft,id,targetDb,quesail::WorkspaceTabKind::Query,actionNode.schema);
       });
-      added->setObjectName("contextNewQuery");
-      added->setShortcut(QKeySequence("Ctrl+Y"));
-      added->setShortcutVisibleInContextMenu(true);
+      added->setObjectName("contextNewQuery"); added->setShortcut(QKeySequence("Ctrl+Y")); added->setShortcutVisibleInContextMenu(true);
       break;
     }
     case A::VectorCommands: {
@@ -2001,6 +1997,10 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added=nullptr;
       break;
     case A::NewSource: {
+      if (kind == "externalCatalogs" && quesail::hasOlapWorkbench(driver)) {
+        auto *act = menu.addAction(olapCatalogActionLabel(action, node, nullptr), this, [this, item, action] { handleOlapCatalogAction(item, action); });
+        act->setObjectName("contextNewOlapCatalog"); act->setEnabled(idle && !readOnly); break;
+      }
       if ((kind == "events" || kind == "event") && quesail::supportsMysqlEvents(driver)) {
         auto *act = menu.addAction("新建事件", this, [this, id, actionNode] {
           quesail::MysqlEventDefinition def;

@@ -1,4 +1,5 @@
 #include "quesail/olap_designer.hpp"
+#include "quesail/olap_external_catalog.hpp"
 #include "quesail/i18n.hpp"
 
 #include "quesail/catalog.hpp"
@@ -489,13 +490,16 @@ QStringList validateClickHouseTableSpec(const ClickHouseTableSpec &spec) {
 
 QStringList validateDorisTableSpec(const DorisTableSpec &spec) {
     QStringList errors;
-    validateIdentifier(spec.database, QStringLiteral("数据库名"), false, errors);
+    const bool isExternal = !isOlapInternalCatalogName(spec.catalog);
+    if (isExternal)
+        validateIdentifier(spec.catalog, QStringLiteral("Catalog 名"), true, errors);
+    validateIdentifier(spec.database, QStringLiteral("数据库名"), isExternal, errors);
     validateIdentifier(spec.tableName, QStringLiteral("表名"), true, errors);
 
     if (hasControlCharacters(spec.comment, true))
         errors << QStringLiteral("表注释不能包含空字符或非法控制字符。");
 
-    if (!spec.starRocks && spec.modelKind == DorisModelKind::PrimaryKey)
+    if (!isExternal && !spec.starRocks && spec.modelKind == DorisModelKind::PrimaryKey)
         errors << QStringLiteral("Apache Doris 不支持 PRIMARY KEY 模型，请切换为 StarRocks 或使用 UNIQUE KEY。");
 
     if (spec.columns.isEmpty())
@@ -525,12 +529,34 @@ QStringList validateDorisTableSpec(const DorisTableSpec &spec) {
 
         const QString agg = col.aggregateKind.trimmed().toUpper();
         if (!agg.isEmpty()) {
-            if (spec.modelKind != DorisModelKind::Aggregate) {
+            if (isExternal || spec.modelKind != DorisModelKind::Aggregate) {
                 errors << quesail::trText(QStringLiteral("仅 AGGREGATE KEY 模型支持为字段「%1」设置聚合类型。")).arg(trimmedName);
             } else if (!allowedDorisAggregates().contains(agg)) {
                 errors << quesail::trText(QStringLiteral("字段「%1」的聚合类型无效：%2。")).arg(trimmedName, col.aggregateKind);
             }
         }
+    }
+
+    if (!spec.partitionByRangeOrList.trimmed().isEmpty()) {
+        validateSqlExpression(spec.partitionByRangeOrList, QStringLiteral("PARTITION BY 定义"), true, errors);
+    }
+
+    if (isExternal) {
+        QSet<QString> propKeys;
+        for (int i = 0; i < spec.externalProperties.size(); ++i) {
+            const QString k = spec.externalProperties.at(i).first.trimmed();
+            const QString v = spec.externalProperties.at(i).second;
+            if (k.isEmpty()) continue;
+            if (hasControlCharacters(k, false) || hasControlCharacters(v, false)) {
+                errors << quesail::trText(QStringLiteral("表属性「%1」包含非法控制字符。")).arg(k);
+                continue;
+            }
+            const QString lower = k.toLower();
+            if (propKeys.contains(lower))
+                errors << quesail::trText(QStringLiteral("表属性键重复：%1。")).arg(k);
+            propKeys.insert(lower);
+        }
+        return errors;
     }
 
     const QStringList keys = resolveDorisKeyColumns(spec);
@@ -709,12 +735,13 @@ QString buildDorisCreateTableSql(const DorisTableSpec &spec) {
     if (!validateDorisTableSpec(spec).isEmpty())
         return {};
 
+    const bool isExternal = !isOlapInternalCatalogName(spec.catalog);
     const DatabaseKind kind = spec.starRocks ? DatabaseKind::StarRocks : DatabaseKind::Doris;
     QStringList columnLines;
     columnLines.reserve(spec.columns.size());
     for (const auto &col : spec.columns) {
         QString line = quoteOlapIdentifier(col.name, kind) + QLatin1Char(' ') + col.type.trimmed();
-        if (spec.modelKind == DorisModelKind::Aggregate && !col.aggregateKind.trimmed().isEmpty())
+        if (!isExternal && spec.modelKind == DorisModelKind::Aggregate && !col.aggregateKind.trimmed().isEmpty())
             line += QLatin1Char(' ') + col.aggregateKind.trimmed().toUpper();
         line += col.nullable ? QStringLiteral(" NULL") : QStringLiteral(" NOT NULL");
         if (!col.defaultExpr.trimmed().isEmpty())
@@ -722,6 +749,34 @@ QString buildDorisCreateTableSql(const DorisTableSpec &spec) {
         if (!col.comment.isEmpty())
             line += QStringLiteral(" COMMENT ") + dorisStringLiteral(col.comment);
         columnLines << line;
+    }
+
+    if (isExternal) {
+        QStringList clauses;
+        if (!spec.comment.isEmpty())
+            clauses << QStringLiteral("COMMENT ") + dorisStringLiteral(spec.comment);
+        if (!spec.partitionByRangeOrList.trimmed().isEmpty()) {
+            const QString part = spec.partitionByRangeOrList.trimmed();
+            clauses << (part.startsWith(QLatin1String("PARTITION BY"), Qt::CaseInsensitive)
+                            ? part
+                            : QStringLiteral("PARTITION BY ") + part);
+        }
+        QStringList propLines;
+        for (int i = 0; i < spec.externalProperties.size(); ++i) {
+            const QString k = spec.externalProperties.at(i).first.trimmed();
+            if (k.isEmpty()) continue;
+            propLines << QStringLiteral("    %1 = %2")
+                             .arg(dorisDoubleQuotedProperty(k),
+                                  dorisDoubleQuotedProperty(spec.externalProperties.at(i).second.trimmed()));
+        }
+        if (!propLines.isEmpty())
+            clauses << QStringLiteral("PROPERTIES (\n%1\n)").arg(propLines.join(QStringLiteral(",\n")));
+        const QString target = olapQualifiedTableName(spec.catalog, spec.database, spec.tableName, kind);
+        return clauses.isEmpty()
+                   ? QStringLiteral("CREATE TABLE %1 (\n    %2\n);")
+                         .arg(target, columnLines.join(QStringLiteral(",\n    ")))
+                   : QStringLiteral("CREATE TABLE %1 (\n    %2\n)\n%3;")
+                         .arg(target, columnLines.join(QStringLiteral(",\n    ")), clauses.join(QLatin1Char('\n')));
     }
 
     QStringList effectiveKeys = resolveDorisKeyColumns(spec);

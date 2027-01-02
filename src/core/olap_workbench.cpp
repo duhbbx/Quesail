@@ -1,3 +1,4 @@
+#include "quesail/olap_external_catalog.hpp"
 #include "quesail/olap_workbench.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/i18n.hpp"
@@ -236,8 +237,9 @@ QString olapString(QString value) {
 }
 
 QString olapName(const ConnectionProfile& p,const CatalogNode& node) {
-    const auto database=node.database.isEmpty()?p.database:node.database;
-    return (database.isEmpty()?QString{}:ident(database,p.driver)+".")+ident(node.object,p.driver);
+    const auto catalog=olapCatalogName(node,p);
+    const auto database=!node.database.trimmed().isEmpty()?node.database.trimmed():parseOlapCatalogDatabase(p.database).database;
+    return olapQualifiedTableName(catalog,database,node.object,p.driver);
 }
 
 QString olapValue(const QVariant& value,const QString& spelling) {

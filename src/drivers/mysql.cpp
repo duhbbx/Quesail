@@ -15,6 +15,7 @@
 #include "quesail/http_tunnel.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/manticore.hpp"
+#include "quesail/olap_external_catalog.hpp"
 #include "quesail/ssh_tunnel.hpp"
 #include <mysql.h>
 #if defined(QUESAIL_MYSQL_HAS_CLIENT_PLUGIN_API) && !defined(MARIADB_BASE_VERSION)
@@ -175,7 +176,11 @@ public:
                 detail::failDriver("当前 MySQL 客户端不支持设置 TLS 服务器名称");
 #endif
             if(p.advanced.compression){bool compressed=true;option(MYSQL_OPT_COMPRESS,&compressed);}
-            auto host=(p.transportHost.isEmpty()?p.host:p.transportHost).toUtf8(),name=p.driver==DatabaseKind::ManticoreSearch?QByteArray{}:p.database.toUtf8(),user=p.user.toUtf8(),password=p.password.toUtf8(),socket=QFile::encodeName(p.advanced.socketFile);
+            const OlapCatalogDatabaseRef olapRef = isAnalyticalMySql(p.driver)
+                ? parseOlapCatalogDatabase(p.database) : OlapCatalogDatabaseRef{};
+            auto host=(p.transportHost.isEmpty()?p.host:p.transportHost).toUtf8();
+            auto name=(p.driver==DatabaseKind::ManticoreSearch || !olapRef.catalog.isEmpty())?QByteArray{}:p.database.toUtf8();
+            auto user=p.user.toUtf8(),password=p.password.toUtf8(),socket=QFile::encodeName(p.advanced.socketFile);
             if(!mysql_real_connect(db_,host.constData(),user.constData(),password.constData(),name.isEmpty()?nullptr:name.constData(),p.transportPort?p.transportPort:p.port,socket.isEmpty()?nullptr:socket.constData(),CLIENT_FOUND_ROWS | CLIENT_LOCAL_FILES))detail::failDriver(codec_.decode(mysql_error(db_)));
             if(p.advanced.keepAlive && p.advanced.socketFile.isEmpty()) {
 #ifdef MARIADB_BASE_VERSION
@@ -227,6 +232,27 @@ public:
                 mysql_close(db_);
                 db_ = nullptr;
                 throw;
+            }
+        }
+        if (isAnalyticalMySql(p.driver)) {
+            const OlapCatalogDatabaseRef olapRef = parseOlapCatalogDatabase(p.database);
+            if (!olapRef.catalog.isEmpty()) {
+                try {
+                    const QByteArray switchSql = buildOlapSwitchCatalogSql(p.driver, olapRef.catalog).toUtf8();
+                    if (mysql_query(db_, switchSql.constData()))
+                        detail::failDriver(quesail::trText(QStringLiteral("切换 Catalog 失败（%1）：%2"))
+                                               .arg(olapRef.catalog, codec_.decode(mysql_error(db_))));
+                    if (!olapRef.database.isEmpty()) {
+                        const QByteArray useSql = buildOlapUseDatabaseSql(p.driver, {}, olapRef.database).toUtf8();
+                        if (mysql_query(db_, useSql.constData()))
+                            detail::failDriver(quesail::trText(QStringLiteral("切换数据库失败（%1.%2）：%3"))
+                                                   .arg(olapRef.catalog, olapRef.database, codec_.decode(mysql_error(db_))));
+                    }
+                } catch (...) {
+                    mysql_close(db_);
+                    db_ = nullptr;
+                    throw;
+                }
             }
         }
         if(p.driver==DatabaseKind::OceanBase) {

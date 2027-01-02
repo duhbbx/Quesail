@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 #include "dremio.hpp"
 #include "quesail/kyuubi_backend.hpp"
+#include "quesail/olap_external_catalog.hpp"
 #include "quesail/query_context.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/spark_catalog.hpp"
@@ -23,6 +24,14 @@ QString formatSessionSchemaSwitchSql(DatabaseKind driver, const QString& schema,
         return {};
     if (isMySqlFamily(driver))
         return QStringLiteral("USE ") + quoteIdentifier(s, driver);
+    if (isAnalyticalMySql(driver)) {
+        const auto ref = parseOlapCatalogDatabase(s);
+        if (!ref.catalog.isEmpty() && ref.database.isEmpty())
+            return buildOlapSwitchCatalogSql(driver, ref.catalog);
+        const QString cat = !ref.catalog.isEmpty() ? ref.catalog : parseOlapCatalogDatabase(db).catalog;
+        const QString targetDb = !ref.database.isEmpty() ? ref.database : s;
+        return buildOlapUseDatabaseSql(driver, cat, targetDb);
+    }
     if (driver == DatabaseKind::Cache || isSpanner(driver) || driver == DatabaseKind::SQLite ||
         usesRemoteSqliteDialect(driver) || driver == DatabaseKind::SQLServer ||
         driver == DatabaseKind::Firebird || driver == DatabaseKind::Unknown)
@@ -157,6 +166,14 @@ void applyQuerySchema(Database& db,const ConnectionProfile& profile,const QStrin
         context.kind="schema";
         context.schema=schema;
         sql="USE "+sparkNamespaceSql(profile,context);
+    }else if(isAnalyticalMySql(profile.driver)) {
+        const auto ref = parseOlapCatalogDatabase(schema);
+        if (!ref.catalog.isEmpty() && ref.database.isEmpty())
+            sql = buildOlapSwitchCatalogSql(profile.driver, ref.catalog);
+        else {
+            const QString cat = !ref.catalog.isEmpty() ? ref.catalog : parseOlapCatalogDatabase(profile.database).catalog;
+            sql = buildOlapUseDatabaseSql(profile.driver, cat, !ref.database.isEmpty() ? ref.database : schema);
+        }
     }else if(isHiveThrift(profile.driver) || usesTranswarpWarehouse(profile.driver) || profile.driver==DatabaseKind::Impala || profile.driver==DatabaseKind::Phoenix) {
         sql="USE "+quoteIdentifier(schema,profile.driver);
     }else if(profile.driver==DatabaseKind::Exasol) {

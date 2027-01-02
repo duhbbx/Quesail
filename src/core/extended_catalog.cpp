@@ -1,5 +1,6 @@
 #include "quesail/analytical_jdbc.hpp"
 #include "olap_routines.hpp"
+#include "quesail/olap_external_catalog.hpp"
 #include "quesail/olap_workbench.hpp"
 #include "quesail/data_edit.hpp"
 #include "quesail/table_design.hpp"
@@ -387,10 +388,21 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
         if (kind == DatabaseKind::DuckDb) {
             loadDuckDbConnectionCatalog(db, parent, result, cancel);
         } else {
+            const auto defaultCat = isAnalyticalMySql(kind) ? parseOlapCatalogDatabase(profile.database).catalog : QString{};
+            const auto internalCat = isAnalyticalMySql(kind) ? olapDefaultInternalCatalogName(kind) : QString{};
             const auto sql = kind == DatabaseKind::ClickHouse ? QString("SELECT name FROM system.databases ORDER BY name") :
                 kind==DatabaseKind::CockroachDb ? QString("SELECT database_name FROM [SHOW DATABASES] ORDER BY 1") :
-                schemaLayer ? QString("SELECT datname FROM pg_catalog.pg_database ORDER BY datname") : QString("SHOW DATABASES");
-            for (const auto& row : rows(sql)) add("database", row.value(0).toString());
+                schemaLayer ? QString("SELECT datname FROM pg_catalog.pg_database ORDER BY datname") :
+                (isAnalyticalMySql(kind) && !defaultCat.isEmpty())
+                    ? QStringLiteral("SHOW DATABASES FROM %1").arg(quoteIdentifier(internalCat, kind))
+                    : QString("SHOW DATABASES");
+            QVector<QVector<QVariant>> dbRows;
+            try { dbRows = rows(sql); }
+            catch (const std::exception&) {
+                if (isAnalyticalMySql(kind) && !defaultCat.isEmpty() && !cancel->load()) dbRows = rows("SHOW DATABASES");
+                else throw;
+            }
+            for (const auto& row : dbRows) add("database", row.value(0).toString());
             if (isAnalyticalMySql(kind)) add("externalCatalogs", "外部目录");
         }
     } else if (node == "externalCatalogs" && isAnalyticalMySql(kind)) {
@@ -414,7 +426,13 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
                     if (catName.isEmpty() || catName.compare(QLatin1String("internal"), Qt::CaseInsensitive) == 0 ||
                         catName.compare(QLatin1String("default_catalog"), Qt::CaseInsensitive) == 0)
                         continue;
-                    const QString catType = typeCol >= 0 ? row.value(typeCol).toString().trimmed() : QString{};
+                    const QString activeCat = parseOlapCatalogDatabase(profile.database).catalog;
+                    const QString baseType = typeCol >= 0 ? row.value(typeCol).toString().trimmed() : QString{};
+                    const bool isDefault = !activeCat.isEmpty() && catName.compare(activeCat, Qt::CaseInsensitive) == 0;
+                    const QString catType = isDefault
+                        ? (baseType.isEmpty() ? quesail::trText(QStringLiteral("默认"))
+                                              : quesail::trText(QStringLiteral("%1 · 默认")).arg(baseType))
+                        : baseType;
                     const QString catComment = commentCol >= 0 ? row.value(commentCol).toString().trimmed() : QString{};
                     add("externalCatalog", catName, catType, true, catComment);
                     result.nodes.last().key = catName;

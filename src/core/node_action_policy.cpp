@@ -33,6 +33,7 @@ NodeRole classifyNodeKindRole(const QString &kind) {
         {QStringLiteral("schema"), NodeRole::Namespace},
         {QStringLiteral("redisDatabase"), NodeRole::Namespace},
         {QStringLiteral("rabbitVhost"), NodeRole::Namespace},
+        {QStringLiteral("externalCatalog"), NodeRole::Namespace},
         {QStringLiteral("externalCatalogDb"), NodeRole::Namespace},
         {QStringLiteral("catalog"), NodeRole::Namespace},
         {QStringLiteral("keyspace"), NodeRole::Namespace},
@@ -88,6 +89,7 @@ NodeRole classifyNodeKindRole(const QString &kind) {
         {QStringLiteral("databaseLinks"), NodeRole::Folder},
         {QStringLiteral("snippets"), NodeRole::Folder},
         {QStringLiteral("snippetGroup"), NodeRole::Folder},
+        {QStringLiteral("externalCatalogs"), NodeRole::Folder},
         {QStringLiteral("archivedSnippets"), NodeRole::Folder},
         // Relation
         {QStringLiteral("table"), NodeRole::Relation},
