@@ -215,7 +215,7 @@ QString sqlChange(const ConnectionProfile &p, const ServerAccountChange &change,
         return "ALTER USER "+name+(enable ? " ACCOUNT UNLOCK" : " ACCOUNT LOCK");
     }
     if (action==A::Create && role) {
-        if (p.driver == DatabaseKind::GaussDb || usesGaussWireCatalog(p.driver))
+        if (usesGaussCatalog(p.driver))
             return "CREATE ROLE " + name + " NOLOGIN PASSWORD DISABLE";
         return QString("CREATE ")+kind+name+(engine==E::Postgres || engine==E::Cockroach ? " NOLOGIN" : "");
     }

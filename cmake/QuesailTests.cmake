@@ -227,6 +227,17 @@ endif()
 if(TARGET quesail_driver_plugins)
     add_dependencies(quesail-oracle-plsql-migration-live-tests quesail_driver_plugins)
 endif()
+quesail_add_core_test(quesail-live-rbac-ops-tests quesail-live-rbac-ops
+    SOURCES tests/live_rbac_ops_test.cpp
+    LIBS quesail_migration quesail_compare quesail_datagen
+    LABELS live-db
+    TIMEOUT 300)
+if(TARGET quesail-jdbc)
+    add_dependencies(quesail-live-rbac-ops-tests quesail-jdbc)
+endif()
+if(TARGET quesail_driver_plugins)
+    add_dependencies(quesail-live-rbac-ops-tests quesail_driver_plugins)
+endif()
 quesail_add_desktop_test(quesail-result-profile-ui-tests quesail-result-profile-ui
     SOURCES tests/result_profile_ui_test.cpp
     PCH)
