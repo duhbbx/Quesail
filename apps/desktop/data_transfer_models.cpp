@@ -2295,29 +2295,27 @@ QVariant DataTransferPane::MigrationTaskListModel::data(const QModelIndex &index
         if (!task)
             return {};
 
+        const auto srcKind = task->sourceDriver != quesail::DatabaseKind::Unknown ? task->sourceDriver
+                             : (task->report.sourceDriver != quesail::DatabaseKind::Unknown ? task->report.sourceDriver : task->sourcePortrait.databaseKind);
+        const auto dstKind = task->targetDriver != quesail::DatabaseKind::Unknown ? task->targetDriver
+                             : (task->report.targetDriver != quesail::DatabaseKind::Unknown ? task->report.targetDriver : task->targetPortrait.databaseKind);
         const QString title = task->title.trimmed().isEmpty() ? task->taskId : task->title.trimmed();
-        const QString srcLabel = !task->sourceName.trimmed().isEmpty()
-                                     ? task->sourceName.trimmed()
-                                     : (task->sourceDriver != quesail::DatabaseKind::Unknown
-                                            ? quesail::databaseKindName(task->sourceDriver)
-                                            : QStringLiteral("未指定"));
-        const QString dstLabel = !task->targetName.trimmed().isEmpty()
-                                     ? task->targetName.trimmed()
-                                     : (task->targetDriver != quesail::DatabaseKind::Unknown
-                                            ? quesail::databaseKindName(task->targetDriver)
-                                            : QStringLiteral("未指定"));
-
-        if (role == Qt::CheckStateRole && index.column() == 0)
-            return checkedTaskIds_.contains(task->taskId) ? Qt::Checked : Qt::Unchecked;
-
-        if (role == Qt::DisplayRole) {
-            switch (index.column()) {
-            case 0:
-                return title;
-            case 1:
-                return QStringLiteral("%1 → %2").arg(srcLabel, dstLabel);
-            case 2:
-                return quesail::migrationTaskStatusLabel(task->status);
+        const QString srcLabel = !task->sourceName.trimmed().isEmpty() ? task->sourceName.trimmed()
+                                 : (srcKind != quesail::DatabaseKind::Unknown ? quesail::databaseKindName(srcKind) : QStringLiteral("未指定"));
+        const QString dstLabel = !task->targetName.trimmed().isEmpty() ? task->targetName.trimmed()
+                                 : (dstKind != quesail::DatabaseKind::Unknown ? quesail::databaseKindName(dstKind) : QStringLiteral("未指定"));
+        if (role == Qt::CheckStateRole && index.column() == 0) return checkedTaskIds_.contains(task->taskId) ? Qt::Checked : Qt::Unchecked;
+        if (index.column() == 1) {
+            using namespace quesail::desktop::data_transfer_detail;
+            if (role == kRouteSourceLabelRole) return srcLabel;
+            if (role == kRouteTargetLabelRole) return dstLabel;
+            if (role == kRouteSourceDriverRole) return static_cast<int>(srcKind);
+            if (role == kRouteTargetDriverRole) return static_cast<int>(dstKind);
+        }
+        if (role == Qt::DisplayRole) { switch (index.column()) {
+            case 0: return title;
+            case 1: return QStringLiteral("%1 → %2").arg(srcLabel, dstLabel);
+            case 2: return quesail::migrationTaskStatusLabel(task->status);
             case 3: {
                 const int totalObjs = task->report.objects.size();
                 if (totalObjs <= 0)

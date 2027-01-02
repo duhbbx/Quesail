@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 
 #include "components.hpp"
+#include "result_grid.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/migration_assessment.hpp"
 
@@ -690,12 +691,8 @@ MigrationReportDashboard::MigrationReportDashboard(QWidget *parent) : QWidget(pa
         issuesTable_->setAlternatingRowColors(true);
         issuesTable_->setWordWrap(true);
         issuesTable_->verticalHeader()->setVisible(false);
-        issuesTable_->horizontalHeader()->setStretchLastSection(true);
-        issuesTable_->setColumnWidth(0, 78);
-        issuesTable_->setColumnWidth(1, 110);
-        issuesTable_->setColumnWidth(2, 210);
-        issuesTable_->setColumnWidth(3, 280);
         issuesTable_->setMinimumHeight(140);
+        quesail::ui::installAdaptiveGridColumns(issuesTable_, 420, 56, 200);
         iv->addWidget(issuesTable_);
         canvasLayout->addWidget(issuesCard);
     }
@@ -730,15 +727,8 @@ MigrationReportDashboard::MigrationReportDashboard(QWidget *parent) : QWidget(pa
         objectTimingTable_->setAlternatingRowColors(true);
         objectTimingTable_->setSortingEnabled(true);
         objectTimingTable_->verticalHeader()->setVisible(false);
-        objectTimingTable_->horizontalHeader()->setStretchLastSection(true);
-        objectTimingTable_->setColumnWidth(0, 96);
-        objectTimingTable_->setColumnWidth(1, 180);
-        objectTimingTable_->setColumnWidth(2, 180);
-        objectTimingTable_->setColumnWidth(3, 96);
-        objectTimingTable_->setColumnWidth(4, 72);
-        objectTimingTable_->setColumnWidth(5, 86);
-        objectTimingTable_->setColumnWidth(6, 92);
         objectTimingTable_->setMinimumHeight(230);
+        quesail::ui::installAdaptiveGridColumns(objectTimingTable_, 360, 56, 200);
         tv->addWidget(objectTimingTable_);
         canvasLayout->addWidget(timingCard);
     }
@@ -941,6 +931,7 @@ void MigrationReportDashboard::setReport(const quesail::MigrationTaskReport &rep
         issuesTable_->setItem(r, 3, new QTableWidgetItem(iss.detail));
         issuesTable_->setItem(r, 4, new QTableWidgetItem(iss.suggestion));
     }
+    quesail::ui::autoFitGridColumns(issuesTable_, 420, 56, 200);
     if (issuesTable_->rowCount() <= 200) issuesTable_->resizeRowsToContents(); // perf-allow: capped at <=200 migration issues
 
     // Per-object timing table
@@ -984,4 +975,5 @@ void MigrationReportDashboard::setReport(const quesail::MigrationTaskReport &rep
     }
     objectTimingTable_->setSortingEnabled(true);
     objectTimingTable_->sortByColumn(6, Qt::DescendingOrder);
+    quesail::ui::autoFitGridColumns(objectTimingTable_, 360, 56, 200);
 }

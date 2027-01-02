@@ -3,6 +3,7 @@
 #include "components.hpp"
 #include "export_paths.hpp"
 #include "message_dialog.hpp"
+#include "result_grid.hpp"
 
 #include <QAbstractTableModel>
 #include <QDateTime>
@@ -640,7 +641,7 @@ void MigrationCopilotPanel::openMemoryInspector() {
     l1Table->setModel(l1Model);
     l1Table->setSelectionBehavior(QAbstractItemView::SelectRows);
     l1Table->setSelectionMode(QAbstractItemView::SingleSelection);
-    l1Table->horizontalHeader()->setStretchLastSection(true);
+    quesail::ui::installAdaptiveGridColumns(l1Table, 380, 56, 120);
     l1Layout->addWidget(l1Table, 1);
 
     auto *l1Btns = new QHBoxLayout;
@@ -664,7 +665,7 @@ void MigrationCopilotPanel::openMemoryInspector() {
     l2Table->setModel(l2Model);
     l2Table->setSelectionBehavior(QAbstractItemView::SelectRows);
     l2Table->setSelectionMode(QAbstractItemView::SingleSelection);
-    l2Table->horizontalHeader()->setStretchLastSection(true);
+    quesail::ui::installAdaptiveGridColumns(l2Table, 380, 56, 120);
     l2Layout->addWidget(l2Table, 1);
 
     auto *l2Btns = new QHBoxLayout;
@@ -691,7 +692,7 @@ void MigrationCopilotPanel::openMemoryInspector() {
     auto *l3Table = new QTableView(l3Page);
     l3Table->setModel(l3Model);
     l3Table->setSelectionBehavior(QAbstractItemView::SelectRows);
-    l3Table->horizontalHeader()->setStretchLastSection(true);
+    quesail::ui::installAdaptiveGridColumns(l3Table, 380, 56, 120);
     l3Layout->addWidget(l3Table, 1);
 
     auto *l3Btns = new QHBoxLayout;
@@ -712,7 +713,7 @@ void MigrationCopilotPanel::openMemoryInspector() {
     l4Table->setModel(l4Model);
     l4Table->setSelectionBehavior(QAbstractItemView::SelectRows);
     l4Table->setSelectionMode(QAbstractItemView::SingleSelection);
-    l4Table->horizontalHeader()->setStretchLastSection(true);
+    quesail::ui::installAdaptiveGridColumns(l4Table, 380, 56, 120);
     l4Layout->addWidget(l4Table, 1);
 
     auto *l4Btns = new QHBoxLayout;

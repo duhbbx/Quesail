@@ -918,6 +918,10 @@ quesail_add_desktop_test(quesail-result-header-tests quesail-result-header
     SOURCES tests/result_header_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-adaptive-table-columns-tests quesail-adaptive-table-columns
+    SOURCES tests/adaptive_table_columns_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-table-ddl-pane-tests quesail-table-ddl-pane
     SOURCES tests/table_ddl_pane_test.cpp
     TIMEOUT 60)

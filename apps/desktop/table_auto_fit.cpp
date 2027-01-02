@@ -3,6 +3,7 @@
 #include "table_auto_fit.hpp"
 #include "result_grid.hpp"
 
+#include <QAbstractItemDelegate>
 #include <QAbstractItemModel>
 #include <QApplication>
 #include <QEvent>
@@ -11,6 +12,7 @@
 #include <QPointer>
 #include <QScopedValueRollback>
 #include <QSet>
+#include <QStyleOptionViewItem>
 #include <QTableView>
 #include <QTimer>
 #include <QVariant>
@@ -93,8 +95,12 @@ void applyAutoFitPass(QTableView *view, const TableAutoFitOptions &options,
     }
 
     const QFontMetricsF headerFm(header->font(), header);
+    QFont demiFont = header->font();
+    demiFont.setWeight(QFont::DemiBold);
+    const QFontMetricsF demiHeaderFm(demiFont, header);
     const QFontMetricsF cellFm(view->font(), view);
     const int minSection = qMax(minW, header->minimumSectionSize());
+    const int iconExtra = qMax(20, (view->iconSize().isValid() ? view->iconSize().width() : 16) + 6);
 
     for (int col = 0; col < colCount; ++col) {
         if (header->isSectionHidden(col))
@@ -112,11 +118,14 @@ void applyAutoFitPass(QTableView *view, const TableAutoFitOptions &options,
         const QString rawHeader = model->headerData(col, Qt::Horizontal, Qt::DisplayRole).toString();
         const QStringList headerLines = rawHeader.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
         int headerTextW = 0;
-        for (const QString &line : headerLines)
+        for (const QString &line : headerLines) {
             headerTextW = qMax(headerTextW, int(std::ceil(headerFm.horizontalAdvance(line))));
+            headerTextW = qMax(headerTextW, int(std::ceil(demiHeaderFm.horizontalAdvance(line))));
+        }
         if (headerTextW > 0) {
             int extra = 28;
-            if (header->isSortIndicatorShown() && header->sortIndicatorSection() == col)
+            const bool hasSort = header->isSortIndicatorShown() && header->sortIndicatorSection() == col;
+            if (view->isSortingEnabled() || hasSort)
                 extra += 14;
             const QVariant hdrDec = model->headerData(col, Qt::Horizontal, Qt::DecorationRole);
             if (hdrDec.isValid() && !hdrDec.isNull())
@@ -129,6 +138,15 @@ void applyAutoFitPass(QTableView *view, const TableAutoFitOptions &options,
             continue;
         }
 
+        bool hasAnyCheck = false;
+        bool allEmptyText = true;
+        auto *colDelegate = view->itemDelegateForColumn(col);
+        QStyleOptionViewItem delOpt;
+        if (colDelegate) {
+            delOpt.font = view->font();
+            delOpt.widget = view;
+            delOpt.decorationSize = view->iconSize().isValid() ? view->iconSize() : QSize(16, 16);
+        }
         for (int i = 0; i < int(sampledRows.size()); ++i) {
             const int r = sampledRows[i];
             const QModelIndex idx = model->index(r, col);
@@ -138,12 +156,20 @@ void applyAutoFitPass(QTableView *view, const TableAutoFitOptions &options,
                 text.truncate(nl);
             if (text.size() > 200)
                 text.truncate(200);
-            int cellW = text.isEmpty() ? 0 : (int(std::ceil(cellFm.horizontalAdvance(text))) + 24);
-            if (model->data(idx, Qt::CheckStateRole).isValid())
-                cellW += 24;
+            const bool hasCheck = model->data(idx, Qt::CheckStateRole).isValid();
             const QVariant dec = model->data(idx, Qt::DecorationRole);
-            if (dec.isValid() && !dec.isNull())
-                cellW += 20;
+            const bool hasIcon = dec.isValid() && !dec.isNull();
+            if (hasCheck)
+                hasAnyCheck = true;
+            if (!text.isEmpty())
+                allEmptyText = false;
+            int cellW = text.isEmpty() ? 0 : (int(std::ceil(cellFm.horizontalAdvance(text))) + 24);
+            if (hasCheck)
+                cellW = (cellW > 0 ? cellW : 14) + (text.isEmpty() ? 28 : 24);
+            if (hasIcon)
+                cellW = (cellW > 0 ? cellW : 14) + iconExtra;
+            if (colDelegate)
+                cellW = qMax(cellW, colDelegate->sizeHint(delOpt, idx).width() + 4);
             if (QWidget *cw = view->indexWidget(idx))
                 cellW = qMax(cellW, cw->sizeHint().width() + 12);
             width = qMax(width, cellW);
@@ -152,7 +178,28 @@ void applyAutoFitPass(QTableView *view, const TableAutoFitOptions &options,
                 break;
             }
         }
-        header->resizeSection(col, qBound(minW, width, maxW));
+        if (hasAnyCheck && allEmptyText && rawHeader.trimmed().size() <= 2)
+            header->resizeSection(col, qBound(48, width, 72));
+        else
+            header->resizeSection(col, qBound(minW, width, maxW));
+    }
+    if (view->property("_quesailAdaptiveStretchLast").toBool() &&
+        view->isVisible() && view->viewport() && view->viewport()->width() > 0) {
+        int totalW = 0;
+        int lastVisCol = -1;
+        int lastColFittedW = 0;
+        for (int c = 0; c < colCount; ++c) {
+            if (header->isSectionHidden(c))
+                continue;
+            const int w = header->sectionSize(c);
+            totalW += w;
+            lastVisCol = c;
+            lastColFittedW = w;
+        }
+        const bool shouldStretch = (totalW < view->viewport()->width());
+        header->setStretchLastSection(shouldStretch);
+        if (!shouldStretch && lastVisCol >= 0)
+            header->resizeSection(lastVisCol, lastColFittedW);
     }
 }
 

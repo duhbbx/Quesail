@@ -1,8 +1,10 @@
 #include "result_grid.hpp"
 #include "result_profile_host.hpp"
+#include "table_auto_fit.hpp"
 
 #include "quesail/ui_theme.hpp"
 #include "theme_style.hpp"
+#include <QAbstractItemDelegate>
 #include <QAbstractItemModel>
 #include <QCursor>
 #include <QEvent>
@@ -12,6 +14,7 @@
 #include <QPainter>
 #include <QPolygonF>
 #include <QShowEvent>
+#include <QStyleOptionViewItem>
 #include <QTableView>
 #include <QVector>
 #include <cmath>
@@ -381,47 +384,101 @@ void autoFitGridColumns(QTableView* grid, int maxColumnWidth, int minColumnWidth
         header->doItemsLayout();
     const int sampleRows = qMin(rowCount, qMax(1, maxSampleRows));
     const QFontMetricsF cellFm(grid->font(), grid);
+    QFont demiFont = header->font();
+    demiFont.setWeight(QFont::DemiBold);
+    const int iconExtra = qMax(20, (grid->iconSize().isValid() ? grid->iconSize().width() : 16) + 6);
     auto* rh = dynamic_cast<ResultHeaderView*>(header);
     for (int col = 0; col < colCount; ++col) {
         if (header->isSectionHidden(col))
             continue;
         int width = header->sectionSizeHint(col);
+        const QString rawHeader = model->headerData(col, Qt::Horizontal, Qt::DisplayRole).toString();
         if (rh) {
             width = qMax(width, rh->sectionSizeFromContents(col).width());
         } else {
-            const QString rawHeader = model->headerData(col, Qt::Horizontal, Qt::DisplayRole).toString();
             const QStringList headerLines = rawHeader.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
             int headerTextW = 0;
-            for (const QString& line : headerLines)
+            for (const QString& line : headerLines) {
                 headerTextW = qMax(headerTextW, measureHeaderTextWidth(header->font(), header, line));
+                headerTextW = qMax(headerTextW, measureHeaderTextWidth(demiFont, header, line));
+            }
             const bool hasSort = header->isSortIndicatorShown() && header->sortIndicatorSection() == col;
-            width = qMax(width, headerTextW + 24 + (hasSort ? 13 : 0));
+            const bool reserveSort = grid->isSortingEnabled() || hasSort;
+            width = qMax(width, headerTextW + 26 + (reserveSort ? 14 : 0));
         }
         if (width >= maxWidth) {
             header->resizeSection(col, maxWidth);
             continue;
         }
+        bool hasAnyCheck = false;
+        bool allEmptyText = true;
+        auto* colDelegate = grid->itemDelegateForColumn(col);
+        QStyleOptionViewItem delOpt;
+        if (colDelegate) {
+            delOpt.font = grid->font();
+            delOpt.widget = grid;
+            delOpt.decorationSize = grid->iconSize().isValid() ? grid->iconSize() : QSize(16, 16);
+        }
         for (int r = 0; r < sampleRows; ++r) {
-            QString text = model->data(model->index(r, col), Qt::DisplayRole).toString();
+            const QModelIndex idx = model->index(r, col);
+            QString text = model->data(idx, Qt::DisplayRole).toString();
             const int nl = text.indexOf(QLatin1Char('\n'));
             if (nl >= 0)
                 text.truncate(nl);
             if (text.size() > 200)
                 text.truncate(200);
+            const bool hasIcon = !model->data(idx, Qt::DecorationRole).isNull();
+            const bool hasCheck = model->data(idx, Qt::CheckStateRole).isValid();
+            if (hasCheck)
+                hasAnyCheck = true;
             if (!text.isEmpty())
-                width = qMax(width, int(std::ceil(cellFm.horizontalAdvance(text))) + 22);
+                allEmptyText = false;
+            int cellW = text.isEmpty() ? 0 : (int(std::ceil(cellFm.horizontalAdvance(text))) + 22);
+            if (hasIcon)
+                cellW = (cellW > 0 ? cellW : 14) + iconExtra;
+            if (hasCheck)
+                cellW = (cellW > 0 ? cellW : 14) + (text.isEmpty() ? 28 : 24);
+            if (colDelegate)
+                cellW = qMax(cellW, colDelegate->sizeHint(delOpt, idx).width() + 4);
+            if (cellW > 0)
+                width = qMax(width, cellW);
             if (width >= maxWidth) {
                 width = maxWidth;
                 break;
             }
         }
-        header->resizeSection(col, qBound(minWidth, width, maxWidth));
+        if (hasAnyCheck && allEmptyText && rawHeader.trimmed().size() <= 2)
+            header->resizeSection(col, qBound(48, width, 72));
+        else
+            header->resizeSection(col, qBound(minWidth, width, maxWidth));
     }
     if (rh) {
         if (!rh->isVisible())
             rh->markEnsureWidthsOnShow();
         rh->refreshLayout();
     }
+}
+
+void installAdaptiveGridColumns(QTableView* grid, int maxColumnWidth, int minColumnWidth, int maxSampleRows) {
+    if (!grid || !grid->model() || !grid->horizontalHeader())
+        return;
+    auto* header = grid->horizontalHeader();
+    header->setMinimumSectionSize(qMin(44, minColumnWidth));
+    header->setSectionResizeMode(QHeaderView::Interactive);
+    header->setTextElideMode(Qt::ElideRight);
+    grid->setProperty("quesailAutoFitMaxWidth", maxColumnWidth);
+    grid->setProperty("quesailAutoFitMinWidth", minColumnWidth);
+    grid->setProperty("_adaptiveMaxColWidth", maxColumnWidth);
+    grid->setProperty("_adaptiveMinColWidth", minColumnWidth);
+    grid->setProperty("_quesailAdaptiveStretchLast", true);
+    grid->setProperty("_adaptiveInstalled", true);
+    TableAutoFitOptions opts;
+    opts.minColumnWidth = minColumnWidth;
+    opts.maxColumnWidth = maxColumnWidth;
+    opts.maxSampleRows = maxSampleRows;
+    opts.respectUserResized = true;
+    attachTableAutoFit(grid, opts);
+    autoFitTableColumns(grid, opts);
 }
 
 void ensureGridHeaderColumnWidths(QTableView* grid, int maxColumnWidth) {

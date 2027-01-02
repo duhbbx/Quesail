@@ -42,6 +42,7 @@
 #include <QMetaObject>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QPainter>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QSaveFile>
@@ -54,6 +55,7 @@
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStandardPaths>
+#include <QStyledItemDelegate>
 #include <QTabWidget>
 #include <QTableView>
 #include <QThread>
@@ -455,69 +457,120 @@ inline void resetExecutionMonitorWidgets(const ExecutionMonitorWidgets &w,
         w.liveErrorJumpButton->setVisible(!report.errors.isEmpty());
 }
 
+inline constexpr int kRouteSourceLabelRole = Qt::UserRole + 31;
+inline constexpr int kRouteTargetLabelRole = Qt::UserRole + 32;
+inline constexpr int kRouteSourceDriverRole = Qt::UserRole + 33;
+inline constexpr int kRouteTargetDriverRole = Qt::UserRole + 34;
+
+class MigrationRouteCellDelegate final : public QStyledItemDelegate {
+public:
+    explicit MigrationRouteCellDelegate(QObject *parent = nullptr) : QStyledItemDelegate(parent) {}
+
+    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override {
+        const QString srcLabel = index.data(kRouteSourceLabelRole).toString();
+        const QString dstLabel = index.data(kRouteTargetLabelRole).toString();
+        const QSize base = QStyledItemDelegate::sizeHint(option, index);
+        if (srcLabel.isEmpty() && dstLabel.isEmpty())
+            return base;
+        const auto srcKind = static_cast<quesail::DatabaseKind>(index.data(kRouteSourceDriverRole).toInt());
+        const auto dstKind = static_cast<quesail::DatabaseKind>(index.data(kRouteTargetDriverRole).toInt());
+        const int iconPx = 16;
+        const int gapPx = 5;
+        const QFontMetrics fm(option.font);
+        const int w = 6 + (srcKind != quesail::DatabaseKind::Unknown ? iconPx + gapPx : 0)
+                      + fm.horizontalAdvance(srcLabel)
+                      + fm.horizontalAdvance(QStringLiteral(" → "))
+                      + (dstKind != quesail::DatabaseKind::Unknown ? iconPx + gapPx : 0)
+                      + fm.horizontalAdvance(dstLabel) + 8;
+        return QSize(w, qMax(base.height(), 24));
+    }
+
+    void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override {
+        const QString srcLabel = index.data(kRouteSourceLabelRole).toString();
+        const QString dstLabel = index.data(kRouteTargetLabelRole).toString();
+        if (srcLabel.isEmpty() && dstLabel.isEmpty()) {
+            QStyledItemDelegate::paint(painter, option, index);
+            return;
+        }
+        QStyleOptionViewItem opt = option;
+        initStyleOption(&opt, index);
+        opt.text.clear();
+        opt.icon = QIcon();
+        const QStyle *style = opt.widget ? opt.widget->style() : QApplication::style();
+        style->drawControl(QStyle::CE_ItemViewItem, &opt, painter, opt.widget);
+
+        const auto srcKind = static_cast<quesail::DatabaseKind>(index.data(kRouteSourceDriverRole).toInt());
+        const auto dstKind = static_cast<quesail::DatabaseKind>(index.data(kRouteTargetDriverRole).toInt());
+        const QIcon srcIcon = (srcKind != quesail::DatabaseKind::Unknown) ? quesail::ui::databaseIcon(srcKind) : QIcon{};
+        const QIcon dstIcon = (dstKind != quesail::DatabaseKind::Unknown) ? quesail::ui::databaseIcon(dstKind) : QIcon{};
+        const bool hasSrcIcon = !srcIcon.isNull();
+        const bool hasDstIcon = !dstIcon.isNull();
+
+        const QRect textRect = style->subElementRect(QStyle::SE_ItemViewItemText, &opt, opt.widget).adjusted(6, 0, -6, 0);
+        if (textRect.width() <= 0 || textRect.height() <= 0)
+            return;
+        constexpr int iconPx = 16;
+        constexpr int gapPx = 5;
+        const QString arrow = QStringLiteral(" → ");
+        const QFontMetrics fm(opt.font);
+        const int arrowW = fm.horizontalAdvance(arrow);
+        const int fixedW = arrowW + (hasSrcIcon ? iconPx + gapPx : 0) + (hasDstIcon ? iconPx + gapPx : 0);
+        const int availTextW = qMax(0, textRect.width() - fixedW);
+        int srcW = fm.horizontalAdvance(srcLabel);
+        int dstW = fm.horizontalAdvance(dstLabel);
+        QString srcText = srcLabel;
+        QString dstText = dstLabel;
+        if (srcW + dstW > availTextW && availTextW > 0) {
+            const int half = availTextW / 2;
+            const int srcBudget = (srcW <= half) ? srcW : ((dstW <= availTextW - half) ? (availTextW - dstW) : half);
+            const int dstBudget = qMax(0, availTextW - srcBudget);
+            srcText = fm.elidedText(srcLabel, Qt::ElideRight, srcBudget);
+            dstText = fm.elidedText(dstLabel, Qt::ElideRight, dstBudget);
+            srcW = fm.horizontalAdvance(srcText);
+            dstW = fm.horizontalAdvance(dstText);
+        } else if (availTextW == 0) {
+            srcText.clear();
+            dstText.clear();
+            srcW = 0;
+            dstW = 0;
+        }
+
+        const QColor fg = (opt.state & QStyle::State_Selected)
+                              ? opt.palette.color(QPalette::HighlightedText)
+                              : opt.palette.color(QPalette::Text);
+        painter->save();
+        painter->setClipRect(textRect);
+        painter->setFont(opt.font);
+        painter->setPen(fg);
+        int x = textRect.left();
+        const int iconY = textRect.top() + (textRect.height() - iconPx) / 2;
+        if (hasSrcIcon) {
+            srcIcon.paint(painter, QRect(x, iconY, iconPx, iconPx), Qt::AlignCenter);
+            x += iconPx + gapPx;
+        }
+        painter->drawText(QRect(x, textRect.top(), srcW + 2, textRect.height()), Qt::AlignLeft | Qt::AlignVCenter, srcText);
+        x += srcW;
+        painter->drawText(QRect(x, textRect.top(), arrowW + 2, textRect.height()), Qt::AlignLeft | Qt::AlignVCenter, arrow);
+        x += arrowW;
+        if (hasDstIcon) {
+            dstIcon.paint(painter, QRect(x, iconY, iconPx, iconPx), Qt::AlignCenter);
+            x += iconPx + gapPx;
+        }
+        painter->drawText(QRect(x, textRect.top(), dstW + 2, textRect.height()), Qt::AlignLeft | Qt::AlignVCenter, dstText);
+        painter->restore();
+    }
+};
+
 inline void autoFitMigrationTableColumns(QTableView *view,
                                          int maxColumnWidth = quesail::ui::kDefaultMaxGridColumnWidth,
                                          int minColumnWidth = 56) {
-    if (!view || !view->model() || !view->horizontalHeader())
-        return;
     quesail::ui::autoFitGridColumns(view, maxColumnWidth, minColumnWidth, 120);
-    auto *model = view->model();
-    auto *header = view->horizontalHeader();
-    if (model->rowCount() <= 0)
-        return;
-    const int cols = model->columnCount();
-    for (int col = 0; col < cols; ++col) {
-        if (header->isSectionHidden(col))
-            continue;
-        const QModelIndex idx0 = model->index(0, col);
-        const bool hasCheck = model->data(idx0, Qt::CheckStateRole).isValid();
-        const bool hasText = !model->data(idx0, Qt::DisplayRole).toString().isEmpty();
-        const bool hasIcon = !model->data(idx0, Qt::DecorationRole).isNull();
-        if (hasCheck && !hasText) {
-            header->resizeSection(col, qBound(48, header->sectionSize(col), 72));
-        } else if (hasIcon || (hasCheck && hasText)) {
-            const int extra = (hasIcon ? 20 : 0) + (hasCheck ? 24 : 0);
-            header->resizeSection(col, qMin(maxColumnWidth, header->sectionSize(col) + extra));
-        }
-    }
 }
 
 inline void installAdaptiveTableColumns(QTableView *view,
                                         int maxColumnWidth = quesail::ui::kDefaultMaxGridColumnWidth,
                                         int minColumnWidth = 56) {
-    if (!view || !view->model() || !view->horizontalHeader())
-        return;
-    auto *header = view->horizontalHeader();
-    header->setSectionResizeMode(QHeaderView::Interactive);
-    header->setStretchLastSection(true);
-    header->setTextElideMode(Qt::ElideRight);
-    view->setProperty("_adaptiveMaxColWidth", maxColumnWidth);
-    view->setProperty("_adaptiveMinColWidth", minColumnWidth);
-    autoFitMigrationTableColumns(view, maxColumnWidth, minColumnWidth);
-
-    QPointer<QTableView> guarded(view);
-    auto scheduleFit = [guarded, maxColumnWidth, minColumnWidth] {
-        if (!guarded || guarded->property("_adaptiveFitPending").toBool())
-            return;
-        guarded->setProperty("_adaptiveFitPending", true);
-        QTimer::singleShot(0, guarded, [guarded, maxColumnWidth, minColumnWidth] {
-            if (!guarded)
-                return;
-            guarded->setProperty("_adaptiveFitPending", false);
-            autoFitMigrationTableColumns(guarded, maxColumnWidth, minColumnWidth);
-        });
-    };
-    auto *model = view->model();
-    QObject::connect(model, &QAbstractItemModel::modelReset, view, scheduleFit);
-    QObject::connect(model, &QAbstractItemModel::layoutChanged, view, scheduleFit);
-    QObject::connect(model, &QAbstractItemModel::headerDataChanged, view,
-                     [scheduleFit](Qt::Orientation o, int, int) {
-                         if (o == Qt::Horizontal) scheduleFit();
-                     });
-    QObject::connect(model, &QAbstractItemModel::rowsInserted, view,
-                     [scheduleFit](const QModelIndex &, int first, int) {
-                         if (first == 0) scheduleFit();
-                     });
+    quesail::ui::installAdaptiveGridColumns(view, maxColumnWidth, minColumnWidth, 120);
 }
 
 inline quesail::ui::CheckBox *createEmulateSequencesCheck(QWidget *parent) {

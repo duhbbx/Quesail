@@ -111,6 +111,7 @@ void DataTransferPane::buildTaskListView() {
     taskListTableView_ = new QTableView(tableCard);
     taskListTableView_->setObjectName(QStringLiteral("transferTaskListTable"));
     taskListTableView_->setModel(taskListModel_);
+    taskListTableView_->setItemDelegateForColumn(1, new quesail::desktop::data_transfer_detail::MigrationRouteCellDelegate(taskListTableView_));
     taskListTableView_->setAlternatingRowColors(true);
     taskListTableView_->setSelectionBehavior(QAbstractItemView::SelectRows);
     taskListTableView_->setSelectionMode(QAbstractItemView::ExtendedSelection);
@@ -269,7 +270,7 @@ void DataTransferPane::buildTaskDetailView() {
     });
 
     for (auto *tv : findChildren<QTableView *>()) {
-        const int maxW = (tv == previewObjectListView_) ? 220 : quesail::ui::kDefaultMaxGridColumnWidth;
+        const int maxW = (tv == previewObjectListView_) ? 220 : (tv == taskListTableView_ ? 440 : quesail::ui::kDefaultMaxGridColumnWidth);
         installAdaptiveTableColumns(tv, maxW);
     }
     setCurrentPageIndex(PageConnectAssess);
