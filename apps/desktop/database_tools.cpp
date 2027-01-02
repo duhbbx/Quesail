@@ -19,6 +19,7 @@
 #include "quesail/credentials.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/database_tools.hpp"
+#include "quesail/session_language_sync.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/mysql_event_design.hpp"
 #include "quesail/secret_store.hpp"
@@ -499,18 +500,15 @@ public:
     void accept(const QueryOutcome& outcome) {
         transactionState = outcome.transactionState;
         if (outcome.sessionClosed) {
-            completionDatabase_.clear();
-            completionSessionLocal_ = false;
-            sessionContextChanged = false;
+            completionDatabase_.clear(); completionSessionLocal_ = false; sessionContextChanged = false;
+            input_->clearSessionLanguageState();
             input_->setDiagnosticContext(driver_, initialDatabase_, schema, false, versions_);
         } else {
             sessionContextChanged |= outcome.sessionContextChanged;
+            if (!outcome.sessionLanguagePatch.isEmpty()) input_->setSessionLanguageState(quesail::sessionLanguageStateFromVariantMap(outcome.sessionLanguagePatch));
             if (!outcome.sessionDatabase.isEmpty()) {
-                completionDatabase_ = outcome.sessionDatabase;
-                input_->setDiagnosticContext(driver_, completionDatabase_, {}, false, versions_);
-            } else if (outcome.sessionContextChanged) {
-                completionSessionLocal_ = true;
-            }
+                completionDatabase_ = outcome.sessionDatabase; input_->setDiagnosticContext(driver_, completionDatabase_, {}, false, versions_);
+            } else if (outcome.sessionContextChanged) completionSessionLocal_ = true;
         }
         for (const auto &result : outcome.results)
             if (!result.columns.isEmpty()) output_->appendResult(result, resultRows_);

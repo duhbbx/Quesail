@@ -7,6 +7,7 @@
 #include "query_pane_dialect_bar.hpp"
 #include "quesail/spark_catalog.hpp"
 #include "query_session_controller.hpp"
+#include "quesail/session_language_sync.hpp"
 #include "quesail/expired_password.hpp"
 #include "connection_controller.hpp"
 #include "query_pane.hpp"
@@ -778,6 +779,13 @@ void QuerySessionController::complete(const quesail::QueryOutcome &outcome) {
                                   ? profileFor(outcome.profileId) : nullptr;
         const bool hasPreview = request.pane->hasQueryPreview();
         request.pane->applyOutcome(outcome, message, profile, request.source);
+        if (!outcome.analyzedOnly && request.pane->editor) {
+            if (outcome.sessionClosed)
+                request.pane->editor->clearSessionLanguageState();
+            else if (!outcome.sessionLanguagePatch.isEmpty())
+                request.pane->editor->setSessionLanguageState(
+                    quesail::sessionLanguageStateFromVariantMap(outcome.sessionLanguagePatch));
+        }
         if (!outcome.analyzedOnly && request.pane->summary) {
             if (!result.cancelled && !result.error.isEmpty()) {
                 QString failedSql;

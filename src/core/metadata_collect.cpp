@@ -13,6 +13,7 @@
 #include "quesail/mysql_event_design.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/metadata_cache.hpp"
+#include "quesail/session_language_sync.hpp"
 #include "quesail/snowflake_catalog.hpp"
 #include "quesail/databricks_catalog.hpp"
 #include "quesail/hive_catalog.hpp"
@@ -1373,11 +1374,9 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       if (cancel->load()) throw;
     }
   }
-  if (!searchOnly && !cancel->load() && elapsed.elapsed() < 12000) {
-    metadata_detail::collectTablePrimaryKeys(out, p, database, sch, relations, query, cancel, total);
-    metadata_detail::collectTableForeignKeys(out, p, schema, database, sch, includeSystemObjects, relations, query, cancel, total);
-  }
+  if (!searchOnly && !cancel->load() && elapsed.elapsed() < 12000) { metadata_detail::collectTablePrimaryKeys(out, p, database, sch, relations, query, cancel, total); metadata_detail::collectTableForeignKeys(out, p, schema, database, sch, includeSystemObjects, relations, query, cancel, total); }
   if(!searchOnly && !cancel->load() && elapsed.elapsed()<12000)metadata_extras_detail::supplementClusterAndDdlObjects(db,p,out,cancel);
+  if(!searchOnly && !cancel->load() && elapsed.elapsed()<12000)collectMetadataSessionLanguageState(db,p,out,cancel);
   if(cancel->load())throw std::runtime_error("metadata refresh cancelled");
   prepareMetadataTypeFacts(out,cancel);
   if(cancel->load())throw std::runtime_error("metadata type enrichment cancelled");

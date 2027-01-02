@@ -155,6 +155,43 @@ ParsedServerVersion parseServerVersion(DatabaseKind kind, const QString &raw) {
     return out;
 }
 
+ParsedServerVersion parseVendorNativeVersion(DatabaseKind kind, const QString &raw) {
+    const QString trimmed = raw.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    static const QRegularExpression kTiDbRx(
+        QStringLiteral("TiDB-v?(\\d+)(?:\\.(\\d+))?(?:\\.(\\d+))?"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression kObRx(
+        QStringLiteral("OceanBase(?:_CE)?-v?(\\d+)(?:\\.(\\d+))?(?:\\.(\\d+))?"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression kCrdbRx(
+        QStringLiteral("CockroachDB[^0-9]*v?(\\d+)(?:\\.(\\d+))?(?:\\.(\\d+))?"),
+        QRegularExpression::CaseInsensitiveOption);
+    ParsedServerVersion out;
+    out.raw = trimmed;
+    if (kind == DatabaseKind::TiDB || trimmed.contains(QLatin1String("TiDB"), Qt::CaseInsensitive)) {
+        if (extractTriplet(trimmed, kTiDbRx, out)) {
+            out.vendorTag = QStringLiteral("TiDB");
+            return out;
+        }
+    }
+    if (kind == DatabaseKind::OceanBase || kind == DatabaseKind::OceanBaseOracle ||
+        trimmed.contains(QLatin1String("OceanBase"), Qt::CaseInsensitive)) {
+        if (extractTriplet(trimmed, kObRx, out)) {
+            out.vendorTag = QStringLiteral("OceanBase");
+            return out;
+        }
+    }
+    if (kind == DatabaseKind::CockroachDb || trimmed.contains(QLatin1String("CockroachDB"), Qt::CaseInsensitive)) {
+        if (extractTriplet(trimmed, kCrdbRx, out)) {
+            out.vendorTag = QStringLiteral("CockroachDB");
+            return out;
+        }
+    }
+    return parseServerVersion(kind, trimmed);
+}
+
 MetadataCapabilities resolveMetadataCapabilities(DatabaseKind kind, const QString &rawServerVersion) {
     MetadataCapabilities caps;
     caps.kind = kind;
@@ -171,24 +208,38 @@ MetadataCapabilities resolveMetadataCapabilities(DatabaseKind kind, const QStrin
             caps.set(MetadataFeature::MysqlGeneratedColumns, v.valid && v.atLeast(10, 2, 0));
             caps.set(MetadataFeature::MysqlCheckConstraintsView, v.valid && v.atLeast(10, 2, 1));
             caps.set(MetadataFeature::MysqlGlobalStatusInfoSchema, true);
+            caps.set(MetadataFeature::MysqlRoles, v.valid && v.atLeast(10, 0, 5));
+            caps.set(MetadataFeature::MysqlEventScheduler, true);
+            caps.set(MetadataFeature::MariaDbSequences, v.valid && v.atLeast(10, 3, 0));
         } else if (kind == DatabaseKind::OceanBase) {
+            const ParsedServerVersion nativeVer = parseVendorNativeVersion(kind, rawServerVersion);
             caps.set(MetadataFeature::MysqlInvisibleIndexes, true);
             caps.set(MetadataFeature::MysqlGeneratedColumns, true);
+            caps.set(MetadataFeature::MysqlEventScheduler, nativeVer.valid && nativeVer.atLeast(4, 0, 0));
+        } else if (kind == DatabaseKind::TiDB) {
+            const ParsedServerVersion nativeVer = parseVendorNativeVersion(kind, rawServerVersion);
+            caps.set(MetadataFeature::MysqlEventScheduler, nativeVer.valid && nativeVer.atLeast(6, 0, 0));
         } else if (!isMySqlVariantWithoutExpressiveStats(kind)) {
             const bool stdMysql = usesStandardMySqlDialect(kind);
             caps.set(MetadataFeature::MysqlStatisticsExpression, stdMysql && v.valid && v.atLeast(8, 0, 13));
             caps.set(MetadataFeature::MysqlInvisibleIndexes, v.valid && v.atLeast(8, 0, 0));
             caps.set(MetadataFeature::MysqlCheckConstraintsView, v.valid && v.atLeast(8, 0, 16));
+            caps.set(MetadataFeature::MysqlCheckConstraintsEnforced, v.valid && v.atLeast(8, 0, 16));
             caps.set(MetadataFeature::MysqlGeneratedColumns, v.valid && v.atLeast(5, 7, 6));
             caps.set(MetadataFeature::MysqlGlobalStatusInfoSchema, v.valid && v.below(8, 0, 0));
+            caps.set(MetadataFeature::MysqlRoles, v.valid && v.atLeast(8, 0, 0));
+            caps.set(MetadataFeature::MysqlNativeAuthDefault, v.valid && v.below(8, 0, 0));
+            caps.set(MetadataFeature::MysqlEventScheduler, !v.valid || v.atLeast(5, 1, 0));
         }
     }
 
     // PostgreSQL native family (strictly separate from openGauss)
     if (kind == DatabaseKind::PostgreSQL) {
         caps.set(MetadataFeature::PgDeclarativePartitions, v.valid && v.atLeast(10, 0, 0));
+        caps.set(MetadataFeature::PgIdentityColumns, v.valid && v.atLeast(10, 0, 0));
         caps.set(MetadataFeature::PgProcProkind, v.valid && v.atLeast(11, 0, 0));
         caps.set(MetadataFeature::PgGeneratedColumns, v.valid && v.atLeast(12, 0, 0));
+        caps.set(MetadataFeature::PgExplainSettings, v.valid && v.atLeast(12, 0, 0));
         caps.set(MetadataFeature::PgStatActivityQueryId, v.valid && v.atLeast(14, 0, 0));
         caps.set(MetadataFeature::PgIndexNullsNotDistinct, v.valid && v.atLeast(15, 0, 0));
     }
@@ -197,6 +248,7 @@ MetadataCapabilities resolveMetadataCapabilities(DatabaseKind kind, const QStrin
     if (usesOracleSql(kind)) {
         caps.set(MetadataFeature::OracleCdbViews, !v.valid || v.atLeast(12, 1, 0));
         caps.set(MetadataFeature::OracleIdentityColumns, !v.valid || v.atLeast(12, 1, 0));
+        caps.set(MetadataFeature::OracleMetadataFilter, !v.valid || v.atLeast(12, 1, 0));
         caps.set(MetadataFeature::OracleDbaViews, true);
     }
     if (kind == DatabaseKind::Dameng) {
@@ -207,6 +259,13 @@ MetadataCapabilities resolveMetadataCapabilities(DatabaseKind kind, const QStrin
     // SQL Server
     if (kind == DatabaseKind::SQLServer) {
         caps.set(MetadataFeature::SqlServerJsonFunctions, !v.valid || v.atLeast(13, 0, 0));
+        caps.set(MetadataFeature::SqlServerDropIfExists, !v.valid || v.atLeast(13, 0, 0));
+        caps.set(MetadataFeature::SqlServerStringAgg, !v.valid || v.atLeast(14, 0, 0));
+    }
+
+    // Cassandra
+    if (kind == DatabaseKind::Cassandra) {
+        caps.set(MetadataFeature::CassandraStorageAttachedIndex, v.valid && v.atLeast(5, 0, 0));
     }
 
     return caps;

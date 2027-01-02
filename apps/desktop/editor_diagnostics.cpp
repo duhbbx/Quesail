@@ -5,6 +5,7 @@
 #include "quesail/search_index.hpp"
 #include "quesail/vector_service.hpp"
 #include "editor_diagnostics.hpp"
+#include "quesail/session_language_sync.hpp"
 #include "editor_diagnostics_graph.hpp"
 #include "sql_i18n_adapter.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
@@ -189,23 +190,18 @@ public:
   std::shared_ptr<std::atomic_bool> cancel;
   SqlDocumentSnapshotPtr docSnapshot;
   std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> queryGraph;
+  quesail::SessionLanguageState sessionLanguageState;
   void run() override {
-    try {
-      runInner();
-    } catch (const std::exception &e) {
-      SqlCheckResult fallback;
-      fallback.status = QString::fromUtf8(e.what());
-      emit checked(revision, fallback);
+    try { runInner(); } catch (const std::exception &e) {
+      SqlCheckResult fallback; fallback.status = QString::fromUtf8(e.what()); emit checked(revision, fallback);
     } catch (...) {
-      SqlCheckResult fallback;
-      fallback.status = quesail::trText(QStringLiteral("未知内部异常"));
-      emit checked(revision, fallback);
+      SqlCheckResult fallback; fallback.status = quesail::trText(QStringLiteral("未知内部异常")); emit checked(revision, fallback);
     }
   }
   void runInner() {
     auto result = checkEditorSql(source, kind, database, schema, cancel, snapshot, calciteExtensions,
                                  versions, related, staticLint, disabledLintRules, docSnapshot,
-                                 lintRuleConfigJson, queryGraph);
+                                 lintRuleConfigJson, queryGraph, sessionLanguageState);
     if (safety.enabled && safety.warnings && !cancel->load() && source.size() <= 1024 * 1024 &&
         SqlDiagnosticController::computeMaxSqlParenNestingDepth(
             source, SqlDiagnosticController::maxLiveDiagnosticNestingDepth + 1,
@@ -251,7 +247,8 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
                               bool staticLint,
                               const QStringList &disabledLintRules,
                               SqlDocumentSnapshotPtr docSnapshot, const QString &lintRuleConfigJson,
-                              std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> queryGraph) {
+                              std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> queryGraph,
+                              const quesail::SessionLanguageState &sessionLanguageState) {
   SqlCheckResult out;
   constexpr int maxBytes = 1024 * 1024;
   if (text.size() > maxBytes) {
@@ -407,6 +404,8 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
     options.extension=profile->extension;
     if (kind == quesail::DatabaseKind::SQLite) quesail::configureSqliteCompiler(options);
     options.setServerVersions(versions);
+    quesail::applyMetadataSnapshotLanguageOptions(options, kind, database, snapshot);
+    quesail::applySessionLanguageState(options, sessionLanguageState, kind);
     options.limits.sourceBytes = maxBytes;
     options.limits.tokens = 40000;
     options.limits.nodes = 20000;
@@ -1369,6 +1368,7 @@ void SqlDiagnosticController::launch() {
   task->staticLint = staticLintEnabled_;
   task->disabledLintRules = disabledLintRules_;
   task->lintRuleConfigJson = lintRuleConfigJson_;
+  task->sessionLanguageState = sessionLanguageState_;
   connect(
       task, &CheckTask::checked, this,
       [this](quint64 revision, const SqlCheckResult &result) {
@@ -1469,32 +1469,21 @@ int SqlDiagnosticController::computeMaxSqlParenNestingDepth(const QString &sql, 
       }
       continue;
     }
-    if (ch == QLatin1Char('\'')) {
-      inSingle = true;
-    } else if (ch == QLatin1Char('"')) {
-      inDouble = true;
-    } else if (ch == QLatin1Char('`')) {
-      inBacktick = true;
-    } else if ((ch == QLatin1Char('-') && next == QLatin1Char('-')) || ch == QLatin1Char('#')) {
-      inLineComment = true;
-      if (ch == QLatin1Char('-'))
-        ++i;
-    } else if (ch == QLatin1Char('/') && next == QLatin1Char('*')) {
-      inBlockComment = true;
-      ++i;
-    } else if (ch == QLatin1Char('(')) {
-      ++depth;
-      if (depth > maxDepth) {
-        maxDepth = depth;
-        if (stopAtDepth > 0 && maxDepth >= stopAtDepth)
-          return maxDepth;
-      }
-    } else if (ch == QLatin1Char(')')) {
-      if (depth > 0)
-        --depth;
-    }
+    if (ch == QLatin1Char('\'')) inSingle = true;
+    else if (ch == QLatin1Char('"')) inDouble = true;
+    else if (ch == QLatin1Char('`')) inBacktick = true;
+    else if ((ch == QLatin1Char('-') && next == QLatin1Char('-')) || ch == QLatin1Char('#')) { inLineComment = true; if (ch == QLatin1Char('-')) ++i; }
+    else if (ch == QLatin1Char('/') && next == QLatin1Char('*')) { inBlockComment = true; ++i; }
+    else if (ch == QLatin1Char('(')) {
+      if (++depth > maxDepth && (maxDepth = depth) && stopAtDepth > 0 && maxDepth >= stopAtDepth) return maxDepth;
+    } else if (ch == QLatin1Char(')') && depth > 0) --depth;
   }
   return maxDepth;
+}
+void SqlDiagnosticController::setSessionLanguageState(const quesail::SessionLanguageState &state) {
+  if (sessionLanguageState_ == state) return;
+  sessionLanguageState_ = state;
+  invalidate();
 }
 
 #include "editor_diagnostics.moc"

@@ -75,7 +75,8 @@ SqlCheckResult checkEditorSql(const QString &, quesail::DatabaseKind,
                               const QStringList &disabledLintRules = {},
                               SqlDocumentSnapshotPtr docSnapshot = {},
                               const QString &lintRuleConfigJson = {},
-                              std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> queryGraph = {});
+                              std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> queryGraph = {},
+                              const quesail::SessionLanguageState &sessionLanguageState = {});
 class SqlDiagnosticController final : public QObject {
   Q_OBJECT
 public:
@@ -98,6 +99,7 @@ public:
   QString lintRuleConfigJson() const { return lintRuleConfigJson_; }
   void setDocumentSnapshotProvider(std::function<SqlDocumentSnapshotPtr()> provider);
   void setQueryGraph(std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> graph);
+  void setSessionLanguageState(const quesail::SessionLanguageState &state);
 signals:
   void updated(const SqlCheckResult &);
 
@@ -113,6 +115,7 @@ private:
   QString database_, schema_;
   bool calciteExtensions_ = false;
   quesail::sql::compiler::ServerVersionOptions serverVersions_;
+  quesail::SessionLanguageState sessionLanguageState_;
   quint64 revision_ = 0;
   bool running_ = false;
   bool waiting_ = false;

@@ -1,4 +1,5 @@
 #include "quesail/cql_indexes.hpp"
+#include "quesail/metadata_capabilities.hpp"
 #include "quesail/namespace_design.hpp"
 #include "quesail/data_edit.hpp"
 #include "quesail/cql_views.hpp"
@@ -139,7 +140,8 @@ CatalogObjectChangeResult applyCqlIndex(const ConnectionProfile& profile, const 
         if (request.drop) {
             currentIndex(*db, node, cancel);
         } else {
-            if (request.kind == CqlIndexKind::StorageAttached && QVersionNumber::fromString(db->serverVersion()).majorVersion() < 5)
+            const auto cqlCaps = resolveMetadataCapabilities(DatabaseKind::Cassandra, db->serverVersion());
+            if (request.kind == CqlIndexKind::StorageAttached && !cqlCaps.supports(MetadataFeature::CassandraStorageAttachedIndex))
                 fail("SAI 需要 Cassandra 5.0 或更高版本。");
             auto relation = node;
             relation.kind = "table";

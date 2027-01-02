@@ -147,6 +147,7 @@ set(quesail_desktop_editor_sources
     apps/desktop/editor_completion_popup.cpp
     apps/desktop/editor_live_template_session.cpp
     apps/desktop/editor_diagnostics.cpp
+    apps/desktop/editor_session_language.cpp
     apps/desktop/editor_diagnostics_graph.cpp
     apps/desktop/editor_hover_preview.cpp
     apps/desktop/editor_search.cpp

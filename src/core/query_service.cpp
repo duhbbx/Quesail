@@ -15,6 +15,7 @@
 #include "quesail/operation_timing.hpp"
 #include "quesail/query_cursor_paging.hpp"
 #include "quesail/query_service.hpp"
+#include "quesail/session_language_sync.hpp"
 #include "query_preview_dispatcher.hpp"
 #include "query_source_cache.hpp"
 #include "query_service_helpers.hpp"
@@ -544,17 +545,14 @@ public:
                     if (readDatabase) {
                         try {
                             const auto context = active.db->execute(databaseLookup, QueryLimits{1, 4096, 1024}, cancel);
-                            if (context.error.isEmpty() && !context.cancelled && !context.rows.isEmpty() &&
-                                !context.rows.first().isEmpty()) {
+                            if (context.error.isEmpty() && !context.cancelled && !context.rows.isEmpty() && !context.rows.first().isEmpty()) {
                                 outcome.sessionDatabase = context.rows.first().first().toString();
-                                if (profile.driver == DatabaseKind::SQLServer || isMySqlFamily(profile.driver))
-                                    active.catalogDatabase = outcome.sessionDatabase;
+                                if (profile.driver == DatabaseKind::SQLServer || isMySqlFamily(profile.driver)) active.catalogDatabase = outcome.sessionDatabase;
                             }
-                        } catch (const std::exception&) {
-                            // Keep the user's result if the separate lookup fails.
-                        }
+                        } catch (const std::exception&) { /* Keep user result if separate lookup fails. */ }
                     }
                 }
+                maybeProbeQuerySessionLanguageState(*active.db, profile.driver, outcome, outcome.statements, cancel);
                 if (!outcome.explained && outcome.result.error.isEmpty() && !outcome.result.cancelled && nonEmptyResultCount == 1 && inlineExplainIdx >= 0 && inlineExplainIdx < outcome.results.size()) { if (auto p = decodeInlineExplainStatement(profile.driver, outcome.results[inlineExplainIdx], inlineExplainSql, profile.name, profile.database, options.schema, active.db->serverVersion())) { outcome.estimatedPlan = std::move(*p); outcome.explained = true; } }
             }
             outcome.transactionState=active.db->transactionState();

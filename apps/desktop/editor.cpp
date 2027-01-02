@@ -11,6 +11,7 @@
 #include "quesail/database_sql.hpp"
 #include "editor_script_includes.hpp"
 #include "editor.hpp"
+#include "quesail/session_language_sync.hpp"
 #include "editor_internal.hpp"
 #include "editor_statement_gutter.hpp"
 #include "editor_statement_frame.hpp"
@@ -2025,19 +2026,16 @@ bool SqlEditor::handleEmacsKey(QKeyEvent *event) {
 
 std::pair<quesail::sql::compiler::Dialect, quesail::sql::compiler::LanguageOptions>
 SqlEditor::editorCompilerContext() const {
-  const auto effKind =
-      diagnosticKind_ != quesail::DatabaseKind::Unknown ? diagnosticKind_ : quesail::DatabaseKind::PostgreSQL;
+  const auto effKind = diagnosticKind_ != quesail::DatabaseKind::Unknown ? diagnosticKind_ : quesail::DatabaseKind::PostgreSQL;
   const auto versions = serverVersions();
   const auto knownProfile = quesail::compilerProfileFor(effKind, versions);
   const auto dialect = knownProfile ? knownProfile->dialect : highlightDialect_;
   quesail::sql::compiler::LanguageOptions lang;
-  lang.extension =
-      (knownProfile && knownProfile->extension != quesail::sql::compiler::SqlExtension::None)
-          ? knownProfile->extension
-          : extension_;
-  if (effKind == quesail::DatabaseKind::SQLite)
-    quesail::configureSqliteCompiler(lang);
+  lang.extension = (knownProfile && knownProfile->extension != quesail::sql::compiler::SqlExtension::None) ? knownProfile->extension : extension_;
+  if (effKind == quesail::DatabaseKind::SQLite) quesail::configureSqliteCompiler(lang);
   lang.setServerVersions(versions);
+  quesail::applyMetadataSnapshotLanguageOptions(lang, effKind, diagnosticDatabase_, compilerMetadata_);
+  quesail::applySessionLanguageState(lang, sessionLanguageState_, effKind);
   return {dialect, lang};
 }
 

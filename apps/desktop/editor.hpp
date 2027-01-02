@@ -271,6 +271,9 @@ public:
     quesail::sql::compiler::SqlExtension sqlExtension() const { return extension_; }
     quesail::MetadataSnapshotPtr compilerMetadataSnapshot() const { return compilerMetadata_; }
     quesail::sql::compiler::ServerVersionOptions serverVersions() const;
+    void setSessionLanguageState(const quesail::SessionLanguageState &state);
+    void clearSessionLanguageState();
+    const quesail::SessionLanguageState &sessionLanguageState() const { return sessionLanguageState_; }
     bool resolveNavigationTarget(int position, QString &schemaOut, QString &objectOut,
                                  QString *kindOut = nullptr) const;
     static bool shouldAutoTriggerCompletionOnSpace(const QString &inserted,
@@ -475,6 +478,7 @@ private:
     QString lastEmittedDiagnosticStatus_;
     std::shared_ptr<MetadataAvailabilityInfo> metadataAvailability_;
     quesail::sql::compiler::ServerVersionOptions serverVersions_;
+    quesail::SessionLanguageState sessionLanguageState_;
     quesail::DatabaseKind diagnosticKind_ = quesail::DatabaseKind::Unknown;
     QString diagnosticDatabase_, diagnosticSchema_;
     quesail::MetadataSnapshotPtr compilerMetadata_;

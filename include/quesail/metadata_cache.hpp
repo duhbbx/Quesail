@@ -101,11 +101,24 @@ bool isSystemMetadataScope(DatabaseKind driver, const QString &database, const Q
 bool isUnqualifiedSystemRelationName(DatabaseKind driver, const QString &name);
 bool supportsRelatedMetadata(DatabaseKind driver);
 
+struct SessionLanguageState {
+  QString mysqlSqlMode;
+  std::optional<bool> mysqlAnsiQuotes, mysqlNoBackslashEscapes, mysqlPipesAsConcat;
+  std::optional<bool> mysqlIgnoreSpace, mysqlNoUnsignedSubtraction, mariaDbStrictMode;
+  std::optional<bool> sqlServerQuotedIdentifier, sqlServerAnsiNulls;
+  std::optional<int> sqlServerCompatibilityLevel, damengCompatibleMode;
+  std::optional<sql::compiler::OpenGaussMode> openGaussMode;
+  QStringList installedExtensions;
+  bool hasAny() const noexcept;
+  bool operator==(const SessionLanguageState &other) const;
+  bool operator!=(const SessionLanguageState &other) const { return !(*this == other); }
+};
 struct MetadataSnapshot {
   QString key, profileId, identity, database, schema, serverVersion;
   DatabaseKind driver = DatabaseKind::Unknown;
   std::optional<int> sqlServerCompatibilityLevel;
   std::optional<sql::compiler::OpenGaussMode> openGaussMode;
+  SessionLanguageState sessionLanguageState;
   // Absent until metadata preparation. An empty release records an unrecognized version string.
   std::optional<MetadataProductVersion> compilerVersion;
   sql::compiler::Db2AggregateOptions db2Aggregates; // Current server settings, only used from a live snapshot.

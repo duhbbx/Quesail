@@ -45,6 +45,7 @@ struct ParsedServerVersion {
 };
 
 ParsedServerVersion parseServerVersion(DatabaseKind kind, const QString &raw);
+ParsedServerVersion parseVendorNativeVersion(DatabaseKind kind, const QString &raw);
 
 // Layer 2: Session-level metadata capability flags mapped from version + engine family.
 enum class MetadataFeature : quint8 {
@@ -63,6 +64,17 @@ enum class MetadataFeature : quint8 {
     OracleDbaViews = 12,             // Oracle / Dameng / OceanBaseOracle (runtime-downgradable)
     DamengV8Views = 13,              // Dameng >= 8.0
     SqlServerJsonFunctions = 14,     // SQL Server >= 13.0 (2016)
+    MysqlRoles = 15,                 // MySQL >= 8.0.0, MariaDB >= 10.0.5
+    MysqlNativeAuthDefault = 16,     // MySQL < 8.0
+    MysqlCheckConstraintsEnforced = 17, // MySQL >= 8.0.16
+    MysqlEventScheduler = 18,        // MySQL >= 5.1, MariaDB, OceanBase >= 4.0, TiDB >= 6.0
+    PgIdentityColumns = 19,          // PostgreSQL >= 10.0
+    PgExplainSettings = 20,          // PostgreSQL >= 12.0
+    SqlServerDropIfExists = 21,      // SQL Server >= 13.0 (2016)
+    SqlServerStringAgg = 22,         // SQL Server >= 14.0 (2017)
+    OracleMetadataFilter = 23,       // Oracle >= 12.1
+    MariaDbSequences = 24,           // MariaDB >= 10.3.0
+    CassandraStorageAttachedIndex = 25, // Cassandra >= 5.0
 };
 
 struct MetadataCapabilities {

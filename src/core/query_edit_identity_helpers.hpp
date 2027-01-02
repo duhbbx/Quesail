@@ -4,6 +4,7 @@
 
 #include "postgres_catalog_names.hpp"
 #include "postgres_catalog_version.hpp"
+#include "quesail/metadata_capabilities.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/database.hpp"
 #include "quesail/database_types.hpp"
@@ -76,9 +77,9 @@ inline QString postgresFamilyEditTableIdentity(Database &database,
     const bool checkRelIsShared = usesPostgresDatabaseCatalogJdbc(driver) ||
                                   driver == DatabaseKind::HighGo ||
                                   usesPostgresCoordinator(driver);
-    const auto pgVersion = design::postgresCatalogVersion(database.serverVersion());
+    const auto pgCaps = resolveMetadataCapabilities(driver, database.serverVersion());
     const bool wantPartitionFlag = !gaussCatalog && checkRelIsShared &&
-                                   (pgVersion.isNull() || pgVersion.majorVersion() >= 10);
+                                   (!pgCaps.version.valid || pgCaps.version.atLeast(10));
 
     const auto runIdentityQuery = [&](bool includeRelIsPartition) {
         QString sql = QStringLiteral("SELECT d.oid::text,n.oid::text,c.oid::text,");

@@ -264,6 +264,11 @@ quesail_add_core_test(quesail-metadata-capabilities-tests quesail-metadata-capab
     SOURCES tests/metadata_capabilities_test.cpp
     LABELS unit
     TIMEOUT 60)
+quesail_add_core_test(quesail-session-language-sync-tests quesail-session-language-sync
+    SOURCES tests/session_language_sync_test.cpp
+    LIBS quesail_sql_frontend
+    LABELS unit
+    TIMEOUT 60)
 quesail_add_desktop_test(quesail-result-profile-ui-tests quesail-result-profile-ui
     SOURCES tests/result_profile_ui_test.cpp
     PCH)

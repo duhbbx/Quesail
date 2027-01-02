@@ -1,4 +1,5 @@
 #include "quesail/sqlserver_schema_export.hpp"
+#include "quesail/metadata_capabilities.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/sequence_design.hpp"
 #include "quesail/result_export.hpp"
@@ -354,10 +355,10 @@ struct PostDdl {
 PostDdl indexes(Database& db, const Object& target, const Cancellation& cancel, bool preservePlacement=false) {
     QHash<int,QPair<QString,QStringList>> storage;
     if (preservePlacement) {
-        const auto version=QVersionNumber::fromString(db.serverVersion());
+        const auto ver = parseServerVersion(DatabaseKind::SQLServer, db.serverVersion());
         const auto extra=checked(db,"SELECT i.index_id,d.name,d.type,p.data_compression_desc,s.no_recompute" +
-            QString(version>=QVersionNumber(15) ? ",i.optimize_for_sequential_key" : ",CAST(0 AS bit)") +
-            QString(version>=QVersionNumber(16) ? ",p.xml_compression" : ",CAST(0 AS int)") +
+            QString(ver.atLeast(15) ? ",i.optimize_for_sequential_key" : ",CAST(0 AS bit)") +
+            QString(ver.atLeast(16) ? ",p.xml_compression" : ",CAST(0 AS int)") +
             " FROM sys.indexes i LEFT JOIN sys.data_spaces d ON d.data_space_id=i.data_space_id "
             "LEFT JOIN sys.partitions p ON p.object_id=i.object_id AND p.index_id=i.index_id "
             "LEFT JOIN sys.stats s ON s.object_id=i.object_id AND s.stats_id=i.index_id "

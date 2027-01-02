@@ -288,6 +288,7 @@ struct QueryOutcome {
     bool explained=false,analyzedOnly=false,metadataChanged=false,sessionContextChanged=false;
     bool catalogChanged=false; // Successful DDL visible to a separate session.
     QString sessionDatabase; // Actual database after a tracked USE on the query session.
+    QVariantMap sessionLanguagePatch; // Live session SQL mode/extension patch for compiler sync.
     TransactionAction transactionAction=TransactionAction::None;
     QVector<QueryResult> results;
     QStringList statements;

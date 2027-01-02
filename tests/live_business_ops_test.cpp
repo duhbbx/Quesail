@@ -14,6 +14,7 @@
 #include "quesail/result_export.hpp"
 #include "quesail/schema_compare.hpp"
 #include "quesail/server_dashboard.hpp"
+#include "quesail/session_language_sync.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/optimizer/interpreter.hpp"
 #include "quesail/sql_file_task.hpp"
@@ -903,6 +904,49 @@ private slots:
             QVERIFY2(interp.ok(), opt::dumpInterpretation(interp).c_str());
             QCOMPARE(interp.rows.size(), std::size_t{3});
             QCOMPARE(std::get<std::int64_t>(interp.rows[0][1]), std::int64_t{250});
+        }
+    }
+
+    void business05SessionLanguageStateSync() {
+        const auto engines = collectConfiguredEngines();
+        if (engines.isEmpty())
+            QSKIP("No live-db ports configured for business05SessionLanguageStateSync");
+        const Cancellation cancel = cancellation();
+        for (int i = 0; i < int(engines.size()); ++i) {
+            const auto &entry = engines.at(i);
+            const DatabaseKind kind = entry.profile.driver;
+            auto db = connectDatabase(entry.profile);
+            QVERIFY2(db && db->healthy(), qPrintable(entry.label + QStringLiteral(" connect unhealthy")));
+
+            if (kind == DatabaseKind::MySQL) {
+                execMustSucceed(*db,
+                                QStringLiteral("SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@sql_mode, ''), 'ANSI_QUOTES', 'PIPES_AS_CONCAT')"),
+                                cancel);
+                const auto st = probeSessionLanguageState(*db, kind, cancel);
+                QCOMPARE(st.mysqlAnsiQuotes, std::optional<bool>(true));
+                QCOMPARE(st.mysqlPipesAsConcat, std::optional<bool>(true));
+                sc::LanguageOptions opts;
+                applySessionLanguageState(opts, st, kind);
+                const auto compiled = sc::compile(sc::Dialect::MySQL, "SELECT \"a\" || \"b\" FROM \"t\"", opts);
+                QVERIFY2(compiled->ok(), "MySQL live-synced ANSI_QUOTES + PIPES_AS_CONCAT compile failed");
+                qInfo().noquote() << QStringLiteral("[BIZ-SESSION-SYNC PASS] MySQL (sql_mode=%1)").arg(st.mysqlSqlMode);
+            } else if (kind == DatabaseKind::PostgreSQL) {
+                const auto st = probeSessionLanguageState(*db, kind, cancel);
+                QVERIFY2(st.installedExtensions.contains(QStringLiteral("plpgsql")),
+                         "PostgreSQL live session probe missing plpgsql extension");
+                qInfo().noquote() << QStringLiteral("[BIZ-SESSION-SYNC PASS] PostgreSQL (extensions=%1)")
+                                         .arg(st.installedExtensions.join(QLatin1Char(',')));
+            } else if (kind == DatabaseKind::OpenGauss) {
+                const auto st = probeSessionLanguageState(*db, kind, cancel);
+                QVERIFY2(st.openGaussMode.has_value(), "openGauss live session probe missing openGaussMode");
+                qInfo().noquote() << QStringLiteral("[BIZ-SESSION-SYNC PASS] openGauss (mode=%1)")
+                                         .arg(QString::fromUtf8(sc::openGaussModeName(*st.openGaussMode).data()));
+            } else if (kind == DatabaseKind::Dameng) {
+                const auto st = probeSessionLanguageState(*db, kind, cancel);
+                QVERIFY2(st.damengCompatibleMode.has_value(), "Dameng live session probe missing COMPATIBLE_MODE");
+                qInfo().noquote() << QStringLiteral("[BIZ-SESSION-SYNC PASS] Dameng (COMPATIBLE_MODE=%1)")
+                                         .arg(*st.damengCompatibleMode);
+            }
         }
     }
 };

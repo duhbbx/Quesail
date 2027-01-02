@@ -1,4 +1,5 @@
 #include "quesail/sqlserver_dependency_drop.hpp"
+#include "quesail/metadata_capabilities.hpp"
 #include "quesail/database_scope.hpp"
 #include "quesail/i18n.hpp"
 
@@ -118,11 +119,11 @@ QStringList sqlServerCascadeStatements(Database& db, const ConnectionProfile& pr
     const auto targetIds=idText.join(',');
 
     // Temporal and ledger tables own server-managed companion objects.
-    const auto version=QVersionNumber::fromString(db.serverVersion());
-    if (version>=QVersionNumber(13)) {
+    const auto ver = parseServerVersion(DatabaseKind::SQLServer, db.serverVersion());
+    if (ver.atLeast(13)) {
         const auto managed=read(db,"SELECT name FROM sys.tables WHERE object_id IN (" + targetIds +
             ") AND (temporal_type<>0 OR is_memory_optimized=1 OR is_filetable=1" +
-            QString(version>=QVersionNumber(16) ? " OR ledger_type<>0" : "") + ")",cancel);
+            QString(ver.atLeast(16) ? " OR ledger_type<>0" : "") + ")",cancel);
         if (!managed.rows.isEmpty()) fail("请通过原生流程管理时态表、账本表、内存优化表或 FileTable。");
     }
     const auto foreign=read(db,"SELECT f.object_id,s.name,t.name,f.name,f.parent_object_id "

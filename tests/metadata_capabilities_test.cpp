@@ -148,6 +148,40 @@ private slots:
         QVERIFY(!dm7.supports(MetadataFeature::DamengV8Views));
         const auto dm8 = resolveMetadataCapabilities(DatabaseKind::Dameng, QStringLiteral("DM Database Server 64 V8"));
         QVERIFY(dm8.supports(MetadataFeature::DamengV8Views));
+
+        // Consolidated feature bits (15..25)
+        QVERIFY(!m57.supports(MetadataFeature::MysqlRoles));
+        QVERIFY(m57.supports(MetadataFeature::MysqlNativeAuthDefault));
+        QVERIFY(m8016.supports(MetadataFeature::MysqlCheckConstraintsEnforced));
+        QVERIFY(m84.supports(MetadataFeature::MysqlRoles));
+        QVERIFY(!m84.supports(MetadataFeature::MysqlNativeAuthDefault));
+        QVERIFY(m84.supports(MetadataFeature::MysqlEventScheduler));
+        QVERIFY(maria106.supports(MetadataFeature::MariaDbSequences));
+        QVERIFY(!pg96.supports(MetadataFeature::PgIdentityColumns));
+        QVERIFY(pg10.supports(MetadataFeature::PgIdentityColumns));
+        QVERIFY(!pg11.supports(MetadataFeature::PgExplainSettings));
+        QVERIFY(pg12.supports(MetadataFeature::PgExplainSettings));
+        QVERIFY(!ora11.supports(MetadataFeature::OracleMetadataFilter));
+        QVERIFY(ora23.supports(MetadataFeature::OracleMetadataFilter));
+
+        const auto ms2014 = resolveMetadataCapabilities(DatabaseKind::SQLServer, QStringLiteral("Microsoft SQL Server 2014 - 12.0.6024.0"));
+        QVERIFY(!ms2014.supports(MetadataFeature::SqlServerDropIfExists));
+        QVERIFY(!ms2014.supports(MetadataFeature::SqlServerStringAgg));
+        const auto ms2022 = resolveMetadataCapabilities(DatabaseKind::SQLServer, QStringLiteral("Microsoft SQL Server 2022 - 16.0.4135.4"));
+        QVERIFY(ms2022.supports(MetadataFeature::SqlServerDropIfExists));
+        QVERIFY(ms2022.supports(MetadataFeature::SqlServerStringAgg));
+
+        const auto c4 = resolveMetadataCapabilities(DatabaseKind::Cassandra, QStringLiteral("4.1.5"));
+        QVERIFY(!c4.supports(MetadataFeature::CassandraStorageAttachedIndex));
+        const auto c5 = resolveMetadataCapabilities(DatabaseKind::Cassandra, QStringLiteral("5.0.2"));
+        QVERIFY(c5.supports(MetadataFeature::CassandraStorageAttachedIndex));
+
+        const auto tidbNative = parseVendorNativeVersion(DatabaseKind::TiDB, QStringLiteral("8.0.11-TiDB-v8.5.0"));
+        QVERIFY(tidbNative.valid && tidbNative.major == 8 && tidbNative.minor == 5 && tidbNative.patch == 0);
+        const auto obNative = parseVendorNativeVersion(DatabaseKind::OceanBase, QStringLiteral("5.7.25-OceanBase_CE-v4.3.5.0"));
+        QVERIFY(obNative.valid && obNative.major == 4 && obNative.minor == 3 && obNative.patch == 5);
+        const auto crdbNative = parseVendorNativeVersion(DatabaseKind::CockroachDb, QStringLiteral("CockroachDB CCL v24.1.2"));
+        QVERIFY(crdbNative.valid && crdbNative.major == 24 && crdbNative.minor == 1 && crdbNative.patch == 2);
     }
 
     void versionedSqlVariantSelection() {

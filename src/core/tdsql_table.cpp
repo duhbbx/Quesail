@@ -1,4 +1,5 @@
 #include "quesail/tdsql_table.hpp"
+#include "quesail/metadata_capabilities.hpp"
 #include "quesail/database_scope.hpp"
 #include "quesail/database_sql.hpp"
 #include "table_design_internal.hpp"
@@ -172,13 +173,13 @@ QStringList readTdSqlSets(Database& db, const Cancellation& cancel, QString* clu
 }
 
 bool tdSqlSupportsDistributedTransactions(Database& db) {
-    return QVersionNumber::fromString(db.serverVersion()) >= QVersionNumber(5,7);
+    return parseServerVersion(driver, db.serverVersion()).atLeast(5, 7);
 }
 
 QString tdSqlTableIdentity(Database& db, const CatalogNode& node, const Cancellation& cancel) {
     if (node.database.isEmpty() || node.object.isEmpty() || isSystemCatalogNode(driver,node)) return {};
-    const auto version = QVersionNumber::fromString(db.serverVersion());
-    if (version < QVersionNumber(5,7)) return {};
+    const auto ver = parseServerVersion(driver, db.serverVersion());
+    if (ver.below(5, 7)) return {};
     QString cluster;
     const auto sets = readTdSqlSets(db,cancel,&cluster);
     ConnectionProfile profile;
@@ -187,7 +188,7 @@ QString tdSqlTableIdentity(Database& db, const CatalogNode& node, const Cancella
     table.node = node;
     readTdSqlTableRouting(db,profile,table,cancel);
     const bool single = table.tdSqlLayout == "single";
-    const auto dictionary = version >= QVersionNumber(8,0) ? "INNODB_TABLES" : "INNODB_SYS_TABLES";
+    const auto dictionary = ver.atLeast(8, 0) ? "INNODB_TABLES" : "INNODB_SYS_TABLES";
     QCryptographicHash hash(QCryptographicHash::Sha256);
     hash.addData(cluster.toUtf8() + '\0' + table.rawSql.toUtf8() + '\0');
     int found = 0;
