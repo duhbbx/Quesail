@@ -322,3 +322,85 @@ jobs:
             docker compose -f "$QUESAIL_COMPOSE_FILE" \
               --profile oracle down -v --remove-orphans || true
           fi
+
+  multi-version-matrix:
+    name: Multi-Version Matrix (${{ matrix.label }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: mysql57-pg12
+            mysql_image: mysql:5.7
+            pg_image: postgres:12-alpine
+          - label: mysql80-pg14
+            mysql_image: mysql:8.0
+            pg_image: postgres:14-alpine
+          - label: mysql84-pg17
+            mysql_image: mysql:8.4
+            pg_image: postgres:17-alpine
+    env:
+      QUESAIL_COMPOSE_FILE: deploy/docker/docker-compose.top20-live.yml
+      QUESAIL_LIVE_MYSQL_IMAGE: ${{ matrix.mysql_image }}
+      QUESAIL_LIVE_POSTGRES_IMAGE: ${{ matrix.pg_image }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build g++ pkg-config \
+            qt6-base-dev qt6-5compat-dev qt6-websockets-dev \
+            libsqlite3-dev libpq-dev libmysqlclient-dev libhiredis-dev \
+            libssl-dev libssh2-1-dev
+
+      - name: Configure and build multi-version live suites
+        run: |
+          cmake -S . -B build-mv -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build build-mv --target \
+            quesail-top10-golden-live-tests \
+            quesail-live-business-ops-tests --parallel "$(nproc)"
+
+      - name: Start MySQL and PostgreSQL version pair
+        run: |
+          docker compose -f "$QUESAIL_COMPOSE_FILE" --profile core up -d --wait mysql postgres
+
+      - name: Run Top-10 golden journeys (mysql,postgres)
+        run: |
+          python3 scripts/run-top10-golden-live.py \
+            --build-dir build-mv \
+            --engines mysql,postgres \
+            --compose-file "$QUESAIL_COMPOSE_FILE" \
+            --report-json "build-mv/golden-${{ matrix.label }}.json" \
+            --report-md "build-mv/golden-${{ matrix.label }}.md" \
+            --wait-seconds 120 \
+            --ci-gate
+
+      - name: Run business-ops suite against version pair
+        run: |
+          python3 scripts/run-local-live-suite.py \
+            --build-dir build-mv \
+            --compose-tier core \
+            --suites business-ops \
+            --report-md "build-mv/business-${{ matrix.label }}.md" \
+            --ci-gate
+
+      - name: Publish multi-version scorecard to step summary
+        if: always()
+        run: |
+          if [[ -f "build-mv/golden-${{ matrix.label }}.md" && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            cat "build-mv/golden-${{ matrix.label }}.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ -f "build-mv/business-${{ matrix.label }}.md" && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            cat "build-mv/business-${{ matrix.label }}.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Tear down multi-version Compose stack
+        if: always()
+        run: |
+          if [[ -f "$QUESAIL_COMPOSE_FILE" ]]; then
+            docker compose -f "$QUESAIL_COMPOSE_FILE" --profile core down -v --remove-orphans || true
+          fi

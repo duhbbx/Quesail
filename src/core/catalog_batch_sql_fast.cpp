@@ -5,6 +5,7 @@
 
 #include "postgres_catalog_version.hpp"
 #include "quesail/database_sql.hpp"
+#include "quesail/metadata_capabilities.hpp"
 #include "quesail/statement_templates.hpp"
 #include "quesail/table_ddl_comments.hpp"
 
@@ -704,11 +705,12 @@ void prefetchPostgresTableTemplates(Database& db,
                                     const TaskContext& task,
                                     QVector<QString>& out) {
     const K kind = profile.driver;
+    const auto pgCaps = resolveMetadataCapabilities(kind, db.serverVersion());
     const QVersionNumber pgVersion = (kind == K::PostgreSQL)
         ? design::postgresCatalogVersion(db.serverVersion())
         : QVersionNumber{};
-    const bool oldIdentity = !pgVersion.isNull() && pgVersion.majorVersion() < 10;
-    const bool oldGenerated = !pgVersion.isNull() && pgVersion.majorVersion() < 12;
+    const bool oldIdentity = pgCaps.version.valid && pgCaps.version.below(10) && kind == K::PostgreSQL;
+    const bool oldGenerated = pgCaps.version.valid && !pgCaps.supports(MetadataFeature::PgGeneratedColumns) && kind == K::PostgreSQL;
     const QString identityExpr = oldIdentity
         ? QStringLiteral("''")
         : (kind == K::HighGo || usesGaussWireCatalog(kind))
@@ -791,11 +793,12 @@ void prefetchPostgresTableDdl(Database& db,
     if (!supportsPgFastDdl(kind))
         return;
 
+    const auto pgCaps = resolveMetadataCapabilities(kind, db.serverVersion());
     const QVersionNumber pgVersion = (kind == K::PostgreSQL)
         ? design::postgresCatalogVersion(db.serverVersion())
         : QVersionNumber{};
-    const bool oldIdentity = !pgVersion.isNull() && pgVersion.majorVersion() < 10;
-    const bool oldGenerated = !pgVersion.isNull() && pgVersion.majorVersion() < 12;
+    const bool oldIdentity = pgCaps.version.valid && pgCaps.version.below(10) && kind == K::PostgreSQL;
+    const bool oldGenerated = pgCaps.version.valid && !pgCaps.supports(MetadataFeature::PgGeneratedColumns) && kind == K::PostgreSQL;
     const QString identityExpr = oldIdentity
         ? QStringLiteral("''")
         : (kind == K::HighGo || usesGaussWireCatalog(kind))

@@ -74,6 +74,7 @@ struct DbMonitorSnapshot {
 };
 
 QString sessionsQuerySql(DatabaseKind kind);
+QString sessionsQuerySql(DatabaseKind kind, const QString &serverVersion);
 QString locksQuerySql(DatabaseKind kind);
 QString metricsQuerySql(DatabaseKind kind);
 QString slowQueriesSql(DatabaseKind kind);

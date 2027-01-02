@@ -192,6 +192,20 @@ public:
     }
     virtual QStringList tables() = 0;
     virtual QString serverVersion() = 0;
+
+    bool isMetadataFeatureDisabled(quint8 bit) const noexcept {
+        return bit < 64 && ((metadataDisabledMask_.load(std::memory_order_relaxed) & (quint64{1} << bit)) != 0);
+    }
+    void disableMetadataFeature(quint8 bit) const noexcept {
+        if (bit < 64)
+            metadataDisabledMask_.fetch_or(quint64{1} << bit, std::memory_order_relaxed);
+    }
+    void resetMetadataFeatureOverrides() const noexcept {
+        metadataDisabledMask_.store(0, std::memory_order_relaxed);
+    }
+
+private:
+    mutable std::atomic<quint64> metadataDisabledMask_{0};
 };
 struct DriverInfo {
     DatabaseKind id;

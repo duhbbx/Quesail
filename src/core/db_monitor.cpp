@@ -2,6 +2,7 @@
 #include "quesail/db_monitor.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/mariadb_table_features.hpp"
+#include "quesail/metadata_capabilities.hpp"
 
 #include <QDateTime>
 #include <QHash>
@@ -662,6 +663,46 @@ bool supportsSessionTermination(DatabaseKind kind) {
     return spec && spec->supportsKill;
 }
 
+QString sessionsQuerySql(DatabaseKind kind, const QString &serverVersion) {
+    if (kind == DatabaseKind::PostgreSQL && !serverVersion.trimmed().isEmpty()) {
+        static const VersionedSqlVariant kPgSessionsVariants[] = {
+            {0, 0, 0, 9, 5, 99,
+             "SELECT CAST(pid AS TEXT) AS session_id, COALESCE(usename, '') AS user_name, "
+             "COALESCE(host(client_addr), 'local') AS host, COALESCE(datname, '') AS database_name, "
+             "COALESCE(application_name, '') AS command, COALESCE(state, '') AS state, "
+             "CASE WHEN state = 'active' AND query_start IS NOT NULL "
+             "THEN GREATEST(0, CAST(EXTRACT(EPOCH FROM (clock_timestamp() - query_start)) * 1000 AS BIGINT)) "
+             "ELSE 0 END AS duration_ms, CASE WHEN waiting THEN 'Lock' ELSE '' END AS wait_event, "
+             "'' AS blocking_session_id, COALESCE(query, '') AS sql_text "
+             "FROM pg_stat_activity ORDER BY duration_ms DESC, pid ASC LIMIT 500"},
+            {9, 6, 0, 9, 99, 99,
+             "SELECT CAST(pid AS TEXT) AS session_id, COALESCE(usename, '') AS user_name, "
+             "COALESCE(host(client_addr), 'local') AS host, COALESCE(datname, '') AS database_name, "
+             "COALESCE(application_name, '') AS command, COALESCE(state, '') AS state, "
+             "CASE WHEN state = 'active' AND query_start IS NOT NULL "
+             "THEN GREATEST(0, CAST(EXTRACT(EPOCH FROM (clock_timestamp() - query_start)) * 1000 AS BIGINT)) "
+             "ELSE 0 END AS duration_ms, "
+             "COALESCE(NULLIF(CONCAT_WS(':', wait_event_type, wait_event), ''), '') AS wait_event, "
+             "COALESCE(CAST((pg_blocking_pids(pid))[1] AS TEXT), '') AS blocking_session_id, "
+             "COALESCE(query, '') AS sql_text FROM pg_stat_activity ORDER BY duration_ms DESC, pid ASC LIMIT 500"},
+            {10, 0, 0, -1, -1, -1,
+             "SELECT CAST(pid AS TEXT) AS session_id, COALESCE(usename, '') AS user_name, "
+             "COALESCE(host(client_addr), 'local') AS host, COALESCE(datname, '') AS database_name, "
+             "COALESCE(backend_type, '') AS command, COALESCE(state, '') AS state, "
+             "CASE WHEN state = 'active' AND query_start IS NOT NULL "
+             "THEN GREATEST(0, CAST(EXTRACT(EPOCH FROM (clock_timestamp() - query_start)) * 1000 AS BIGINT)) "
+             "ELSE 0 END AS duration_ms, "
+             "COALESCE(NULLIF(CONCAT_WS(':', wait_event_type, wait_event), ''), '') AS wait_event, "
+             "COALESCE(CAST((pg_blocking_pids(pid))[1] AS TEXT), '') AS blocking_session_id, "
+             "COALESCE(query, '') AS sql_text FROM pg_stat_activity ORDER BY duration_ms DESC, pid ASC LIMIT 500"},
+        };
+        const ParsedServerVersion ver = parseServerVersion(kind, serverVersion);
+        return selectVersionedMetadataSql(ver, kPgSessionsVariants,
+                                          int(sizeof(kPgSessionsVariants) / sizeof(kPgSessionsVariants[0])));
+    }
+    return sessionsQuerySql(kind);
+}
+
 QString sessionsQuerySql(DatabaseKind kind) {
     if (kind == DatabaseKind::Dameng) {
         return QStringLiteral(
@@ -876,7 +917,12 @@ DbMonitorSnapshot collectDbMonitorSnapshot(const ConnectionProfile &profile, con
         return snapshot;
     }
 
-    const QueryResult sessionsRes = runMonitorQuery(*db, sessionsQuerySql(profile.driver), cancel,
+    QString serverVer;
+    try {
+        serverVer = db->serverVersion();
+    } catch (const std::exception &) {
+    }
+    const QueryResult sessionsRes = runMonitorQuery(*db, sessionsQuerySql(profile.driver, serverVer), cancel,
                                                     QStringLiteral("活动会话"), snapshot.warnings,
                                                     &snapshot.cancelled);
     if (snapshot.cancelled)

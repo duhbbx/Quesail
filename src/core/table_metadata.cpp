@@ -9,6 +9,7 @@
 #include "postgres_catalog_names.hpp"
 #include "postgres_catalog_version.hpp"
 #include "quesail/goldendb.hpp"
+#include "quesail/metadata_capabilities.hpp"
 #include "quesail/trigger_design.hpp"
 #include "quesail/database_sql.hpp"
 #include "dameng_utils.hpp"
@@ -887,28 +888,18 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
                 if (cancel->load()) throw;
             }
         }
-        bool hasStatExpression = usesStandardMySqlDialect(k) &&
-            QVersionNumber::fromString(db.serverVersion()) >= QVersionNumber(8, 0, 13);
-        const auto statistics = [&] {
+        const auto mysqlCaps = resolveMetadataCapabilities(k, db.serverVersion());
+        bool hasStatExpression = effectiveMetadataFeature(db, mysqlCaps, MetadataFeature::MysqlStatisticsExpression);
+        const auto statistics = [&](bool withExpr) {
             return q(QStringLiteral("SELECT index_name,non_unique,seq_in_index,column_name,sub_part,collation,index_type,index_comment") +
-                     (hasStatExpression ? QStringLiteral(",expression") : QString()) +
+                     (withExpr ? QStringLiteral(",expression") : QString()) +
                      QStringLiteral(" FROM information_schema.statistics") + filter +
                      QStringLiteral(" ORDER BY index_name,seq_in_index"));
         };
-        try {
-            r = statistics();
-        } catch (const std::runtime_error &e) {
-            // Some MySQL-compatible endpoints advertise 8.x without adding
-            // STATISTICS.EXPRESSION. Do not mask permissions or other errors.
-            const auto message = QString::fromUtf8(e.what());
-            if (!hasStatExpression || (cancel && cancel->load()) ||
-                !message.contains("EXPRESSION",Qt::CaseInsensitive) ||
-                (!message.contains("Unknown column",Qt::CaseInsensitive) &&
-                 !message.contains("not found in any table",Qt::CaseInsensitive)))
-                throw;
-            hasStatExpression = false;
-            r = statistics();
-        }
+        r = executeMetadataWithFallback(
+            db, mysqlCaps, MetadataFeature::MysqlStatisticsExpression, cancel,
+            [&] { return statistics(true); },
+            [&] { hasStatExpression = false; return statistics(false); });
         QMap<QString,int> indexes;
         for(auto row:r.rows){
             auto name=row[0].toString();
@@ -947,9 +938,11 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
             const auto definition = q("SHOW CREATE TABLE " + table);
             readPolarDbXDistributedIndexes(definition.rows.value(0).value(1).toString(), d);
         }
-        if (!indexes.isEmpty() && (k == K::OceanBase || ((k == K::CustomMySql || k == K::PolarDbMySql || k == K::PolarDbXStandard || k == K::GreatSql) &&
-            QVersionNumber::fromString(db.serverVersion()) >= QVersionNumber(8,0)))) {
-            const auto states = q("SELECT DISTINCT index_name,is_visible FROM information_schema.statistics" + filter);
+        if (!indexes.isEmpty() && effectiveMetadataFeature(db, mysqlCaps, MetadataFeature::MysqlInvisibleIndexes)) {
+            const auto states = executeMetadataWithFallback(
+                db, mysqlCaps, MetadataFeature::MysqlInvisibleIndexes, cancel,
+                [&] { return q("SELECT DISTINCT index_name,is_visible FROM information_schema.statistics" + filter); },
+                [&] { return QueryResult{}; });
             for (const auto& row : states.rows)
                 if (indexes.contains(row[0].toString()))
                     d.objects[indexes.value(row[0].toString())].enabled = row[1].toString() != "NO";
@@ -1009,8 +1002,8 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
         const auto defaultJoin = useDatabaseDefault ?
             " LEFT JOIN "+catalog("database")+" database_entry ON database_entry.datname="+names.builtin("current_database")+"() "
             "LEFT JOIN "+catalog("tablespace")+" default_space ON default_space.oid=database_entry.dattablespace" : QString{};
-        // pg_get_partkeydef and declarative partitioning first appeared in PostgreSQL 10.
-        const bool partitionCatalog = k == K::PostgreSQL && postgresCatalogVersion(db.serverVersion()) >= QVersionNumber(10);
+        const auto pgCaps = resolveMetadataCapabilities(k, db.serverVersion());
+        const bool partitionCatalog = effectiveMetadataFeature(db, pgCaps, MetadataFeature::PgDeclarativePartitions);
         const QString partitionFields = partitionCatalog
             ? ",c.relkind::text,CASE WHEN c.relkind='p' THEN pg_catalog.pg_get_partkeydef(c.oid) END" : "";
         const auto scope = q("SELECT c.oid,COALESCE(d.description,''),COALESCE(t.spcname"+defaultTablespace+",'')"+partitionFields+" FROM "+classes+
