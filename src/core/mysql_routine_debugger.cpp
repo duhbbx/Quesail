@@ -125,34 +125,6 @@ QString validateMySqlCondition(int lineNo, const QString &raw) {
     return cond;
 }
 
-QString formatLogpointMessage(const QString &tpl,
-                              const QVector<DebugVariable> &vars) {
-    QHash<QString, QString> lookup;
-    for (const auto &v : vars)
-        lookup.insert(v.name.toCaseFolded(),
-                      v.isNull ? QStringLiteral("NULL") : v.value.left(256));
-    QString out;
-    out.reserve(tpl.size());
-    const int n = int(tpl.size());
-    int i = 0;
-    while (i < n) {
-        if (tpl.at(i) == QLatin1Char('{')) {
-            const int end = tpl.indexOf(QLatin1Char('}'), i + 1);
-            if (end > i + 1) {
-                const QString name = tpl.mid(i + 1, end - i - 1).trimmed();
-                const auto it = lookup.constFind(name.toCaseFolded());
-                if (it != lookup.cend()) {
-                    out += it.value();
-                    i = end + 1;
-                    continue;
-                }
-            }
-        }
-        out += tpl.at(i);
-        ++i;
-    }
-    return out;
-}
 
 bool breakpointMatchesRoutine(const DebugBreakpoint &b, const QString &routine,
                               const QString &schema, const QString &sourceKey) {
@@ -638,6 +610,7 @@ struct MySqlRoutineDebugger::Impl {
         QByteArray profileJson;
         int pendingPoint = 0;
         qint64 pendingMicros = 0;
+        QVector<QPair<int, QByteArray>> recordedTrace;
     };
     std::future<Execution> result;
 
@@ -852,9 +825,8 @@ struct MySqlRoutineDebugger::Impl {
                         if (b.logMessage.trimmed().isEmpty()) {
                             allLogpoints = false;
                         } else {
-                            logLines << quesail::trText(QStringLiteral("[日志断点 行 %1] %2"))
-                                            .arg(snapshot.line)
-                                            .arg(formatLogpointMessage(b.logMessage, snapshot.variables));
+                            logLines << formatDebugLogpointLine(
+                                snapshot.line, b.logMessage, snapshot.variables);
                         }
                     }
                     if (!logLines.isEmpty()) {
@@ -896,12 +868,20 @@ DebugCapabilities MySqlRoutineDebugger::inspect(const CatalogNode &node,
     capabilities.level = DebugLevel::Limited;
     capabilities.backend = DebugBackend::MySqlTestCopy;
     const bool maria = d.profile.driver == DatabaseKind::MariaDB;
-    const QString product = maria ? "MariaDB" : "MySQL";
+    const bool oceanBase = d.profile.driver == DatabaseKind::OceanBase;
+    const bool polarX = d.profile.driver == DatabaseKind::PolarDbX ||
+                        d.profile.driver == DatabaseKind::PolarDbXStandard;
+    const bool singleSessionReplay =
+        mySqlCopyRequiresSingleSessionReplay(d.profile.driver);
+    const QString product = databaseKindName(d.profile.driver);
     if (d.profile.database.trimmed().isEmpty() && !node.database.trimmed().isEmpty())
         d.profile.database = node.database.trimmed();
     capabilities.summary =
-        quesail::trText(QStringLiteral("内置插桩调试 · %1 · %2 / %3"))
-            .arg(product, d.profile.name, d.profile.database);
+        singleSessionReplay
+            ? quesail::trText(QStringLiteral("内置单会话插桩回放 · %1 · %2 / %3"))
+                  .arg(product, d.profile.name, d.profile.database)
+            : quesail::trText(QStringLiteral("内置插桩调试 · %1 · %2 / %3"))
+                  .arg(product, d.profile.name, d.profile.database);
     const QSet<QString> systemDatabases = {"mysql", "sys", "information_schema",
                                            "performance_schema"};
     const bool eligible =
@@ -911,7 +891,9 @@ DebugCapabilities MySqlRoutineDebugger::inspect(const CatalogNode &node,
         !d.profile.http.enabled;
     capabilities.checks.push_back(
         {"调试连接",
-         eligible ? quesail::trText(QStringLiteral("将在独立事务中自动创建并清理临时调试对象。"))
+         eligible ? (singleSessionReplay
+                         ? quesail::trText(QStringLiteral("将在独立事务中自动创建并清理临时调试对象（单会话回放模式）。"))
+                         : quesail::trText(QStringLiteral("将在独立事务中自动创建并清理临时调试对象。")))
                   : quesail::trText(QStringLiteral("当前连接只读、为 HTTP 或位于系统库，请切换可写的 %1 连接/测试库。")).arg(product),
          {},
          eligible});
@@ -926,6 +908,16 @@ DebugCapabilities MySqlRoutineDebugger::inspect(const CatalogNode &node,
             const auto number = mariaDbVersionNumbers(version);
             if (!number || *number < std::make_pair(10,6))
                 fail("测试副本需要 MariaDB 10.6 或更高版本。");
+        } else if (oceanBase) {
+            const QString obVer =
+                distributedMySqlVersionNumber(DatabaseKind::OceanBase, version);
+            const int obMajor =
+                QRegularExpression("^(\\d+)\\.").match(obVer).captured(1).toInt();
+            if (obMajor < 3)
+                fail("插桩回放需要 OceanBase MySQL 模式 3.x 或更高版本。");
+        } else if (polarX) {
+            if (major < 5 || version.contains("TiDB", Qt::CaseInsensitive))
+                fail("插桩回放需要 PolarDB-X 5.7 或更高版本。");
         } else if (major < 8 || version.contains("MariaDB", Qt::CaseInsensitive) ||
                    version.contains("TiDB", Qt::CaseInsensitive)) {
             fail("测试副本需要 MySQL 8.0 或更高版本。");
@@ -997,12 +989,15 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
             fail("无法复用原例程的 SQL 模式。");
         run(*d.control, "SET SESSION sql_mode='" + mode + "'", cancel);
         run(*d.control, "SET SESSION lock_wait_timeout=3", cancel);
-        const bool recordTrace = start.recordTrace;
+        const bool singleSessionReplay =
+            mySqlCopyRequiresSingleSessionReplay(d.profile.driver);
+        const bool recordTrace = start.recordTrace || singleSessionReplay;
         if (recordTrace) {
             run(*d.control,
                 "CREATE TABLE " + d.mailbox +
                     " (event_id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, "
-                    "point INT NOT NULL, payload VARBINARY(16384)) ENGINE=MEMORY",
+                    "point INT NOT NULL, payload VARBINARY(16384))" +
+                    (singleSessionReplay ? QString{} : QStringLiteral(" ENGINE=MEMORY")),
                 cancel);
             d.hasMailbox = true;
             run(*d.control, recordHelperSql(d.hook, d.mailbox), cancel);
@@ -1050,6 +1045,7 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
         targetProfile.advanced.readTimeout = 0;
         d.target = std::thread([factory = d.factory, profile = targetProfile,
                                 serverUuid = d.serverUuid, setup, invocation, function,
+                                mailbox = d.mailbox, singleSessionReplay,
                                 targetCancel, connected = std::move(connected),
                                 finished = std::move(finished)]() mutable {
             bool announced = false;
@@ -1105,12 +1101,27 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
                     }
                 } catch (...) {
                 }
+                QVector<QPair<int, QByteArray>> recordedTrace;
+                if (singleSessionReplay) {
+                    const auto trRes = run(
+                        *db,
+                        "SELECT event_id, point, payload FROM " + mailbox +
+                            " ORDER BY event_id ASC LIMIT " +
+                            QString::number(maxTraceSteps),
+                        targetCancel,
+                        {maxTraceSteps, int(maxTraceBytes), maxEventBytes});
+                    recordedTrace.reserve(int(trRes.rows.size()));
+                    for (const auto &row : trRes.rows)
+                        recordedTrace.push_back(
+                            {row.value(1).toInt(), row.value(2).toByteArray()});
+                }
                 run(*db, "ROLLBACK", targetCancel);
-                finished.set_value({{}, std::move(output), std::move(profileJson), pendingPt, pendingUs});
+                finished.set_value({{}, std::move(output), std::move(profileJson),
+                                    pendingPt, pendingUs, std::move(recordedTrace)});
             } catch (const std::exception &e) {
                 if (!announced)
                     connected.set_exception(std::current_exception());
-                finished.set_value({QString::fromUtf8(e.what()), {}, {}, 0, 0});
+                finished.set_value({QString::fromUtf8(e.what()), {}, {}, 0, 0, {}});
             }
         });
         d.targetId = id.get();
@@ -1130,21 +1141,30 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
             }
             const auto finished = d.result.get();
             d.mergeExecutionProfile(finished);
-            const auto traceResult = run(
-                *d.control,
-                "SELECT event_id, point, payload FROM " + d.mailbox +
-                    " ORDER BY event_id ASC LIMIT " +
-                    QString::number(maxTraceSteps),
-                cancel, {maxTraceSteps, int(maxTraceBytes), maxEventBytes});
+            QVector<QPair<int, QByteArray>> traceRows;
+            if (singleSessionReplay) {
+                traceRows = finished.recordedTrace;
+            } else {
+                const auto traceResult = run(
+                    *d.control,
+                    "SELECT event_id, point, payload FROM " + d.mailbox +
+                        " ORDER BY event_id ASC LIMIT " +
+                        QString::number(maxTraceSteps),
+                    cancel, {maxTraceSteps, int(maxTraceBytes), maxEventBytes});
+                traceRows.reserve(int(traceResult.rows.size()));
+                for (const auto &row : traceResult.rows)
+                    traceRows.push_back(
+                        {row.value(1).toInt(), row.value(2).toByteArray()});
+            }
             QVector<DebugSnapshot> steps;
             QStringList logLines;
             const bool hadServerProfile = !d.snapshot.lineStats.isEmpty();
             qint64 totalBytes = 0;
-            for (const auto &row : traceResult.rows) {
-                const int point = row.value(1).toInt();
+            for (const auto &pair : traceRows) {
+                const int point = pair.first;
                 if (point < 1 || point > int(d.plan.points.size()))
                     continue;
-                const QByteArray payload = row.value(2).toByteArray();
+                const QByteArray &payload = pair.second;
                 totalBytes += payload.size();
                 if (totalBytes > maxTraceBytes)
                     break;
@@ -1154,9 +1174,8 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
                 for (const auto &b : d.breakpoints) {
                     if (b.enabled && b.line == d.snapshot.line &&
                         d.matchesRoutine(b) && !b.logMessage.trimmed().isEmpty()) {
-                        logLines << quesail::trText(QStringLiteral("[日志断点 行 %1] %2"))
-                                        .arg(d.snapshot.line)
-                                        .arg(formatLogpointMessage(b.logMessage, d.snapshot.variables));
+                        logLines << formatDebugLogpointLine(
+                            d.snapshot.line, b.logMessage, d.snapshot.variables);
                     }
                 }
                 auto step = d.snapshot;

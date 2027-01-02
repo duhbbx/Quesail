@@ -1,3 +1,4 @@
+#include "quesail/debug_input_suggester.hpp"
 #include "quesail/debug_why_not.hpp"
 #include "quesail/debugger.hpp"
 #include "../src/core/postgres_temp_debugger.hpp"
@@ -267,6 +268,306 @@ class DebugP2Test final : public QObject {
         QVERIFY(res.lineStats.value(6).totalMicros == 150);
         QVERIFY(res.lineStats.value(7).totalMicros == 250);
         QVERIFY(res.output.contains(QStringLiteral("10")));
+    }
+
+    void nativeBackendsSupportLogpointsWithoutPausing() {
+        struct PgLogDb final : Database {
+            std::atomic<int> step{0};
+            QueryResult execute(const QString &sql, QueryLimits,
+                                const Cancellation &) override {
+                if (sql.contains("pg_extension"))
+                    return rows({{"pldbgapi"}});
+                if (sql.startsWith("SHOW shared"))
+                    return rows({{"plugin_debugger"}});
+                if (sql.contains("l.lanname"))
+                    return rows({{"plpgsql", true, true}});
+                if (sql.contains("pg_stat_activity"))
+                    return rows({{2, 100}});
+                if (sql.contains("pldbg_get_proxy_info"))
+                    return rows({{"PostgreSQL"}});
+                if (sql.contains("pldbg_create_listener"))
+                    return rows({{7}});
+                if (sql.contains("pldbg_set_global_breakpoint"))
+                    return rows({{true}});
+                if (sql.contains("pg_backend_pid"))
+                    return rows({{100}});
+                if (sql.contains("pldbg_wait_for_target"))
+                    return rows({{8}});
+                if (sql.contains("pldbg_wait_for_breakpoint"))
+                    return rows({{"101", 3, "fn_lp"}});
+                if (sql.contains("pldbg_continue")) {
+                    const int s = ++step;
+                    if (s == 1) return rows({{"101", 5, "fn_lp"}});
+                    return {};
+                }
+                if (sql.contains("pldbg_get_source"))
+                    return rows({{"BEGIN\nx := 1;\nx := 2;\nRETURN x;\nEND"}});
+                if (sql.contains("pldbg_get_stack"))
+                    return rows({{0, "fn_lp", "101", step.load() == 0 ? 2 : 4}});
+                if (sql.contains("pldbg_get_variables"))
+                    return rows({{"x", "L", "integer", 1 + step.load()}});
+                if (sql.contains("pldbg_set_breakpoint"))
+                    return rows({{1}});
+                if (sql.contains("pldbg_abort_target") ||
+                    sql.contains("pldbg_select_frame"))
+                    return rows({{true}});
+                return {};
+            }
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return "PostgreSQL 16.2"; }
+        };
+        ConnectionProfile p;
+        p.driver = DatabaseKind::PostgreSQL;
+        CatalogNode n;
+        n.kind = QStringLiteral("function");
+        n.schema = QStringLiteral("public");
+        n.object = QStringLiteral("fn_lp");
+        n.key = QStringLiteral("101");
+        DebugSession session(p, [](const auto &) {
+            return std::make_unique<PgLogDb>();
+        });
+        QVERIFY(session.inspect(n, cancellation()).ready);
+
+        DebugStart st;
+        st.definition.exists = true;
+        st.definition.node = n;
+        st.invocation = QStringLiteral("SELECT public.fn_lp()");
+        DebugBreakpoint lp;
+        lp.key = QStringLiteral("101");
+        lp.schema = QStringLiteral("public");
+        lp.routine = QStringLiteral("fn_lp");
+        lp.line = 2;
+        lp.logMessage = QStringLiteral("entry x={x}");
+        DebugBreakpoint stop;
+        stop.key = QStringLiteral("101");
+        stop.schema = QStringLiteral("public");
+        stop.routine = QStringLiteral("fn_lp");
+        stop.line = 4;
+
+        const auto snap = session.start(st, {lp, stop}, {}, cancellation(), cancellation());
+        QVERIFY2(snap.state == DebugState::Paused, qPrintable(snap.error));
+        QCOMPARE(snap.line, 4);
+        QVERIFY2(snap.output.contains(QStringLiteral("[日志断点 行 2] entry x=1")),
+                 qPrintable(snap.output));
+        session.stop();
+    }
+
+    void yashanLogpointsAndCrossDialectInputSampler() {
+        // Test shared logpoint formatter directly.
+        DebugVariable v;
+        v.name = QStringLiteral("v_amt");
+        v.value = QStringLiteral("88");
+        QCOMPARE(formatDebugLogpointLine(5, QStringLiteral("amt={V_AMT} miss={other}"), {v}),
+                 QStringLiteral("[日志断点 行 5] amt=88 miss={other}"));
+
+        // Test dialect-aware input suggester + real-table sampler for Oracle/Yashan/Dameng/openGauss.
+        SourceDefinition def;
+        def.exists = true;
+        def.sql = QStringLiteral(
+            "CREATE OR REPLACE PROCEDURE proc_emp(p_dept_id IN NUMBER) AS\n"
+            "  v_cnt NUMBER;\n"
+            "BEGIN\n"
+            "  SELECT COUNT(*) INTO v_cnt FROM hr.employees e WHERE e.dept_id = p_dept_id;\n"
+            "  IF p_dept_id >= 100 THEN v_cnt := 1; END IF;\n"
+            "END;");
+        CatalogNode param;
+        param.name = QStringLiteral("p_dept_id");
+        param.detail = QStringLiteral("IN NUMBER");
+        def.parameters.push_back(param);
+
+        for (const auto kind : {DatabaseKind::Oracle, DatabaseKind::Dameng,
+                                DatabaseKind::YashanDb, DatabaseKind::OpenGauss,
+                                DatabaseKind::PostgreSQL}) {
+            const auto sug = analyzeRoutineDebugInputs(def, kind);
+            QVERIFY(!sug.presets.isEmpty());
+            QVERIFY(!sug.tableRefs.isEmpty());
+
+            QString capturedSql;
+            struct SampleDb final : Database {
+                QString &sqlOut;
+                explicit SampleDb(QString &s) : sqlOut(s) {}
+                QueryResult execute(const QString &sql, QueryLimits,
+                                    const Cancellation &) override {
+                    sqlOut = sql;
+                    return rows({{10}, {20}});
+                }
+                QStringList tables() override { return {}; }
+                QString serverVersion() override { return "test"; }
+            };
+            SampleDb db(capturedSql);
+            ConnectionProfile prof;
+            prof.driver = kind;
+            const auto vals = sampleDebugInputValues(
+                db, prof, QStringLiteral("hr"), sug.tableRefs, cancellation(), 5);
+            QVERIFY(vals.contains(QStringLiteral("p_dept_id")));
+            if (kind == DatabaseKind::Oracle || kind == DatabaseKind::YashanDb)
+                QVERIFY2(capturedSql.contains(QStringLiteral("FETCH FIRST 5 ROWS ONLY")),
+                         qPrintable(capturedSql));
+            else
+                QVERIFY2(capturedSql.contains(QStringLiteral("LIMIT 5")),
+                         qPrintable(capturedSql));
+        }
+
+        // Test YashanDebugger hitCount + logpoint auto-continue.
+        struct YashanDbMock final : Database {
+            int step = 0;
+            QueryResult execute(const QString &sql, QueryLimits,
+                                const Cancellation &) override {
+                if (sql.contains("ALTER SESSION SET CURRENT_SCHEMA"))
+                    return {};
+                return {};
+            }
+            QueryResult executeBound(const QString &sql, const QVector<QVariant> &,
+                                     QueryLimits, const Cancellation &) override {
+                if (sql.contains("ALL_SOURCE"))
+                    return rows({{77, 1, "HR", "P_DEMO",
+                                  "PROCEDURE P_DEMO AS\nBEGIN\n  v_amt := 1;\n  v_amt := 2;\nEND;", 0}});
+                return {};
+            }
+            QueryResult transaction(TransactionAction, const Cancellation &) override {
+                return {};
+            }
+            JdbcDebugState jdbcDebug(const JdbcDebugRequest &req,
+                                     const Cancellation &) override {
+                if (req.action == JdbcDebugAction::Inspect ||
+                    req.action == JdbcDebugAction::Stop)
+                    return {};
+                if (req.action == JdbcDebugAction::Start)
+                    return {true, 77, 0, 3, {{"HR", "P_DEMO", 3, 1}},
+                            {{"v_amt", "NUMBER", "10", false}}};
+                if (req.action == JdbcDebugAction::Continue && ++step == 1)
+                    return {true, 77, 0, 3, {{"HR", "P_DEMO", 3, 1}},
+                            {{"v_amt", "NUMBER", "20", false}}};
+                if (req.action == JdbcDebugAction::Continue && step == 2)
+                    return {true, 77, 0, 4, {{"HR", "P_DEMO", 4, 1}},
+                            {{"v_amt", "NUMBER", "30", false}}};
+                return {};
+            }
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return "Yashan 23.5 offline fixture"; }
+        };
+        ConnectionProfile yp;
+        yp.driver = DatabaseKind::YashanDb;
+        CatalogNode yn;
+        yn.kind = QStringLiteral("procedure");
+        yn.schema = QStringLiteral("HR");
+        yn.object = QStringLiteral("P_DEMO");
+        yn.key = QStringLiteral("77");
+        DebugSession ys(yp, [](const auto &) {
+            return std::make_unique<YashanDbMock>();
+        });
+        const auto ycaps = ys.inspect(yn, cancellation());
+        QVERIFY2(ycaps.ready, qPrintable(ycaps.checks.value(0).guidance));
+        DebugStart yst;
+        yst.definition.exists = true;
+        yst.definition.node = yn;
+        yst.invocation = QStringLiteral("BEGIN HR.P_DEMO; END;");
+        DebugBreakpoint ylp;
+        ylp.schema = QStringLiteral("HR");
+        ylp.routine = QStringLiteral("P_DEMO");
+        ylp.line = 3;
+        ylp.logMessage = QStringLiteral("hit v_amt={v_amt}");
+        DebugBreakpoint ystop;
+        ystop.schema = QStringLiteral("HR");
+        ystop.routine = QStringLiteral("P_DEMO");
+        ystop.line = 4;
+        const auto ysnap = ys.start(yst, {ylp, ystop}, {}, cancellation(), cancellation());
+        QVERIFY2(ysnap.state == DebugState::Paused, qPrintable(ysnap.error));
+        QCOMPARE(ysnap.line, 4);
+        QVERIFY2(ysnap.output.contains(QStringLiteral("[日志断点 行 3] hit v_amt=10")),
+                 qPrintable(ysnap.output));
+        QVERIFY2(ysnap.output.contains(QStringLiteral("[日志断点 行 3] hit v_amt=20")),
+                 qPrintable(ysnap.output));
+        ys.stop();
+    }
+
+    void oceanBaseMySqlUsesSingleSessionReplayWithoutEngineMemory() {
+        auto calls = std::make_shared<QStringList>();
+        auto mtx = std::make_shared<std::mutex>();
+        struct ObDb final : Database {
+            std::shared_ptr<QStringList> calls_;
+            std::shared_ptr<std::mutex> mtx_;
+            ObDb(std::shared_ptr<QStringList> c, std::shared_ptr<std::mutex> m)
+                : calls_(std::move(c)), mtx_(std::move(m)) {}
+            QueryResult execute(const QString &sql, QueryLimits,
+                                const Cancellation &) override {
+                {
+                    std::lock_guard<std::mutex> lock(*mtx_);
+                    calls_->push_back(sql);
+                }
+                if (sql.contains("DATABASE(), CONCAT_WS"))
+                    return rows({{"ob_test", "host/2881/1"}});
+                if (sql.contains("CONNECTION_ID(), CONCAT_WS"))
+                    return rows({{55, "host/2881/1"}});
+                if (sql.startsWith("SELECT CONCAT_WS"))
+                    return rows({{"host/2881/1"}});
+                if (sql.contains("SELECT event_id, point, payload FROM"))
+                    return rows({{1, 1, QByteArray("[[\"MTA=\",0]]")},
+                                 {2, 2, QByteArray("[[\"MjA=\",0]]")}});
+                if (sql.contains("SELECT @nd_dbg_prof"))
+                    return rows({{QByteArray("{\"p1\":[1,120],\"p2\":[1,240]}"), 0, 0}});
+                return {};
+            }
+            QStringList tables() override { return {}; }
+            QString serverVersion() override {
+                return QStringLiteral("5.7.25-OceanBase_CE-v4.2.1.0");
+            }
+        };
+        ConnectionProfile p;
+        p.driver = DatabaseKind::OceanBase;
+        p.database = QStringLiteral("ob_test");
+        CatalogNode n;
+        n.kind = QStringLiteral("procedure");
+        n.database = QStringLiteral("ob_test");
+        n.schema = QStringLiteral("ob_test");
+        n.object = QStringLiteral("ob_demo");
+        n.key = QStringLiteral("ob_demo");
+
+        DebugSession session(p, [calls, mtx](const auto &) {
+            return std::make_unique<ObDb>(calls, mtx);
+        });
+        const auto caps = session.inspect(n, cancellation());
+        QCOMPARE(caps.backend, DebugBackend::MySqlTestCopy);
+        QVERIFY2(caps.ready, qPrintable(caps.checks.last().guidance));
+
+        DebugStart st;
+        st.definition.exists = true;
+        st.definition.node = n;
+        st.definition.sql = QStringLiteral(
+            "CREATE PROCEDURE ob_demo(IN p_x INT)\n"
+            "BEGIN\n"
+            "  SET p_x = p_x + 10;\n"
+            "  SET p_x = p_x + 10;\n"
+            "END");
+        st.mysqlArguments << 0;
+        DebugBreakpoint lp;
+        lp.schema = QStringLiteral("ob_test");
+        lp.routine = QStringLiteral("ob_demo");
+        lp.line = 4;
+        lp.logMessage = QStringLiteral("p_x={p_x}");
+
+        const auto res = session.start(st, {lp}, {}, cancellation(), cancellation());
+        QVERIFY2(res.state == DebugState::Finished, qPrintable(res.error));
+        QCOMPARE(res.traceSteps.size(), 2);
+        QVERIFY2(res.output.contains(QStringLiteral("[日志断点 行 4] p_x=20")),
+                 qPrintable(res.output));
+        QVERIFY(res.lineStats.value(3).totalMicros == 120);
+        QVERIFY(res.lineStats.value(4).totalMicros == 240);
+
+        // Must NOT use ENGINE=MEMORY or @@server_uuid, and must read trace BEFORE ROLLBACK.
+        int traceIdx = -1, rollbackIdx = -1;
+        for (int i = 0; i < int(calls->size()); ++i) {
+            const QString &s = calls->at(i);
+            QVERIFY2(!s.contains(QStringLiteral("ENGINE=MEMORY"), Qt::CaseInsensitive),
+                     qPrintable(s));
+            QVERIFY2(!s.contains(QStringLiteral("@@server_uuid"), Qt::CaseInsensitive),
+                     qPrintable(s));
+            if (s.contains(QStringLiteral("SELECT event_id, point, payload FROM")))
+                traceIdx = i;
+            if (s == QStringLiteral("ROLLBACK"))
+                rollbackIdx = i;
+        }
+        QVERIFY(traceIdx >= 0 && rollbackIdx >= 0 && traceIdx < rollbackIdx);
     }
 };
 

@@ -26,9 +26,10 @@ struct LexTok {
 sql::Dialect lexDialectFor(DatabaseKind kind) {
     if (isMySqlFamily(kind))
         return sql::Dialect::MySQL;
-    if (usesPostgresCompatibleSql(kind))
+    if (usesPostgresCompatibleSql(kind) || usesGaussCatalog(kind))
         return sql::Dialect::PostgreSQL;
-    if (kind == DatabaseKind::Oracle || kind == DatabaseKind::OceanBaseOracle)
+    if (usesOracleSql(kind) || kind == DatabaseKind::Dameng ||
+        kind == DatabaseKind::YashanDb || kind == DatabaseKind::Oscar)
         return sql::Dialect::Oracle;
     if (kind == DatabaseKind::SQLServer)
         return sql::Dialect::SQLServer;
@@ -154,7 +155,7 @@ QString sampleQuerySql(const ConnectionProfile &profile, const QString &schema,
                col + QStringLiteral(" FROM ") + tbl +
                QStringLiteral(" WHERE ") + col + QStringLiteral(" IS NOT NULL");
     }
-    if (kind == DatabaseKind::Oracle || kind == DatabaseKind::OceanBaseOracle) {
+    if (usesOracleSql(kind) || kind == DatabaseKind::YashanDb) {
         return QStringLiteral("SELECT DISTINCT ") + col +
                QStringLiteral(" FROM ") + tbl + QStringLiteral(" WHERE ") +
                col + QStringLiteral(" IS NOT NULL FETCH FIRST ") + n +

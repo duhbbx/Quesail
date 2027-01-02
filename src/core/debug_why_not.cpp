@@ -569,4 +569,35 @@ DynamicSliceResult computeDynamicVariableSlice(
     return out;
 }
 
+QString formatDebugLogpoint(const QString &templateText,
+                            const QVector<DebugVariable> &variables) {
+    QHash<QString, QString> lookup;
+    for (const auto &v : variables) {
+        lookup.insert(v.name.toCaseFolded(),
+                      v.isNull ? QStringLiteral("NULL") : v.value.left(256));
+    }
+    static const QRegularExpression placeholder(
+        QStringLiteral("\\{([A-Za-z0-9_@$#.]+)\\}"));
+    QString out;
+    out.reserve(templateText.size());
+    int pos = 0;
+    auto it = placeholder.globalMatch(templateText);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        out += templateText.mid(pos, m.capturedStart() - pos);
+        const auto found = lookup.constFind(m.captured(1).toCaseFolded());
+        out += (found != lookup.cend()) ? found.value() : m.captured(0);
+        pos = m.capturedEnd();
+    }
+    out += templateText.mid(pos);
+    return out;
+}
+
+QString formatDebugLogpointLine(int line, const QString &templateText,
+                                const QVector<DebugVariable> &variables) {
+    return quesail::trText(QStringLiteral("[日志断点 行 %1] %2"))
+        .arg(line)
+        .arg(formatDebugLogpoint(templateText, variables));
+}
+
 } // namespace quesail

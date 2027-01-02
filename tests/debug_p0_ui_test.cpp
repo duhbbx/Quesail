@@ -236,6 +236,46 @@ class DebugP0UiTest final : public QObject {
         panel.showPeekResult(peek);
         QCOMPARE(panel.peekRowCount(), 1);
     }
+
+    void logpointColumnVisibleAcrossAllBackendsAndOceanBaseSingleSessionReplay() {
+        for (const auto kind : {DatabaseKind::PostgreSQL, DatabaseKind::Oracle,
+                                DatabaseKind::Dameng, DatabaseKind::YashanDb,
+                                DatabaseKind::OceanBase}) {
+            SqlEditor source;
+            source.setPlainText(QStringLiteral("BEGIN\n  NULL;\nEND;"));
+            ConnectionProfile profile;
+            profile.driver = kind;
+            profile.database = QStringLiteral("hr_db");
+            SourceDefinition def;
+            def.exists = true;
+            def.sql = source.toPlainText();
+            def.node.kind = QStringLiteral("procedure");
+            def.node.object = QStringLiteral("p_demo");
+            def.node.database = QStringLiteral("hr_db");
+            def.node.schema = QStringLiteral("hr_db");
+
+            DebugPane pane(&source);
+            pane.setContext(profile, def);
+            bool foundBpView = false;
+            for (auto *v : pane.findChildren<QTreeView *>()) {
+                if (v->model() && v->model()->columnCount() == 6) {
+                    foundBpView = true;
+                    QVERIFY(!v->isColumnHidden(5));
+                }
+            }
+            QVERIFY(foundBpView);
+
+            if (kind == DatabaseKind::OceanBase) {
+                auto *over = pane.findChild<QToolButton *>(QStringLiteral("debugStepOver"));
+                auto *into = pane.findChild<QToolButton *>(QStringLiteral("debugStepInto"));
+                auto *out = pane.findChild<QToolButton *>(QStringLiteral("debugStepOut"));
+                QVERIFY(over && into && out);
+                QVERIFY(over->property("overflowExcluded").toBool());
+                QVERIFY(into->property("overflowExcluded").toBool());
+                QVERIFY(out->property("overflowExcluded").toBool());
+            }
+        }
+    }
 };
 
 QTEST_MAIN(DebugP0UiTest)

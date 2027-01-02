@@ -594,6 +594,7 @@
     "十六进制": "Hexadezimal",
     "升序": "Aufsteigend",
     "升序排序": "Aufsteigend sortieren",
+    "单会话插桩回放（当前分布式引擎自动启用）": "Einzelsitzungs-Trace-Wiedergabe (für diese verteilte Engine automatisch aktiviert)",
     "单元格（JSON，值为 Base64）": "Zelle (JSON, Werte in Base64)",
     "单库行数上限": "Zeilen/Ziel",
     "单文件上限 16 MiB": "Max. 16 MiB pro Datei",

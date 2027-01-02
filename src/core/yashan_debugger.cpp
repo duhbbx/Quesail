@@ -1,4 +1,5 @@
 #include "yashan_debugger.hpp"
+#include "quesail/debug_why_not.hpp"
 
 #include "quesail/namespace_design.hpp"
 #include "quesail/query_context.hpp"
@@ -81,6 +82,63 @@ QVector<int> YashanDebugger::lines(const QVector<DebugBreakpoint>& breakpoints) 
     std::sort(ordered.begin(), ordered.end());
     return ordered.toVector();
 }
+void YashanDebugger::storeBreakpoints(const QVector<DebugBreakpoint>& next) {
+    QVector<DebugBreakpoint> updated = next;
+    for (auto& b : updated) {
+        if (!b.enabled) continue;
+        for (const auto& prev : std::as_const(breakpoints_)) {
+            if (prev.enabled && prev.line == b.line &&
+                prev.schema == b.schema && prev.routine == b.routine) {
+                b.hits = prev.hits;
+                break;
+            }
+        }
+    }
+    breakpoints_ = std::move(updated);
+}
+bool YashanDebugger::breakpointAllowsPause(QStringList& pendingLogs) {
+    bool match = false, logged = false, shouldPause = false;
+    for (auto& b : breakpoints_) {
+        if (!b.enabled || b.line != snapshot_.line) continue;
+        if (!b.schema.isEmpty() && !snapshot_.schema.isEmpty() &&
+            b.schema.compare(snapshot_.schema, Qt::CaseInsensitive) != 0)
+            continue;
+        if (!b.routine.isEmpty() && !snapshot_.routine.isEmpty() &&
+            b.routine.compare(snapshot_.routine, Qt::CaseInsensitive) != 0)
+            continue;
+        match = true;
+        ++b.hits;
+        if (b.hitCount > 0 && b.hits != b.hitCount) continue;
+        if (!b.logMessage.trimmed().isEmpty()) {
+            pendingLogs << formatDebugLogpointLine(snapshot_.line, b.logMessage, snapshot_.variables);
+            logged = true;
+        } else {
+            shouldPause = true;
+        }
+    }
+    return shouldPause ? true : logged ? false : !match;
+}
+DebugSnapshot YashanDebugger::runWithLogpoints(JdbcDebugAction action, const Cancellation& cancel) {
+    QStringList pendingLogs;
+    JdbcDebugAction current = action;
+    for (int iter = 0; iter <= 500; ++iter) {
+        update(current, cancel);
+        if (snapshot_.state != DebugState::Paused) break;
+        if (breakpointAllowsPause(pendingLogs)) break;
+        if (iter == 500) {
+            close();
+            snapshot_.state = DebugState::Error;
+            snapshot_.error = QStringLiteral("自动继续超过 500 次暂停；请检查断点命中次数或日志断点。");
+            break;
+        }
+        current = JdbcDebugAction::Continue;
+    }
+    if (!pendingLogs.isEmpty()) {
+        if (!snapshot_.output.isEmpty()) snapshot_.output += QLatin1Char('\n');
+        snapshot_.output += pendingLogs.join(QLatin1Char('\n'));
+    }
+    return snapshot_;
+}
 DebugSnapshot YashanDebugger::start(const DebugStart& start, const QVector<DebugBreakpoint>& breakpoints,
                                     const QStringList& expressions, const Cancellation& cancel) {
     snapshot_ = {};
@@ -108,13 +166,15 @@ DebugSnapshot YashanDebugger::start(const DebugStart& start, const QVector<Debug
         sources_.clear();
         sources_.insert(current.id, current);
         lines_ = lines(breakpoints);
+        breakpoints_.clear();
+        storeBreakpoints(breakpoints);
         expressions_ = expressions.mid(0, 128);
         frame_ = 0;
         applyQuerySchema(*session_, profile_, node_.schema, cancel);
         const auto begin = session_->transaction(TransactionAction::Begin, cancel);
         if (begin.cancelled || cancel->load()) fail("调试已停止。");
         if (!begin.error.isEmpty()) fail(begin.error);
-        return update(JdbcDebugAction::Start, cancel);
+        return runWithLogpoints(JdbcDebugAction::Start, cancel);
     } catch (const std::exception& error) {
         close();
         snapshot_.state = cancel->load() ? DebugState::Stopped : DebugState::Error;
@@ -124,7 +184,7 @@ DebugSnapshot YashanDebugger::start(const DebugStart& start, const QVector<Debug
 }
 DebugSnapshot YashanDebugger::advance(DebugCommand command, const Cancellation& cancel) {
     switch (command) {
-    case DebugCommand::Continue: return update(JdbcDebugAction::Continue, cancel);
+    case DebugCommand::Continue: return runWithLogpoints(JdbcDebugAction::Continue, cancel);
     case DebugCommand::StepInto: return update(JdbcDebugAction::StepInto, cancel);
     case DebugCommand::StepOver: return update(JdbcDebugAction::StepOver, cancel);
     case DebugCommand::StepOut: return update(JdbcDebugAction::StepOut, cancel);
@@ -135,6 +195,7 @@ DebugSnapshot YashanDebugger::refresh(int frame, const QVector<DebugBreakpoint>&
                                       const QStringList& expressions, const Cancellation& cancel) {
     if (snapshot_.state != DebugState::Paused) return snapshot_;
     lines_ = lines(breakpoints);
+    storeBreakpoints(breakpoints);
     expressions_ = expressions.mid(0, 128);
     frame_ = std::max(0, frame);
     return update(JdbcDebugAction::Refresh, cancel);

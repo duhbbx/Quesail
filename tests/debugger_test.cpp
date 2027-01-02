@@ -535,14 +535,17 @@ class DebuggerTest : public QObject {
     }
     void capabilityTiers() {
         for (const auto kind : {DatabaseKind::MySQL, DatabaseKind::MariaDB,
-                                DatabaseKind::PolarDbMySql, DatabaseKind::GreatSql}) {
+                                DatabaseKind::PolarDbMySql, DatabaseKind::GreatSql,
+                                DatabaseKind::OceanBase, DatabaseKind::PolarDbX,
+                                DatabaseKind::PolarDbXStandard, DatabaseKind::TdSql,
+                                DatabaseKind::GoldenDb}) {
             QCOMPARE(debugCapabilities(kind).level, DebugLevel::Limited);
             QCOMPARE(debugCapabilities(kind).backend, DebugBackend::MySqlTestCopy);
         }
-        for (const auto kind : {DatabaseKind::TiDB, DatabaseKind::OceanBase}) {
-            QCOMPARE(debugCapabilities(kind).level, DebugLevel::Assisted);
-            QCOMPARE(debugCapabilities(kind).backend, DebugBackend::None);
-        }
+        const auto tidb = debugCapabilities(DatabaseKind::TiDB);
+        QCOMPARE(tidb.level, DebugLevel::Assisted);
+        QCOMPARE(tidb.backend, DebugBackend::None);
+        QVERIFY(tidb.summary.contains(QStringLiteral("TiDB")));
         QCOMPARE(debugCapabilities(DatabaseKind::SQLServer,
                                    "Microsoft Azure SQL Database")
                      .backend,

@@ -594,6 +594,7 @@
     "十六进制": "Hexadécimal",
     "升序": "Croissant",
     "升序排序": "Tri croissant",
+    "单会话插桩回放（当前分布式引擎自动启用）": "Relecture instrumentée monosession (activée automatiquement pour ce moteur distribué)",
     "单元格（JSON，值为 Base64）": "Cellule (JSON, valeurs en Base64)",
     "单库行数上限": "Lignes/Cible",
     "单文件上限 16 MiB": "16 Mio max. par fichier",

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "postgres_temp_debugger.hpp"
+#include "quesail/debug_why_not.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/sql.hpp"
@@ -31,33 +32,6 @@ QueryResult runPg(Database &db, const QString &sql, const Cancellation &cancel,
     if (!res.error.isEmpty())
         failPg(res.error);
     return res;
-}
-
-QString formatLogpoint(const QString &tpl, const QVector<DebugVariable> &vars) {
-    QHash<QString, QString> lookup;
-    for (const auto &v : vars)
-        lookup.insert(v.name.toCaseFolded(),
-                      v.isNull ? QStringLiteral("NULL") : v.value.left(256));
-    QString out;
-    int i = 0;
-    const int n = int(tpl.size());
-    while (i < n) {
-        if (tpl.at(i) == QLatin1Char('{')) {
-            const int end = tpl.indexOf(QLatin1Char('}'), i + 1);
-            if (end > i + 1) {
-                const QString name = tpl.mid(i + 1, end - i - 1).trimmed();
-                const auto it = lookup.constFind(name.toCaseFolded());
-                if (it != lookup.cend()) {
-                    out += it.value();
-                    i = end + 1;
-                    continue;
-                }
-            }
-        }
-        out += tpl.at(i);
-        ++i;
-    }
-    return out;
 }
 
 QStringList extractParameterNames(const QString &headerSql) {
@@ -413,9 +387,7 @@ DebugSnapshot PostgresTempDebugger::start(const DebugStart &start,
                 prof.totalMicros += elapsedUs;
                 for (const auto &b : breakpoints_) {
                     if (b.enabled && b.line == ln && !b.logMessage.trimmed().isEmpty()) {
-                        logLines << quesail::trText(QStringLiteral("[日志断点 行 %1] %2"))
-                                        .arg(ln)
-                                        .arg(formatLogpoint(b.logMessage, step.variables));
+                        logLines << formatDebugLogpointLine(ln, b.logMessage, step.variables);
                     }
                 }
                 steps.push_back(std::move(step));

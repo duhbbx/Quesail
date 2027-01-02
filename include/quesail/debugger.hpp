@@ -11,7 +11,15 @@
 namespace quesail {
 constexpr bool supportsMySqlTestCopy(DatabaseKind kind) {
     return usesStandardMySqlDialect(kind) || kind == DatabaseKind::MariaDB ||
-           kind == DatabaseKind::PolarDbMySql || kind == DatabaseKind::GreatSql;
+           kind == DatabaseKind::PolarDbMySql || kind == DatabaseKind::GreatSql ||
+           kind == DatabaseKind::OceanBase || kind == DatabaseKind::PolarDbX ||
+           kind == DatabaseKind::PolarDbXStandard || kind == DatabaseKind::TdSql ||
+           kind == DatabaseKind::GoldenDb;
+}
+constexpr bool mySqlCopyRequiresSingleSessionReplay(DatabaseKind kind) {
+    return kind == DatabaseKind::OceanBase ||
+           kind == DatabaseKind::PolarDbX ||
+           kind == DatabaseKind::PolarDbXStandard;
 }
 constexpr bool supportsSplFileTrace(DatabaseKind kind) {
     return kind == DatabaseKind::Informix || kind == DatabaseKind::GBase8s;

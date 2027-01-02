@@ -6153,12 +6153,12 @@ void UiTest::assistedDebuggerIsNonblockingAndRestoresOnlyDrafts() {
     mysqlPane.startDebugger(mysql);QVERIFY(!mysqlPane.findChild<QDialog*>("debugAssistanceDialog"));
     QCOMPARE(mysqlPane.findChild<QTabWidget*>("sourceSections")->currentWidget(),mysqlPane.debugger);
     auto* continueButton=mysqlPane.findChild<QToolButton*>("debugContinue");QVERIFY(continueButton && !continueButton->isHidden());
-    quesail::ConnectionProfile oceanBase=mysql;oceanBase.driver=quesail::DatabaseKind::OceanBase;
-    SourcePane pane(oceanBase,node,true);pane.acceptDefinition(definition);pane.resize(1000,700);pane.show();
-    pane.startDebugger(oceanBase);QVERIFY(!pane.findChild<QDialog*>("debugAssistanceDialog"));QVERIFY(!pane.debugging());
+    quesail::ConnectionProfile assisted=mysql;assisted.driver=quesail::DatabaseKind::Dolt;
+    SourcePane pane(assisted,node,true);pane.acceptDefinition(definition);pane.resize(1000,700);pane.show();
+    pane.startDebugger(assisted);QVERIFY(!pane.findChild<QDialog*>("debugAssistanceDialog"));QVERIFY(!pane.debugging());
     auto* banner=pane.findChild<QWidget*>("debugInlineBanner");QVERIFY(banner && banner->isVisible());
     QVERIFY(pane.findChild<QToolButton*>("debugContinue")->isHidden());
-    auto state=pane.sessionState();SourcePane restored(oceanBase,node,true);restored.restoreState(state);QVERIFY(!restored.debugging());QCOMPARE(restored.editor->toPlainText(),definition.sql);QVERIFY(!restored.dirty());
+    auto state=pane.sessionState();SourcePane restored(assisted,node,true);restored.restoreState(state);QVERIFY(!restored.debugging());QCOMPARE(restored.editor->toPlainText(),definition.sql);QVERIFY(!restored.dirty());
 }
 
 void UiTest::debuggerPausedPresentationKeepsDefinition() {

@@ -1,4 +1,5 @@
 #include "dameng_debugger.hpp"
+#include "quesail/debug_why_not.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/ssh_tunnel.hpp"
@@ -86,6 +87,7 @@ struct DamengDebugger::Impl {
     DebugSnapshot reply;
     Cancellation target;
     QVector<DebugBreakpoint> installed;
+    QVector<DebugBreakpoint> breakpoints;
     QMap<QString,QString> installedIds;
     QStringList watches;
     int frame = 0;
@@ -207,6 +209,7 @@ struct DamengDebugger::Impl {
         paused = false;
         executionStarted = false;
         installed.clear();
+        breakpoints.clear();
         installedIds.clear();
         frame = 0;
     }
@@ -219,13 +222,22 @@ struct DamengDebugger::Impl {
             return breakpointName(point,request.definition) + ":" + QString::number(point.line);
         };
         QSet<QString> current;
-        for (const auto& point : requested) {
+        QVector<DebugBreakpoint> updated = requested;
+        for (auto& point : updated) {
             if (point.enabled) {
-                if (!point.condition.isEmpty() || point.hitCount)
-                    fail("dmdbg 支持行断点。请清除断点条件和命中次数。");
-                current.insert(keyFor(point));
+                if (!point.condition.isEmpty())
+                    fail("dmdbg 支持行断点、命中次数与日志断点。请清除 SQL 条件表达式。");
+                const auto k = keyFor(point);
+                current.insert(k);
+                for (const auto& prev : std::as_const(breakpoints)) {
+                    if (prev.enabled && keyFor(prev) == k) {
+                        point.hits = prev.hits;
+                        break;
+                    }
+                }
             }
         }
+        breakpoints = std::move(updated);
         for (const auto& point : std::as_const(installed)) {
             const auto key = keyFor(point);
             if (current.contains(key)) continue;
@@ -317,19 +329,54 @@ struct DamengDebugger::Impl {
         }
     }
 
-    DebugSnapshot run(const QString& action, const Cancellation& cancel) {
+    bool breakpointAllowsPause(QStringList& pendingLogs) {
+        bool match = false, logged = false, shouldPause = false;
+        for (auto& b : breakpoints) {
+            if (!b.enabled || b.line != reply.line) continue;
+            if (!b.routine.isEmpty() && !reply.routine.isEmpty() &&
+                b.routine.compare(reply.routine, Qt::CaseInsensitive) != 0)
+                continue;
+            if (!b.schema.isEmpty() && !reply.schema.isEmpty() &&
+                b.schema.compare(reply.schema, Qt::CaseInsensitive) != 0)
+                continue;
+            match = true;
+            ++b.hits;
+            if (b.hitCount > 0 && b.hits != b.hitCount) continue;
+            if (!b.logMessage.trimmed().isEmpty()) {
+                pendingLogs << formatDebugLogpointLine(reply.line, b.logMessage, reply.variables);
+                logged = true;
+            } else {
+                shouldPause = true;
+            }
+        }
+        return shouldPause ? true : logged ? false : !match;
+    }
+
+    DebugSnapshot run(const QString& action, const Cancellation& cancel, bool allowAutoContinue = false) {
         executionStarted = true;
         reply.output.clear();
-        const auto output = command(action,cancel,60000);
-        append(output);
-        if (serverError(output)) fail(output);
-        static const QRegularExpression location(R"((?:\A|\n)[^\r\n]*\bline\s*:?\s*\d+\s*@\{)",
-                                                  QRegularExpression::CaseInsensitiveOption);
-        paused = location.match(output).hasMatch();
-        frame = 0;
-        reply.state = paused ? DebugState::Paused : DebugState::Finished;
-        if (paused) collect(0,cancel);
-        else shutdown();
+        QStringList pendingLogs;
+        QString currentAction = action;
+        for (int iter = 0; iter <= 500; ++iter) {
+            const auto output = command(currentAction, cancel, 60000);
+            append(output);
+            if (serverError(output)) fail(output);
+            static const QRegularExpression location(R"((?:\A|\n)[^\r\n]*\bline\s*:?\s*\d+\s*@\{)",
+                                                      QRegularExpression::CaseInsensitiveOption);
+            paused = location.match(output).hasMatch();
+            frame = 0;
+            reply.state = paused ? DebugState::Paused : DebugState::Finished;
+            if (!paused) {
+                shutdown();
+                break;
+            }
+            collect(0, cancel);
+            if (!allowAutoContinue || breakpointAllowsPause(pendingLogs)) break;
+            if (iter == 500) fail("自动继续超过 500 次暂停；请检查断点命中次数或日志断点。");
+            currentAction = QStringLiteral("C");
+        }
+        if (!pendingLogs.isEmpty())
+            append(pendingLogs.join(QLatin1Char('\n')));
         return reply;
     }
 
@@ -382,10 +429,11 @@ DebugSnapshot DamengDebugger::start(const DebugStart& request, const QVector<Deb
         auto initial = points;
         // Pausing on entry makes Step Into available before an explicit breakpoint.
         if (std::none_of(initial.cbegin(),initial.cend(),[](const auto& point){return point.enabled;})) {
+            d.breakpoints.clear();
             const auto entry = d.command("B 1",cancel);
             if (serverError(entry)) fail(entry);
         } else d.setBreakpoints(initial,cancel);
-        return d.run("R",cancel);
+        return d.run("R",cancel,true);
     } catch (const std::exception& e) { return d.failed(e,cancel); }
 }
 
@@ -395,7 +443,7 @@ DebugSnapshot DamengDebugger::advance(DebugCommand action, const Cancellation& c
         if (!d.paused) fail("dmdbg 未暂停。");
         if (d.frame != 0) d.collect(0,cancel);
         switch (action) {
-        case DebugCommand::Continue: return d.run("C",cancel);
+        case DebugCommand::Continue: return d.run("C",cancel,true);
         case DebugCommand::StepInto: return d.run("S",cancel);
         case DebugCommand::StepOver: return d.run("N",cancel);
         case DebugCommand::StepOut: return d.run("F",cancel);

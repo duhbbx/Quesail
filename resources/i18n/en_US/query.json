@@ -594,6 +594,7 @@
     "十六进制": "Hexadecimal",
     "升序": "Ascending",
     "升序排序": "Sort Ascending",
+    "单会话插桩回放（当前分布式引擎自动启用）": "Single-session trace replay (auto-enabled for this distributed engine)",
     "单元格（JSON，值为 Base64）": "Cell (JSON, Values in Base64)",
     "单库行数上限": "Rows/Target",
     "单文件上限 16 MiB": "Max 16 MiB per file",

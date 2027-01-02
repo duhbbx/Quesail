@@ -60,6 +60,15 @@ DynamicSliceResult computeDynamicVariableSlice(
     const QString &routineSql, DatabaseKind driver, const QString &variableName,
     const QVector<DebugSnapshot> &timelineSteps);
 
+// Formats a logpoint template by substituting {varName} placeholders
+// case-insensitively from variables (unmatched placeholders remain intact).
+QString formatDebugLogpoint(const QString &templateText,
+                            const QVector<DebugVariable> &variables);
+
+// Formats a standardized logpoint output line with line number prefix.
+QString formatDebugLogpointLine(int line, const QString &templateText,
+                                const QVector<DebugVariable> &variables);
+
 } // namespace quesail
 
 Q_DECLARE_METATYPE(quesail::WhyNotReport)

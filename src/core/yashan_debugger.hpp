@@ -21,6 +21,9 @@ private:
     };
     Source readSource(Database&, const CatalogNode&, const Cancellation&);
     QVector<int> lines(const QVector<DebugBreakpoint>&) const;
+    void storeBreakpoints(const QVector<DebugBreakpoint>&);
+    bool breakpointAllowsPause(QStringList& pendingLogs);
+    DebugSnapshot runWithLogpoints(JdbcDebugAction, const Cancellation&);
     DebugSnapshot update(JdbcDebugAction, const Cancellation&);
     void close();
 
@@ -30,6 +33,7 @@ private:
     QMap<qint64, Source> sources_;
     Source target_;
     CatalogNode node_;
+    QVector<DebugBreakpoint> breakpoints_;
     QVector<int> lines_;
     QStringList expressions_;
     DebugSnapshot snapshot_;

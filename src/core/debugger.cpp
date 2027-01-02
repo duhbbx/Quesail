@@ -1,4 +1,5 @@
 #include "quesail/debugger.hpp"
+#include "quesail/debug_why_not.hpp"
 #include "quesail/i18n.hpp"
 #include "postgres_catalog_names.hpp"
 #include "mysql_routine_debugger.hpp"
@@ -246,6 +247,8 @@ DebugCapabilities debugCapabilities(K k, const QString &version) {
         c.summary = "使用 DBMS_OUTPUT.PUT_LINE 记录变量，通过 JDBC 查看同一次调用的输出和诊断消息。";
     } else if (k == K::Redshift) {
         c.summary = "跟踪函数调用的查询状态、耗时和错误；存储过程还可通过 RAISE NOTICE 查看变量。";
+    } else if (k == K::TiDB) {
+        c.summary = QStringLiteral("TiDB 服务端暂不支持 MySQL 存储过程与存储函数（CREATE PROCEDURE / FUNCTION），无法使用插桩调试；请使用选区执行或 SQL 调试辅助。");
     } else if (supportsMySqlTestCopy(k)) {
         c.level = DebugLevel::Limited; c.backend = DebugBackend::MySqlTestCopy;
         c.summary = QStringLiteral("内置自动插桩交互调试（独立事务执行，结束后自动回滚并清理临时对象）。");
@@ -873,6 +876,12 @@ struct DebugSession::Impl {
     int listener = 0, session = 0, selected = 0;
     bool attached = false, global = false;
     QMap<QString, QString> sourceCache;
+    QStringList pendingLogs;
+    void flushLogs() {
+        if (pendingLogs.isEmpty()) return;
+        snapshot.output += (snapshot.output.isEmpty() ? QString{} : QStringLiteral("\n")) + pendingLogs.join(QLatin1Char('\n'));
+        pendingLogs.clear();
+    }
     QString api() const {
         return quoteIdentifier(capabilities.apiSchema, profile.driver) + "." + capabilities.apiFunctionPrefix;
     }
@@ -1470,36 +1479,32 @@ struct DebugSession::Impl {
             snapshot.watches << evaluate(expression, cancel);
     }
     bool breakpointAllowsPause(const Cancellation &cancel, bool requireBreakpoint = false) {
-        if (snapshot.state != DebugState::Paused || !snapshot.error.isEmpty())
-            return true;
-        const auto currentKey = snapshot.frames.isEmpty()
-                                    ? snapshot.sourceKey
-                                    : snapshot.frames.front().key;
-        bool match = false;
-        for (auto &b : breakpoints)
-            if (b.enabled && b.line == snapshot.line &&
-                (capabilities.backend == DebugBackend::Oracle
-                     ? (b.routine == snapshot.routine &&
-                        b.schema == snapshot.schema)
-                     : b.key == currentKey)) {
-                match = true;
-                ++b.hits;
-                if (b.hitCount > 0 && b.hits != b.hitCount)
-                    continue;
-                if (b.condition.trimmed().isEmpty())
-                    return true;
-                auto value = evaluate("CASE WHEN (" + b.condition +
-                                          ") THEN 1 ELSE 0 END",
-                                      cancel);
+        if (snapshot.state != DebugState::Paused || !snapshot.error.isEmpty()) return true;
+        const auto currentKey = snapshot.frames.isEmpty() ? snapshot.sourceKey : snapshot.frames.front().key;
+        bool match = false, logged = false, shouldPause = false;
+        for (auto &b : breakpoints) {
+            if (!b.enabled || b.line != snapshot.line ||
+                !(capabilities.backend == DebugBackend::Oracle
+                      ? (b.routine == snapshot.routine && b.schema == snapshot.schema)
+                      : b.key == currentKey))
+                continue;
+            match = true;
+            ++b.hits;
+            if (b.hitCount > 0 && b.hits != b.hitCount) continue;
+            if (!b.condition.trimmed().isEmpty()) {
+                auto value = evaluate("CASE WHEN (" + b.condition + ") THEN 1 ELSE 0 END", cancel);
                 if (!value.error.isEmpty()) {
-                    snapshot.error =
-                        quesail::trText(QStringLiteral("条件断点求值失败，保持暂停：%1")).arg(value.error);
+                    snapshot.error = quesail::trText(QStringLiteral("条件断点求值失败，保持暂停：%1")).arg(value.error);
                     return true;
                 }
-                if (value.value == "1")
-                    return true;
+                if (value.value != "1") continue;
             }
-        return !match && !requireBreakpoint;
+            if (!b.logMessage.trimmed().isEmpty()) {
+                pendingLogs << formatDebugLogpointLine(snapshot.line, b.logMessage, snapshot.variables);
+                logged = true;
+            } else shouldPause = true;
+        }
+        return shouldPause ? true : logged ? false : (!match && !requireBreakpoint);
     }
     void targetError() {
         if (!targetResult || !targetResult->done.load())
@@ -1675,6 +1680,7 @@ DebugSnapshot DebugSession::start(const DebugStart &start,
     d.breakpoints = std::move(breakpoints);
     d.targetCancel = targetCancel;
     d.sourceCache.clear();
+    d.pendingLogs.clear();
     d.targetResult.reset();
     try {
         const auto backend = d.capabilities.backend;
@@ -1958,17 +1964,11 @@ DebugSnapshot DebugSession::start(const DebugStart &start,
             }
         } else
             fail("当前数据库没有内置交互调试适配器");
-        if (d.snapshot.state == DebugState::Finished) {
-            d.cleanup(false);
-            d.targetError();
-            return d.snapshot;
-        }
+        if (d.snapshot.state == DebugState::Finished) { d.cleanup(false); d.targetError(); d.flushLogs(); return d.snapshot; }
         d.setBreakpoints(d.breakpoints, cancel);
         d.collect(0, cancel);
-        if (!d.breakpointAllowsPause(cancel, !d.installed.isEmpty()))
-            return advance(DebugCommand::Continue, cancel);
-        d.targetError();
-        return d.snapshot;
+        if (!d.breakpointAllowsPause(cancel, !d.installed.isEmpty())) return advance(DebugCommand::Continue, cancel);
+        d.targetError(); d.flushLogs(); return d.snapshot;
     } catch (const std::exception &e) {
         d.snapshot.error = QString::fromUtf8(e.what());
         d.snapshot.state = DebugState::Error;
@@ -1991,6 +1991,7 @@ DebugSnapshot DebugSession::advance(DebugCommand command,
         const auto oldDepth = d.snapshot.frames.size();
         int iterations = 0;
         d.snapshot.error.clear();
+        d.snapshot.output.clear();
         for (;;) {
             if (cancel->load())
                 fail("调试操作已停止");
@@ -2027,43 +2028,32 @@ DebugSnapshot DebugSession::advance(DebugCommand command,
                         "getLineinfo+DBMS_DEBUG.info_getStackDepth)",
                     cancel));
             }
-            if (d.snapshot.state == DebugState::Finished) {
-                d.cleanup(false);
-                d.targetError();
-                return d.snapshot;
-            }
+            if (d.snapshot.state == DebugState::Finished) { d.cleanup(false); d.targetError(); d.flushLogs(); return d.snapshot; }
             d.collect(0, cancel);
-            // PostgreSQL has no native step-out; advance over statements until
-            // the current frame returns, while still respecting breakpoints.
             const bool allowed = d.breakpointAllowsPause(cancel);
             if (command == DebugCommand::StepOut &&
                 d.capabilities.backend == DebugBackend::Postgres &&
                 d.snapshot.frames.size() >= oldDepth) {
                 bool bp = false;
                 for (const auto &b : d.breakpoints)
-                    bp |= b.enabled && b.line == d.snapshot.line &&
-                          !d.snapshot.frames.isEmpty() &&
-                          b.key == d.snapshot.frames[0].key;
-                if (!bp || !allowed)
-                    continue;
+                    bp |= b.enabled && b.line == d.snapshot.line && !d.snapshot.frames.isEmpty() && b.key == d.snapshot.frames[0].key;
+                if (!bp || !allowed) continue;
             }
-            if (command != DebugCommand::Continue || allowed)
-                break;
+            if (command != DebugCommand::Continue || allowed) break;
         }
+        d.flushLogs();
         return d.snapshot;
     } catch (const std::exception &e) {
         const auto message = QString::fromUtf8(e.what());
         if (d.capabilities.backend == DebugBackend::Postgres &&
-            message.contains("debugger connection terminated") &&
-            !cancel->load()) {
+            message.contains("debugger connection terminated") && !cancel->load()) {
             d.cleanup(false);
             d.snapshot.state = DebugState::Finished;
             d.snapshot.line = 0;
             d.snapshot.error.clear();
             d.targetError();
-            if (!d.targetResult)
-                d.snapshot.output = "外部目标已退出调试。调用结果及运行时错误请"
-                                    "在原调用会话中核对。";
+            if (!d.targetResult) d.snapshot.output = "外部目标已退出调试。调用结果及运行时错误请在原调用会话中核对。";
+            d.flushLogs();
             return d.snapshot;
         }
         d.snapshot.error = message;

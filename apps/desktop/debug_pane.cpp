@@ -696,6 +696,8 @@ void DebugPane::updateControls() {
         capabilities_.backend == quesail::DebugBackend::MySqlTestCopy;
     const bool pgTempCopy =
         capabilities_.backend == quesail::DebugBackend::PostgresTempCopy;
+    const bool singleSessionReplay =
+        pgTempCopy || (mysqlCopy && quesail::mySqlCopyRequiresSingleSessionReplay(profile_.driver));
     const bool spl = quesail::supportsSplFileTrace(profile_.driver);
     const bool jdbcTrace = quesail::supportsJdbcRoutineTrace(profile_.driver);
     const bool loadedSpl = spl && quesail::canTraceSplDefinition(definition_);
@@ -710,10 +712,10 @@ void DebugPane::updateControls() {
         button->setVisible(visible);
     };
     for (auto *b : {startButton_, over_, into_, out_, stop_, check_})
-        showControl(b, native && ((!mysqlCopy && !pgTempCopy) || b != out_) && (!pgTempCopy || (b != over_ && b != into_)));
+        showControl(b, native && ((!mysqlCopy && !pgTempCopy) || b != out_) && (!singleSessionReplay || (b != over_ && b != into_)));
     showControl(mysqlCopyButton_, supportsMySqlTestCopy());
     mysqlCopyButton_->setEnabled(!busy && !controller_->active());
-    showControl(recordButton_, supportsMySqlTestCopy() && !spl && !jdbcTrace);
+    showControl(recordButton_, supportsMySqlTestCopy() && !spl && !jdbcTrace && !singleSessionReplay);
     recordButton_->setEnabled(!busy && !controller_->active() && source_->toPlainText() == definition_.sql);
     keymap_->setVisible(native);
 
@@ -743,7 +745,7 @@ void DebugPane::updateControls() {
     code_->setProperty("debugWatchUnavailable", mysqlCopy);
     bpView_->setColumnHidden(3, false);
     bpView_->setColumnHidden(4, false);
-    bpView_->setColumnHidden(5, !mysqlCopy);
+    bpView_->setColumnHidden(5, false);
     // Tabs: 0=局部变量, 1=参数, 2=监视, 3=调用堆栈, 4=断点, 5=调试输出, 6=SPL 追踪, 7=诊断与透视
     panels_->setTabVisible(0, native);
     panels_->setTabVisible(1, native);
@@ -753,7 +755,7 @@ void DebugPane::updateControls() {
     panels_->setTabVisible(5, !spl);
     panels_->setTabVisible(6, spl);
     panels_->setTabVisible(7, native);
-    if (diagnosticsPanel_) diagnosticsPanel_->setPeekAvailable(mysqlCopy && paused && !busy);
+    if (diagnosticsPanel_) diagnosticsPanel_->setPeekAvailable(mysqlCopy && !singleSessionReplay && paused && !busy);
     if (!native && panels_->currentIndex() < 5) {
         if (spl)
             panels_->setCurrentWidget(splTraceOutput_);
@@ -871,202 +873,18 @@ void DebugPane::start() {
         return;
     }
 
-    quesail::ui::Dialog dialog(this);
-    dialog.setObjectName(QStringLiteral("debugStartDialog"));
-    dialog.setWindowTitle(QStringLiteral("启动例程调试"));
-    dialog.resize(740, 560);
-    auto *layout = new QVBoxLayout(&dialog);
-    auto *mode = new quesail::ui::Select;
-    mode->addItems(QStringList{QStringLiteral("直接调试：在独立会话调用例程"),
-                               QStringLiteral("上下文调试：等待 / 附加其他会话")});
-    if (!capabilities_.context)
-        mode->removeItem(1);
-    else
-        layout->addWidget(mode);
-
-    auto *params = new QStandardItemModel(&dialog);
-    params->setHorizontalHeaderLabels(QStringList{QStringLiteral("参数"), QStringLiteral("类型 / 模式"), QStringLiteral("SQL 值 / 表达式")});
-    auto *paramView = new QTreeView;
-    paramView->setObjectName(QStringLiteral("debugStartParameters"));
-    paramView->setModel(params);
-    paramView->header()->setStretchLastSection(true);
-    const bool oracle = profile_.driver == quesail::DatabaseKind::Oracle;
-    const bool dameng = capabilities_.backend == quesail::DebugBackend::Dameng;
-    const bool yashan = capabilities_.backend == quesail::DebugBackend::YashanDb;
-    const bool jdbc = dameng || yashan || profile_.driver == quesail::DatabaseKind::Oscar; // longtail-ok: existing JDBC debugger invocation path
-    const bool postgres = (quesail::usesPostgresCatalogDdl(profile_.driver) || profile_.driver == quesail::DatabaseKind::YugabyteDb) && // longtail-ok: existing PG overload invocation path
-                          definition_.creationContext.contains(QStringLiteral("pgCallOverloaded"));
-    for (int index = 0; index < int(definition_.parameters.size()); ++index) {
-        const auto &p = definition_.parameters[index];
-        if (p.name != QLatin1String("RETURN")) {
-            const bool input = (jdbc || postgres) ? quesail::jdbcRoutineInput(p)
-                                                  : (!oracle || quesail::oracleRoutineInput(p));
-            auto *value = new QStandardItem(input
-                ? ((oracle || jdbc) && p.tableProperties.value(QStringLiteral("defaulted")).toBool()
-                       ? QStringLiteral("DEFAULT")
-                       : QStringLiteral("NULL"))
-                : QStringLiteral("调用后返回"));
-            value->setEditable(input);
-            if (input)
-                value->setData(index, Qt::UserRole);
-            params->appendRow({makeCell(p.name), makeCell(p.detail), value});
-        }
-    }
-    layout->addWidget(paramView);
-
-    auto *invocation = new SqlEditor;
-    invocation->setSqlToolsEnabled(false, false);
-    invocation->setHighlightDialect(quesail::compilerDialectFor(profile_.driver)
-                                        .value_or(quesail::sql::compiler::Dialect::PostgreSQL));
-    invocation->setObjectName(QStringLiteral("debugInvocation"));
-    const auto postgresInvocation = [this, params] {
-        using Mode = quesail::JdbcRoutineArgumentMode;
-        QHash<int, quesail::JdbcRoutineArgument> args;
-        for (int row = 0; row < params->rowCount(); ++row) {
-            const auto *value = params->item(row, 2);
-            if (!value->isEditable())
-                continue;
-            const auto text = value->text();
-            const auto marker = text.trimmed().toUpper();
-            args.insert(value->data(Qt::UserRole).toInt(),
-                        {marker == QLatin1String("NULL") ? Mode::Null
-                         : marker == QLatin1String("DEFAULT") ? Mode::Default
-                                                              : Mode::Value,
-                         text});
-        }
-        return quesail::postgresRoutineCallSql(definition_, args);
-    };
-    QString templateSql;
-    try {
-        if (quesail::usesGaussJdbc(profile_.driver)) {
-            const auto quote = [this](const QString &name) {
-                return quesail::quoteIdentifier(name, profile_.driver);
-            };
-            QStringList args;
-            for (const auto &type : definition_.node.detail.split(QLatin1Char(','), Qt::SkipEmptyParts))
-                args << QStringLiteral("NULL::") + type.trimmed();
-            templateSql = (definition_.node.kind == QLatin1String("procedure") ? QStringLiteral("CALL ")
-                                                                               : QStringLiteral("SELECT ")) +
-                          quote(definition_.node.schema) + QLatin1Char('.') +
-                          quote(definition_.node.object) + QLatin1Char('(') +
-                          args.join(QStringLiteral(", ")) + QStringLiteral(");");
-        } else if (oracle || jdbc) {
-            QHash<int, QString> inputs;
-            for (int row = 0; row < params->rowCount(); ++row) {
-                const auto *value = params->item(row, 2);
-                if (value->isEditable())
-                    inputs.insert(value->data(Qt::UserRole).toInt(), value->text());
-            }
-            templateSql = jdbc ? quesail::jdbcDebugCallSql(profile_.driver, definition_, inputs)
-                               : quesail::oracleRoutineCallSql(profile_, definition_, inputs);
-        } else if (postgres) {
-            templateSql = postgresInvocation();
-        } else {
-            templateSql = quesail::sourceCallSql(profile_, definition_);
-        }
-    } catch (...) {
-        templateSql = quesail::usesGaussJdbc(profile_.driver)
-                          ? QStringLiteral("CALL ") + definition_.node.object + QStringLiteral("();")
-                          : QString{};
-    }
-    invocation->setPlainText(templateSql);
-    layout->addWidget(new QLabel(QStringLiteral("调用 SQL（可直接编辑）")));
-    layout->addWidget(invocation, 1);
-    auto *invocationError = new QLabel;
-    invocationError->setTextFormat(Qt::PlainText);
-    invocationError->setWordWrap(true);
-    invocationError->hide();
-    layout->addWidget(invocationError);
-    connect(params, &QStandardItemModel::itemChanged, &dialog,
-            [this, postgres, invocation, invocationError, postgresInvocation, oracle, jdbc, params, templateSql](QStandardItem *item) {
-                if (item->column() != 2)
-                    return;
-                if (postgres) {
-                    try {
-                        invocation->setPlainText(postgresInvocation());
-                        invocationError->hide();
-                    } catch (const std::exception &error) {
-                        invocation->clear();
-                        invocationError->setText(QString::fromUtf8(error.what()));
-                        invocationError->show();
-                    }
-                    return;
-                }
-                if (oracle || jdbc) {
-                    QHash<int, QString> inputs;
-                    for (int row = 0; row < params->rowCount(); ++row) {
-                        const auto *value = params->item(row, 2);
-                        if (value->isEditable())
-                            inputs.insert(value->data(Qt::UserRole).toInt(), value->text());
-                    }
-                    try {
-                        invocation->setPlainText(jdbc ? quesail::jdbcDebugCallSql(profile_.driver, definition_, inputs)
-                                                      : quesail::oracleRoutineCallSql(profile_, definition_, inputs));
-                        invocationError->hide();
-                    } catch (const std::exception &error) {
-                        invocation->clear();
-                        invocationError->setText(QString::fromUtf8(error.what()));
-                        invocationError->show();
-                    }
-                    return;
-                }
-                auto sql = templateSql;
-                int search = 0;
-                for (int i = 0; i < params->rowCount(); ++i) {
-                    const auto value = params->item(i, 2)->text().trimmed();
-                    const int pos = sql.indexOf(QStringLiteral("NULL"), search, Qt::CaseSensitive);
-                    if (pos < 0)
-                        break;
-                    sql.replace(pos, 4, value.isEmpty() ? QStringLiteral("NULL") : value);
-                    search = pos + int(value.size());
-                }
-                invocation->setPlainText(sql);
-            });
-
-    auto *attach = new quesail::ui::TextInput;
-    attach->setObjectName(QStringLiteral("debugAttachId"));
-    attach->setPlaceholderText(
-        capabilities_.backend == quesail::DebugBackend::Oracle
-            ? QStringLiteral("外部会话调试 ID（INITIALIZE 返回值）")
-        : capabilities_.backend == quesail::DebugBackend::OpenGauss
-            ? QStringLiteral("turn_on 返回的节点名")
-            : QStringLiteral("目标 backend PID（可空；空表示任意调用会话）"));
-    auto *port = new quesail::ui::NumberInput;
-    port->setRange(0, 65535);
-    port->setPrefix(QStringLiteral("端口 "));
-    port->setVisible(false);
-    attach->hide();
-    layout->addWidget(attach);
-    layout->addWidget(port);
-    auto *help = new QLabel(
-        yashan ? QStringLiteral("崖山 JDBC 独立会话会回滚未提交的事务。")
-        : dameng ? QStringLiteral("dmdbg 在独立会话执行调用。例程可以提交事务。")
-                 : QStringLiteral("直接调试使用独立目标连接，完成或停止后回滚未提交事务；显式提交与 DDL 无法撤销。"));
-    help->setWordWrap(true);
-    help->setTextFormat(Qt::PlainText);
-    layout->addWidget(help);
-    connect(mode, qOverload<int>(&QComboBox::currentIndexChanged), &dialog,
-            [this, attach, port, paramView, invocation](int index) {
-                attach->setVisible(index == 1);
-                port->setVisible(index == 1 && capabilities_.backend == quesail::DebugBackend::OpenGauss);
-                paramView->setEnabled(index == 0);
-                invocation->setEnabled(index == 0);
-            });
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-    buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("启动调试"));
-    layout->addWidget(buttons);
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    if (dialog.exec() != QDialog::Accepted)
+    const auto launch = showNativeDebugStartDialog(
+        this, controller_, profile_, capabilities_, definition_);
+    if (!launch.accepted)
         return;
     start_ = {};
     start_.definition = definition_;
-    start_.invocation = invocation->toPlainText();
-    start_.inContext = capabilities_.context && mode->currentIndex() == 1;
-    start_.attachId = attach->text().trimmed();
-    start_.attachNode = attach->text().trimmed();
-    start_.attachPort = port->value();
-    start_.targetPid = attach->text().toInt();
+    start_.invocation = launch.invocation;
+    start_.inContext = launch.inContext;
+    start_.attachId = launch.attachId;
+    start_.attachNode = launch.attachNode;
+    start_.attachPort = launch.attachPort;
+    start_.targetPid = launch.targetPid;
     frame_ = 0;
     snapshot_.state = start_.inContext ? quesail::DebugState::Waiting
                                        : quesail::DebugState::Starting;
@@ -1280,45 +1098,47 @@ void DebugPane::toggleBreakpoint(int line, bool disable) {
 }
 
 void DebugPane::editBreakpoint(int row) {
-    if (controller_->busy() || row < 0 || row >= int(breakpoints_.size()) ||
-        capabilities_.backend == quesail::DebugBackend::Dameng ||
-        capabilities_.backend == quesail::DebugBackend::YashanDb)
+    if (controller_->busy() || row < 0 || row >= int(breakpoints_.size()))
         return;
     const bool mysqlCopy = capabilities_.backend == quesail::DebugBackend::MySqlTestCopy;
+    const bool supportsCondition =
+        capabilities_.backend != quesail::DebugBackend::Dameng &&
+        capabilities_.backend != quesail::DebugBackend::YashanDb;
     quesail::ui::Dialog dialog(this);
     dialog.setWindowTitle(QStringLiteral("断点条件"));
     auto *layout = new QFormLayout(&dialog);
-    auto *condition = new quesail::ui::TextInput;
-    condition->setText(breakpoints_[row].condition);
-    condition->setMaxLength(mysqlCopy ? 1024 : 4096);
+    quesail::ui::TextInput *condition = nullptr;
+    if (supportsCondition) {
+        condition = new quesail::ui::TextInput;
+        condition->setText(breakpoints_[row].condition);
+        condition->setMaxLength(mysqlCopy ? 1024 : 4096);
+        layout->addRow(capabilities_.backend == quesail::DebugBackend::InterSystems
+                           ? QStringLiteral("ObjectScript 条件")
+                           : mysqlCopy
+                                 ? QStringLiteral("布尔表达式（服务端下推求值）")
+                                 : QStringLiteral("布尔表达式（暂停快照求值）"),
+                       condition);
+    }
     auto *count = new quesail::ui::NumberInput;
     count->setRange(0, 1000000000);
     count->setSpecialValueText(QStringLiteral("每次"));
     count->setValue(breakpoints_[row].hitCount);
-    layout->addRow(capabilities_.backend == quesail::DebugBackend::InterSystems
-                       ? QStringLiteral("ObjectScript 条件")
-                       : mysqlCopy
-                             ? QStringLiteral("布尔表达式（服务端下推求值）")
-                             : QStringLiteral("布尔表达式（暂停快照求值）"),
-                   condition);
     layout->addRow(QStringLiteral("仅第 N 次到达时暂停"), count);
-    quesail::ui::TextInput *logInput = nullptr;
-    if (mysqlCopy) {
-        logInput = new quesail::ui::TextInput;
-        logInput->setText(breakpoints_[row].logMessage);
-        logInput->setMaxLength(4096);
-        logInput->setPlaceholderText(QStringLiteral("留空则暂停；填写如 v_tier={v_tier} 仅输出日志"));
-        layout->addRow(QStringLiteral("日志模板（不暂停）"), logInput);
-    }
+    auto *logInput = new quesail::ui::TextInput;
+    logInput->setText(breakpoints_[row].logMessage);
+    logInput->setMaxLength(4096);
+    logInput->setPlaceholderText(QStringLiteral("留空则暂停；填写如 v_tier={v_tier} 仅输出日志"));
+    layout->addRow(QStringLiteral("日志模板（不暂停）"), logInput);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     layout->addRow(buttons);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     if (dialog.exec() != QDialog::Accepted)
         return;
-    breakpoints_[row].condition = condition->text();
+    if (condition)
+        breakpoints_[row].condition = condition->text();
     breakpoints_[row].hitCount = count->value();
-    if (logInput) breakpoints_[row].logMessage = logInput->text();
+    breakpoints_[row].logMessage = logInput->text();
     renderBreakpoints();
     sync();
     emit changed();
