@@ -14,8 +14,8 @@ QuickActionIcon partitionOpIcon(quesail::PartitionOpKind op) {
     case Op::Add: return QuickActionIcon::Add;
     case Op::BatchAddByTime: return QuickActionIcon::Automation;
     case Op::Split: return QuickActionIcon::LayoutBeside;
-    case Op::Merge:
-    case Op::Coalesce: return QuickActionIcon::Fold;
+    case Op::Merge: return QuickActionIcon::Fold;
+    case Op::Coalesce: return QuickActionIcon::Minus;
     case Op::Reorganize: return QuickActionIcon::Transpose;
     case Op::Attach: return QuickActionIcon::Link;
     case Op::Detach: return QuickActionIcon::Disconnect;
@@ -23,7 +23,12 @@ QuickActionIcon partitionOpIcon(quesail::PartitionOpKind op) {
     case Op::MoveTablespace: return QuickActionIcon::Database;
     case Op::Analyze: return QuickActionIcon::Search;
     case Op::Rebuild: return QuickActionIcon::Refresh;
-    case Op::Optimize: return QuickActionIcon::Repair;
+    case Op::Optimize: return QuickActionIcon::Dashboard;
+    case Op::Check: return QuickActionIcon::Check;
+    case Op::Repair: return QuickActionIcon::Repair;
+    case Op::RemovePartitioning: return QuickActionIcon::Disable;
+    case Op::Freeze: return QuickActionIcon::Save;
+    case Op::ModifyStorage: return QuickActionIcon::Folder;
     case Op::Truncate: return QuickActionIcon::Erase;
     case Op::Drop: return QuickActionIcon::Remove;
     }
@@ -58,17 +63,24 @@ void appendPartitionContextActions(QMenu& menu,
                                    bool readOnly,
                                    bool idle,
                                    std::function<std::optional<quesail::ConnectionProfile>()> resolveProfile,
-                                   std::function<void()> onChanged) {
+                                   std::function<void()> onChanged,
+                                   std::function<void(const quesail::CatalogNode&, quesail::PartitionOpKind, const QString&)> openPane,
+                                   std::function<void(const QString&, const QString&, const QString&)> openQuery) {
     const auto caps = quesail::partitionCapabilitiesFor(profile.driver);
     if (!caps.supportsPartitions)
         return;
+    const bool isSub = (node.kind == QLatin1String("subpartition")) ||
+                       node.tableProperties.value(QStringLiteral("isSubpartition")).toBool();
     const QString partName = (node.kind == QLatin1String("partition") || node.kind == QLatin1String("subpartition"))
         ? node.tableProperties.value(QStringLiteral("partitionName"), node.name).toString()
         : QString{};
 
     const auto addOp = [&](QuickActionIcon icon, const QString& label, quesail::PartitionOpKind op, bool mutating) {
-        auto* act = addIconAction(menu, icon, label, parent, [parent, profile, node, op, partName, resolveProfile, onChanged] {
-            openPartitionOpsDialog(parent, profile, node, op, partName, resolveProfile, onChanged);
+        auto* act = addIconAction(menu, icon, label, parent, [parent, profile, node, op, partName, resolveProfile, onChanged, openPane] {
+            if (openPane)
+                openPane(node, op, partName);
+            else
+                openPartitionOpsDialog(parent, profile, node, op, partName, resolveProfile, onChanged);
         });
         act->setEnabled(idle && (!mutating || !readOnly));
         return act;
@@ -82,22 +94,43 @@ void appendPartitionContextActions(QMenu& menu,
             addOp(QuickActionIcon::Add, quesail::trText(QStringLiteral("新增分区")), quesail::PartitionOpKind::Add, true);
         if (caps.supportedOps.contains(quesail::PartitionOpKind::BatchAddByTime))
             addOp(QuickActionIcon::Automation, quesail::trText(QStringLiteral("按时间批量生成分区")), quesail::PartitionOpKind::BatchAddByTime, true);
+        if (caps.supportedOps.contains(quesail::PartitionOpKind::Repair) && caps.isOlapPartitionEngine)
+            addOp(QuickActionIcon::Repair, quesail::trText(QStringLiteral("修复分区元数据")), quesail::PartitionOpKind::Repair, true);
         return;
     }
 
     if (node.kind == QLatin1String("partition") || node.kind == QLatin1String("subpartition")) {
+        if (openQuery && !partName.isEmpty()) {
+            const auto tblNode = buildPartitionPreviewTableNode(profile.driver, node);
+            const QString previewSql = quesail::buildPartitionDataPreviewSql(
+                profile.driver, tblNode, partName,
+                node.tableProperties.value(QStringLiteral("partitionSchema"), node.schema).toString(),
+                node.tableProperties.value(QStringLiteral("sqlServerPartitionFunction")).toString(),
+                node.tableProperties.value(QStringLiteral("sqlServerPartitionKey")).toString(),
+                node.tableProperties.value(QStringLiteral("partitionNumber")).toInt(),
+                200, isSub);
+            if (!previewSql.isEmpty()) {
+                auto* qAct = addIconAction(menu, QuickActionIcon::Query, quesail::trText(QStringLiteral("新建分区查询")), parent,
+                                           [openQuery, node, previewSql] {
+                                               openQuery(node.database, node.schema, previewSql);
+                                           });
+                qAct->setEnabled(idle);
+            }
+        }
         const QList<quesail::PartitionOpKind> midOps = {
             quesail::PartitionOpKind::Split, quesail::PartitionOpKind::Merge,
             quesail::PartitionOpKind::Reorganize, quesail::PartitionOpKind::Coalesce,
             quesail::PartitionOpKind::Attach, quesail::PartitionOpKind::Detach,
-            quesail::PartitionOpKind::Exchange, quesail::PartitionOpKind::MoveTablespace,
-            quesail::PartitionOpKind::Analyze, quesail::PartitionOpKind::Rebuild,
+            quesail::PartitionOpKind::Exchange, quesail::PartitionOpKind::Freeze,
+            quesail::PartitionOpKind::ModifyStorage, quesail::PartitionOpKind::MoveTablespace,
+            quesail::PartitionOpKind::Analyze, quesail::PartitionOpKind::Check,
+            quesail::PartitionOpKind::Repair, quesail::PartitionOpKind::Rebuild,
             quesail::PartitionOpKind::Optimize
         };
         for (const auto op : midOps) {
             if (!caps.supportedOps.contains(op))
                 continue;
-            const bool mutating = (op != quesail::PartitionOpKind::Analyze);
+            const bool mutating = (op != quesail::PartitionOpKind::Analyze && op != quesail::PartitionOpKind::Check);
             addOp(partitionOpIcon(op), quesail::partitionOpLabel(op), op, mutating);
         }
         menu.addSeparator();
@@ -105,6 +138,8 @@ void appendPartitionContextActions(QMenu& menu,
             addOp(QuickActionIcon::Erase, quesail::trText(QStringLiteral("清空分区数据")), quesail::PartitionOpKind::Truncate, true);
         if (caps.supportedOps.contains(quesail::PartitionOpKind::Drop))
             addOp(QuickActionIcon::Remove, quesail::trText(QStringLiteral("删除分区")), quesail::PartitionOpKind::Drop, true);
+        if (caps.supportedOps.contains(quesail::PartitionOpKind::RemovePartitioning))
+            addOp(QuickActionIcon::Disable, quesail::trText(QStringLiteral("取消表分区")), quesail::PartitionOpKind::RemovePartitioning, true);
         return;
     }
 
@@ -128,6 +163,8 @@ quesail::CatalogNode buildPartitionPreviewTableNode(quesail::DatabaseKind driver
     const QString parentTable = partitionNode.tableProperties.value(QStringLiteral("parentTable"), partitionNode.object).toString();
     const QString partName = partitionNode.tableProperties.value(QStringLiteral("partitionName"), partitionNode.name).toString();
     const QString partSchema = partitionNode.tableProperties.value(QStringLiteral("partitionSchema"), partitionNode.schema).toString();
+    const bool isSub = (partitionNode.kind == QLatin1String("subpartition")) ||
+                       partitionNode.tableProperties.value(QStringLiteral("isSubpartition")).toBool();
     tableNode.kind = QStringLiteral("table");
     if (quesail::partitionCapabilitiesFor(driver).usesChildTablePartitions) {
         tableNode.schema = partSchema;
@@ -136,6 +173,13 @@ quesail::CatalogNode buildPartitionPreviewTableNode(quesail::DatabaseKind driver
         tableNode.object = tableNode.name = parentTable;
         tableNode.tableProperties.insert(QStringLiteral("activePartition"), partName);
         tableNode.tableProperties.insert(QStringLiteral("activePartitionSchema"), partSchema);
+        tableNode.tableProperties.insert(QStringLiteral("activeIsSubpartition"), isSub);
+        tableNode.tableProperties.insert(QStringLiteral("activePartitionDisplay"), partName);
+        for (const char* key : {"sqlServerPartitionFunction", "sqlServerPartitionKey", "partitionNumber"}) {
+            const QString k = QString::fromLatin1(key);
+            if (partitionNode.tableProperties.contains(k))
+                tableNode.tableProperties.insert(k, partitionNode.tableProperties.value(k));
+        }
     }
     return tableNode;
 }

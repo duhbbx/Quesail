@@ -140,7 +140,7 @@ bool isPgMeta(DatabaseKind d) {
 }
 
 bool isOracleOrDmMeta(DatabaseKind d) {
-    return usesOracleSql(d) || d == DatabaseKind::Dameng;
+    return usesOracleSql(d) || d == DatabaseKind::Dameng || d == DatabaseKind::YashanDb;
 }
 
 QueryResult runMetaQuery(Database& db, const QString& sql, const Cancellation& cancel, bool tolerateError = false) {
@@ -640,6 +640,7 @@ CatalogNode makePartitionNode(const CatalogNode& parent,
     node.tableProperties.insert(QStringLiteral("partitionBound"), formatPartitionBoundDisplay(item));
     node.tableProperties.insert(QStringLiteral("partitionSummary"), meaning);
     node.tableProperties.insert(QStringLiteral("isSubpartitioned"), item.isSubpartitioned);
+    node.tableProperties.insert(QStringLiteral("isSubpartition"), isSub);
     node.tableProperties.insert(QStringLiteral("parentTable"), tableObject);
     node.tableProperties.insert(QStringLiteral("partitionStrategy"), partitionStrategyKey(spec.strategy));
     if (!spec.sqlServerFunctionName.isEmpty())
@@ -860,6 +861,9 @@ TablePartitionSpec readTablePartitionSpec(Database& db,
         return readOracleOrDmSpec(db, tableNode, cancel);
     if (d == DatabaseKind::SQLServer)
         return readSqlServerSpec(db, tableNode, cancel);
+    TablePartitionSpec olapOut;
+    if (readOlapOrExtendedPartitionSpec(db, profile, tableNode, cancel, olapOut))
+        return olapOut;
     return {};
 }
 

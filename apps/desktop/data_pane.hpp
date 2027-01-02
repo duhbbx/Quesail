@@ -234,6 +234,7 @@ signals:
     void tableDesignRequested();
     void cqlTableEditRequested(const quesail::CatalogNode&, quesail::CqlTableAction);
     void tablePropertiesRequested();
+    void managePartitionsRequested(const QString &activePartition);
     void tableTaskRequested(quesail::TableAction);
     void foreignKeyJumpRequested(const quesail::FkJumpTarget &target, const QVariant &value);
     void newTableQueryRequested(const QString &sql);

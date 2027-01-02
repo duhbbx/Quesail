@@ -73,6 +73,8 @@ struct DataPageRequest {
     bool matchAny = false;
     QByteArray cqlCursor;
     QString partitionName, partitionSchema, sqlServerPartitionFunction, sqlServerPartitionKey;
+    QStringList partitionNames;
+    bool isSubpartition = false;
     int partitionNumber = 0;
 };
 struct DataRowChange {

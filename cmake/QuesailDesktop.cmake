@@ -364,6 +364,8 @@ set(quesail_quick_entry_sources
     apps/desktop/drag_copy_tables_dialog.cpp
     apps/desktop/table_copy_launcher.cpp
     apps/desktop/partition_ops_dialog.cpp
+    apps/desktop/partition_ops_pane.cpp
+    apps/desktop/partition_ops_launcher.cpp
     apps/desktop/table_partition_editor.cpp
     apps/desktop/navigation_partition_actions.cpp
     apps/desktop/data_pane_partition_bar.cpp

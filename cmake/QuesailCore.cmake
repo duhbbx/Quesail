@@ -296,7 +296,9 @@ set(quesail_core_sources
     src/core/table_column_type_meta.cpp
     src/core/table_metadata_vendors.cpp
     src/core/partition_spec.cpp
+    src/core/partition_olap_spec.cpp
     src/core/partition_metadata.cpp
+    src/core/partition_metadata_olap.cpp
     src/core/table_partition_ddl.cpp
     src/core/table_ddl_comments.cpp
     src/core/table_objects.cpp

@@ -1809,11 +1809,10 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     viewSqlButton_ = new quesail::ui::Button(quesail::trText(surfaceSpec.viewQueryButtonLabelKey), "dataViewSql", Icon::Query);
     viewSqlButton_->setToolTip("查看当前表格浏览、筛选与排序对应的 SELECT 查询语句");
     controls->addWidget(viewSqlButton_);
-    partitionBar_ = new quesail::ui::DataPanePartitionBar(this);
-    if (node.tableProperties.contains(QStringLiteral("activePartition"))) { page.request.partitionName = node.tableProperties.value(QStringLiteral("activePartition")).toString(); page.request.partitionSchema = node.tableProperties.value(QStringLiteral("activePartitionSchema")).toString(); page.request.sqlServerPartitionFunction = node.tableProperties.value(QStringLiteral("sqlServerPartitionFunction")).toString(); page.request.sqlServerPartitionKey = node.tableProperties.value(QStringLiteral("sqlServerPartitionKey")).toString(); page.request.partitionNumber = node.tableProperties.value(QStringLiteral("partitionNumber")).toInt(); }
+    partitionBar_ = new quesail::ui::DataPanePartitionBar(this); partitionBar_->setDatabaseKind(driver_); quesail::ui::applyNodePartitionPropsToRequest(node, page.request);
     controls->addWidget(partitionBar_);
-    connect(partitionBar_, &quesail::ui::DataPanePartitionBar::partitionSelected, this, [this](const QString&) { if (!busy_ && confirmDiscard()) { auto r = controlsRequest(); partitionBar_->applyToRequest(r); queue(r, {}); } });
-    connect(partitionBar_, &quesail::ui::DataPanePartitionBar::managePartitionsRequested, this, [this] { if (const auto p = resolveProfile_ ? resolveProfile_() : std::nullopt) { auto* d = new quesail::ui::PartitionOpsDialog(*p, node, quesail::PartitionOpKind::Add, partitionBar_->currentPartitionName(), resolveProfile_, this); d->setAttribute(Qt::WA_DeleteOnClose); connect(d, &quesail::ui::PartitionOpsDialog::partitionsChanged, this, [this](const QString&, const quesail::CatalogNode&) { requestRefresh(); }); d->show(); } });
+    connect(partitionBar_, &quesail::ui::DataPanePartitionBar::partitionSelected, this, [this](const QString&) { if (!busy_ && confirmDiscard()) { auto r = controlsRequest(); partitionBar_->applyToRequest(r); emit tabTitleChanged(tabTitle()); queue(r, {}); } });
+    connect(partitionBar_, &quesail::ui::DataPanePartitionBar::managePartitionsRequested, this, [this] { emit managePartitionsRequested(partitionBar_->currentPartitionName()); });
     if (surfaceSpec.hideBasicFilterBar) { for (QWidget* basic : QList<QWidget*>{filterColumn, filterOp, filterValue, filterHistory_, sortColumn, direction, apply}) basic->hide(); controls->addStretch(); }
     connect(advancedCriteria_, &QToolButton::clicked, this, &DataPane::editDataCriteria);
     connect(viewSqlButton_, &QToolButton::clicked, this, [this] {
@@ -2599,7 +2598,7 @@ bool DataPane::matchesTable(const QString &id, const quesail::CatalogNode &table
 }
 
 QString DataPane::tabTitle() const {
-    return node.object + QStringLiteral(" · ") + quesail::trText(QStringLiteral("数据")) + (dirty() ? QStringLiteral(" *") : QString());
+    return node.object + quesail::ui::formatPartitionTabTitleSuffix(page.request) + QStringLiteral(" · ") + quesail::trText(QStringLiteral("数据")) + (dirty() ? QStringLiteral(" *") : QString());
 }
 
 QJsonObject DataPane::viewSettings() const {
@@ -2781,7 +2780,7 @@ quesail::DataPageRequest DataPane::controlsRequest() const {
     request.offset = 0;
     request.afterKey.clear();
     request.cqlCursor.clear();
-    if (!loaded) { if (node.tableProperties.contains(QStringLiteral("activePartition"))) { request.partitionName = node.tableProperties.value(QStringLiteral("activePartition")).toString(); request.partitionSchema = node.tableProperties.value(QStringLiteral("activePartitionSchema")).toString(); request.sqlServerPartitionFunction = node.tableProperties.value(QStringLiteral("sqlServerPartitionFunction")).toString(); request.sqlServerPartitionKey = node.tableProperties.value(QStringLiteral("sqlServerPartitionKey")).toString(); request.partitionNumber = node.tableProperties.value(QStringLiteral("partitionNumber")).toInt(); } return request; }
+    if (!loaded) { quesail::ui::applyNodePartitionPropsToRequest(node, request); return request; }
     if (partitionBar_) partitionBar_->applyToRequest(request);
     if (pageSize->currentIndex() >= 0) request.pageSize = pageSize->currentData().toInt();
     if (request.filters.isEmpty() && request.filterExpression.isEmpty()) { request.filterColumn = filterColumn->currentData().toInt(); request.filter = static_cast<Filter>(filterOp->currentData().toInt()); request.filterValue = filterValue->text(); }
@@ -2831,7 +2830,7 @@ QString DataPane::buildPreviewSelectSql() const {
     }
 
     const int limit = req.pageSize > 0 ? req.pageSize : 100;
-    QString sql = quesail::buildTableSelectQuerySql(driver_, node, filterExpr, limit);
+    QString sql = quesail::ui::buildPartitionAwarePreviewSql(driver_, node, req, quesail::buildTableSelectQuerySql(driver_, node, filterExpr, limit));
 
     QStringList orderTerms;
     for (const auto& term : req.order) {
@@ -3197,7 +3196,7 @@ void DataPane::acceptPage(const quesail::DataPageResult& result) {
         const qint64 knownTotal = (result.hasMore || hasCursor) ? -1 : (result.request.offset > 0 || !result.keyset ? result.request.offset + result.result.rows.size() : qint64(history_.size()) * sz + result.result.rows.size());
         pageProgressLabel_->setText(quesail::formatDataPageProgressText(pageNum, sz, knownTotal, hasCursor));
     }
-    if (partitionBar_) partitionBar_->updateFromSchema(result.schema, result.request.partitionName);
+    if (partitionBar_) { partitionBar_->updateFromSchema(result.schema, result.request.partitionName, result.request.partitionNames); emit tabTitleChanged(tabTitle()); }
     if (jsonView_) jsonView_->setPageData(result);
     summary->setText(quesail::trText(QString("第 %1–%2 行%3"))
         .arg(result.result.rows.isEmpty() ? 0 : result.request.offset + 1)

@@ -786,6 +786,8 @@
     "外键关联：%1": "Fremdschlüsselverknüpfung: %1",
     "外键关联：%1 · 按住 Cmd/Ctrl 单击或右键可预览或跳转到关联行": "Fremdschlüsselverknüpfung: %1 · Mit Cmd/Ctrl+Klick oder Rechtsklick verknüpfte Zeile in der Vorschau anzeigen oder dorthin springen",
     "多值枚举匹配": "Mehrfachwert-Abgleich (terms)",
+    "多分区": "Mehrere Partitionen",
+    "多分区 (%1)": "Partitionen (%1)",
     "多字段全文检索": "Mehrfeld-Suche",
     "多字段子类型": "Unterfelder-Mapping",
     "多库批量查询": "Batch-Abfrage für mehrere Datenbanken",

@@ -29,7 +29,9 @@ void appendPartitionContextActions(QMenu& menu,
                                    bool readOnly,
                                    bool idle,
                                    std::function<std::optional<quesail::ConnectionProfile>()> resolveProfile,
-                                   std::function<void()> onChanged = {});
+                                   std::function<void()> onChanged = {},
+                                   std::function<void(const quesail::CatalogNode&, quesail::PartitionOpKind, const QString&)> openPane = {},
+                                   std::function<void(const QString&, const QString&, const QString&)> openQuery = {});
 
 bool isPartitionCatalogObjectKind(const QString& kind);
 

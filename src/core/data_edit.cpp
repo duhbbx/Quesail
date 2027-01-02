@@ -1098,7 +1098,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         if (physicalRowId && order.isEmpty())
             order << data_edit_detail::noPkRowIdOrderExpr(rowIdMode, request.descending);
         auto from = " FROM " + (analytical ? analyticalDataName(out.schema.node, k) : tableQualifiedName(p, out.schema.node));
-        applyPartitionScopeToDataPage(p, out.schema.node, request.partitionName, request.partitionSchema, request.sqlServerPartitionFunction, request.sqlServerPartitionKey, request.partitionNumber, from, predicates);
+        applyPartitionScopeToDataPage(p, out.schema.node, request.partitionName, request.partitionSchema, request.sqlServerPartitionFunction, request.sqlServerPartitionKey, request.partitionNumber, from, predicates, request.isSubpartition, request.partitionNames);
         if (!predicates.isEmpty()) from += " WHERE " + predicates.join(" AND ");
         auto sql = "SELECT " + select.join(", ") + from;
         if (!order.isEmpty()) sql += " ORDER BY " + order.join(", ");

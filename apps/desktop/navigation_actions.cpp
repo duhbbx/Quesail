@@ -925,7 +925,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added->setObjectName("contextInnoDbTablespaceTransport");
       added->setEnabled(idle && sourceWritable);
       break;
-    case A::ManagePartitions: if (profile != profiles_.cend()) quesail::ui::appendPartitionContextActions(menu, this, *profile, actionNode, readOnly, idle, [this, id] { auto f = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &e) { return e.id == id; }); return f == profiles_.cend() ? std::optional<quesail::ConnectionProfile>{} : std::optional<quesail::ConnectionProfile>{*f}; }, [this, id, actionNode] { handleTableStructureSaved(id, actionNode); }); break;
+    case A::ManagePartitions: if (profile != profiles_.cend()) quesail::ui::appendPartitionContextActions(menu, this, *profile, actionNode, readOnly, idle, [this, id] { auto f = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &e) { return e.id == id; }); return f == profiles_.cend() ? std::optional<quesail::ConnectionProfile>{} : std::optional<quesail::ConnectionProfile>{*f}; }, [this, id, actionNode] { handleTableStructureSaved(id, actionNode); }, [this, id](const quesail::CatalogNode &n, quesail::PartitionOpKind op, const QString &pt) { openPartitionOpsPane(id, n, op, pt); }, [this, id](const QString &db, const QString &sc, const QString &sql) { newQuery(sql, id, db, quesail::WorkspaceTabKind::Query, sc, true, false); }); break;
     case A::ManageTablespace:
       if (profile != profiles_.cend()) {
         const auto meta = quesail::tablespaceSurfaceMeta(profile->driver); const auto available = quesail::tablespaceActions(*profile, actionNode); const bool isIndex = actionNode.kind == QLatin1String("index");

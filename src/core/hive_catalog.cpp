@@ -1,4 +1,5 @@
 #include "quesail/hive_catalog.hpp"
+#include "quesail/partition_spec.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/transwarp_catalog.hpp"
 #include "quesail/package_design.hpp"
@@ -402,6 +403,8 @@ CatalogResult loadHiveObjectCatalog(Database& db,const ConnectionProfile& profil
             const auto definition=readHiveTable(db,profile,parent,cancel,false);
             if (!definition.node.tableProperties.value("hivePartitionColumns").toStringList().isEmpty())
                 result.nodes<<node("hivePartitions","分区");
+            else if (supportsRelationalTablePartitions(profile.driver))
+                result.nodes<<node("partitions","分区");
             result.nodes<<node("indexes","键约束")<<node("foreignKeys","外键")<<node("checks","检查");
         }
         for (auto& child:result.nodes) child.tableProperties["hiveParentKind"]=parent.kind;

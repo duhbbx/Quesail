@@ -7,6 +7,7 @@
 #include "quesail/view_design.hpp"
 #include "quesail/trigger_design.hpp"
 #include "extended_catalog.hpp"
+#include "quesail/partition_spec.hpp"
 #include "quesail/catalog_filter.hpp"
 #include "duckdb_catalog.hpp"
 #include "table_design_internal.hpp"
@@ -652,6 +653,7 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
                 add("constraints", "约束");
             if (kind==DatabaseKind::ClickHouse) add("checks", "检查");
             if (isAnalyticalMySql(kind)) add("foreignKeys","外键");
+            if (supportsRelationalTablePartitions(kind)) add("partitions", "分区");
             if (kind==DatabaseKind::DuckDb || isDistributedPostgres(kind)) {
                 add("foreignKeys", "外键");
                 add("checks", "检查");

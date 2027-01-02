@@ -560,6 +560,10 @@ quesail_add_desktop_test(quesail-partition-phase4-tests quesail-partition-phase4
     SOURCES tests/partition_phase4_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-partition-phase5-tests quesail-partition-phase5
+    SOURCES tests/partition_phase5_test.cpp
+    TIMEOUT 60)
+
 quesail_add_core_test(quesail-dump-schema-rewrite-tests quesail-dump-schema-rewrite
     SOURCES tests/dump_schema_rewrite_test.cpp
     TIMEOUT 30)

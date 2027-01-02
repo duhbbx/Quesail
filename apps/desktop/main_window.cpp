@@ -1346,7 +1346,7 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                 showObjectProperties(id,node);return;
             }
             if (node.kind == "tablespace") { showObjectProperties(id, node); return; }
-            if (quesail::ui::isPartitionCatalogObjectKind(node.kind)) { if (definition) { quesail::ui::openPartitionOpsDialog(this, p, node, quesail::PartitionOpKind::Add, {}, [this, id] { auto f = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &e) { return e.id == id; }); return f == profiles_.cend() ? std::optional<quesail::ConnectionProfile>{} : std::optional<quesail::ConnectionProfile>{*f}; }, [this, id, node] { handleTableStructureSaved(id, node); }); return; } if (node.kind == "partitionFunction" || node.kind == "partitionScheme") { showObjectProperties(id, node); return; } node = quesail::ui::buildPartitionPreviewTableNode(p.driver, node); }
+            if (quesail::ui::isPartitionCatalogObjectKind(node.kind)) { if (definition) { openPartitionOpsPane(id, node, quesail::PartitionOpKind::Add); return; } if (node.kind == "partitionFunction" || node.kind == "partitionScheme") { showObjectProperties(id, node); return; } node = quesail::ui::buildPartitionPreviewTableNode(p.driver, node); }
             if (p.driver==quesail::DatabaseKind::Materialize && (node.kind=="streamSource" || node.kind=="streamSink")) {
                 if (node.kind=="streamSink" || definition) openSource(item,true);
                 else if (!service_.operationBusy()) createDataPane(p,node)->requestRefresh();
@@ -1469,9 +1469,7 @@ DataPane *MainWindow::createDataPane(const quesail::ConnectionProfile &p,
             [this, pane](const quesail::CatalogNode& table, quesail::CqlTableAction action) {
                 cqlTableDialog(pane->profileId, table, action);
             });
-    connect(pane, &DataPane::tablePropertiesRequested, this, [this, pane] {
-        showObjectProperties(pane->profileId, pane->tableNode());
-    });
+    connect(pane, &DataPane::tablePropertiesRequested, this, [this, pane] { showObjectProperties(pane->profileId, pane->tableNode()); }); connect(pane, &DataPane::managePartitionsRequested, this, [this, pane](const QString &part) { openPartitionOpsPane(pane->profileId, pane->tableNode(), quesail::PartitionOpKind::Add, part); });
     connect(pane, &DataPane::tableTaskRequested, this, [this, pane](quesail::TableAction task) {
         if (task == quesail::TableAction::GenerateData) openDataGenerator(pane->profileId, pane->tableNode()); else tableTaskDialog(pane->profileId, pane->tableNode(), task);
     });

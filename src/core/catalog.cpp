@@ -221,7 +221,7 @@ CatalogResult loadAnalyticalCatalog(Database &db, const ConnectionProfile &p, co
   if (parent.kind == "table" || parent.kind == "view" || parent.kind == "materializedView") {
     out.nodes << child(parent,"columns","字段");
     if (databend && parent.kind=="table") out.nodes << child(parent,"indexes","索引");
-    return out;
+    if (parent.kind=="table" && supportsRelationalTablePartitions(p.driver)) out.nodes << child(parent,"partitions","分区"); return out;
   }
   if (databend && parent.kind=="indexes") {
     auto table=parent;
@@ -1685,6 +1685,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   }
   if (p.driver == DatabaseKind::BigQuery || p.driver == DatabaseKind::NebulaGraph || p.driver == DatabaseKind::Nats || isHttpMetadataService(p.driver) || p.driver==DatabaseKind::Mqtt) return db.nativeCatalog(n,cancel);
   if (p.driver == DatabaseKind::Kafka) return loadKafkaCatalog(db, p, n, cancel);
+  if (CatalogResult partOut; tryLoadPartitionCatalogNode(db, p, n, cancel, partOut)) return partOut;
   if (p.driver == DatabaseKind::Neo4j || p.driver == DatabaseKind::Memgraph) return loadNeo4jCatalog(db, p, n, cancel);
   if (p.driver == DatabaseKind::IoTDb) return loadIoTDbCatalog(db,p,n,cancel);
   if (isCqlFamily(p.driver)) return loadCassandraCatalog(db,p,n,cancel);
@@ -1741,7 +1742,6 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
        n.kind=="table" || n.kind=="view" ||
        (p.driver==DatabaseKind::GBase8s && (n.kind=="materializedViews" || n.kind=="materializedView")))) return loadInformixObjects(db,p,n,cancel);
   CatalogResult out;
-  if (tryLoadPartitionCatalogNode(db, p, n, cancel, out)) return out;
   if (usesJdbcCatalog(p.driver) || (isManualJdbc(p.driver) && p.driver!=DatabaseKind::YashanDb) || p.driver==DatabaseKind::Access)
     return loadJdbcCatalog(db, p, n, cancel);
   auto literal = [&p](QString s) { return sqlLiteral(s, p); };

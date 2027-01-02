@@ -786,6 +786,8 @@
     "外键关联：%1": "Référence de clé étrangère : %1",
     "外键关联：%1 · 按住 Cmd/Ctrl 单击或右键可预览或跳转到关联行": "Référence de clé étrangère : %1 · Maintenez Cmd/Ctrl + clic ou faites un clic droit pour prévisualiser ou accéder à la ligne liée",
     "多值枚举匹配": "Correspondance multiple terms",
+    "多分区": "Multi-partitions",
+    "多分区 (%1)": "Partitions (%1)",
     "多字段全文检索": "Recherche multi-champs",
     "多字段子类型": "Sous-champs multiples",
     "多库批量查询": "Requête groupée multi-bases",

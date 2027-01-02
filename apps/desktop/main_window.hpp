@@ -21,6 +21,7 @@ namespace quesail::ui { class TaskCenter; class MainWindowUpdatesController; cla
 namespace quesail {
 enum class Db2MqtAction;
 enum class CqlTableAction;
+enum class PartitionOpKind;
 enum class DriverPackage;
 struct PiiMaskingConfig;
 struct TableCopySeed;
@@ -549,6 +550,7 @@ class MainWindow final : public QMainWindow {
     void tablespaceDialog(const QString &id, const quesail::CatalogNode &, quesail::TablespaceAction);
     void db2TableMoveDialog(const QString &id, const quesail::CatalogNode &);
     void db2MqtDialog(const QString &id, const quesail::CatalogNode &, quesail::Db2MqtAction);
+    void openPartitionOpsPane(const QString &profileId, const quesail::CatalogNode &node, quesail::PartitionOpKind initialOp, const QString &initialPartition = {});
     SqlServerIndexedViewPane *openSqlServerIndexedViewPane(const QString &id, const quesail::CatalogNode &,
                                                            bool existing, const QJsonObject &restore = {});
     bool bulkTableBusy_ = false;

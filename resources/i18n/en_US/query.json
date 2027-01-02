@@ -786,6 +786,8 @@
     "外键关联：%1": "Foreign Key Reference: %1",
     "外键关联：%1 · 按住 Cmd/Ctrl 单击或右键可预览或跳转到关联行": "Foreign Key Reference: %1 · Cmd/Ctrl+click or right-click to preview or jump to the referenced row",
     "多值枚举匹配": "Terms Value List Query",
+    "多分区": "Partitions",
+    "多分区 (%1)": "Partitions (%1)",
     "多字段全文检索": "Multi-Field Match Query",
     "多字段子类型": "Multi-Fields Mapping",
     "多库批量查询": "Multi-Database Batch Query",

@@ -26,7 +26,7 @@ bool isPostgresPartitionEngine(DatabaseKind d) {
 }
 
 bool isOracleOrDamengPartitionEngine(DatabaseKind d) {
-    return usesOracleSql(d) || d == DatabaseKind::Dameng;
+    return usesOracleSql(d) || d == DatabaseKind::Dameng || d == DatabaseKind::YashanDb;
 }
 
 void setErr(QString* out, const QString& msg) {
@@ -198,6 +198,9 @@ PartitionCapabilities partitionCapabilitiesFor(DatabaseKind driver) {
         caps.supportsSubpartitions = true;
         caps.requiresPartitionKeyInUniqueIndexes = true;
         caps.supportsPartitionComments = true;
+        caps.supportsMultiPartitionQuery = true;
+        caps.supportsBatchDrop = true;
+        caps.supportsSubpartitionQuery = true;
         caps.supportedStrategies = QVector<PartitionStrategy>{
             PartitionStrategy::Range, PartitionStrategy::RangeColumns,
             PartitionStrategy::List, PartitionStrategy::ListColumns,
@@ -207,10 +210,16 @@ PartitionCapabilities partitionCapabilitiesFor(DatabaseKind driver) {
         caps.supportedOps = QVector<PartitionOpKind>{
             PartitionOpKind::Add, PartitionOpKind::BatchAddByTime,
             PartitionOpKind::Drop, PartitionOpKind::Truncate,
+            PartitionOpKind::Split, PartitionOpKind::Merge,
             PartitionOpKind::Reorganize, PartitionOpKind::Coalesce,
             PartitionOpKind::Exchange, PartitionOpKind::Analyze,
-            PartitionOpKind::Rebuild, PartitionOpKind::Optimize
+            PartitionOpKind::Rebuild, PartitionOpKind::Check,
+            PartitionOpKind::RemovePartitioning
         };
+        if (driver != DatabaseKind::TiDB) {
+            caps.supportedOps.push_back(PartitionOpKind::Optimize);
+            caps.supportedOps.push_back(PartitionOpKind::Repair);
+        }
         return caps;
     }
     if (isGaussNativePartitionEngine(driver)) {
@@ -219,6 +228,8 @@ PartitionCapabilities partitionCapabilitiesFor(DatabaseKind driver) {
         caps.supportsDefaultPartition = true;
         caps.supportsInterval = true;
         caps.supportsUpdateGlobalIndexes = true;
+        caps.supportsBatchDrop = true;
+        caps.supportsSubpartitionQuery = true;
         caps.usesChildTablePartitions = false;
         caps.supportedStrategies = QVector<PartitionStrategy>{
             PartitionStrategy::Range, PartitionStrategy::Interval,
@@ -239,6 +250,8 @@ PartitionCapabilities partitionCapabilitiesFor(DatabaseKind driver) {
         caps.supportsDefaultPartition = true;
         caps.usesChildTablePartitions = true;
         caps.requiresPartitionKeyInUniqueIndexes = true;
+        caps.supportsBatchDrop = true;
+        caps.supportsSubpartitionQuery = true;
         caps.supportsDetachConcurrently =
             (driver == DatabaseKind::PostgreSQL || driver == DatabaseKind::CustomPostgres ||
              driver == DatabaseKind::PolarDbPostgres || driver == DatabaseKind::IvorySql);
@@ -249,6 +262,7 @@ PartitionCapabilities partitionCapabilitiesFor(DatabaseKind driver) {
         caps.supportedOps = QVector<PartitionOpKind>{
             PartitionOpKind::Add, PartitionOpKind::BatchAddByTime,
             PartitionOpKind::Drop, PartitionOpKind::Truncate,
+            PartitionOpKind::Split, PartitionOpKind::Merge,
             PartitionOpKind::Attach, PartitionOpKind::Detach,
             PartitionOpKind::Analyze, PartitionOpKind::MoveTablespace
         };
@@ -260,6 +274,8 @@ PartitionCapabilities partitionCapabilitiesFor(DatabaseKind driver) {
         caps.supportsDefaultPartition = true;
         caps.supportsInterval = true;
         caps.supportsUpdateGlobalIndexes = true;
+        caps.supportsBatchDrop = true;
+        caps.supportsSubpartitionQuery = true;
         caps.supportedStrategies = QVector<PartitionStrategy>{
             PartitionStrategy::Range, PartitionStrategy::List, PartitionStrategy::Hash,
             PartitionStrategy::Interval, PartitionStrategy::System, PartitionStrategy::Reference
@@ -293,6 +309,8 @@ PartitionCapabilities partitionCapabilitiesFor(DatabaseKind driver) {
         };
         return caps;
     }
+    if (populateOlapPartitionCapabilities(driver, caps))
+        return caps;
     return caps;
 }
 
@@ -394,6 +412,11 @@ QString partitionOpLabel(PartitionOpKind op) {
     case PartitionOpKind::Rebuild: return quesail::trText(QStringLiteral("重建分区"));
     case PartitionOpKind::Optimize: return quesail::trText(QStringLiteral("优化分区"));
     case PartitionOpKind::MoveTablespace: return quesail::trText(QStringLiteral("移动表空间"));
+    case PartitionOpKind::Check: return quesail::trText(QStringLiteral("检查分区"));
+    case PartitionOpKind::Repair: return quesail::trText(QStringLiteral("修复分区"));
+    case PartitionOpKind::RemovePartitioning: return quesail::trText(QStringLiteral("取消分区"));
+    case PartitionOpKind::Freeze: return quesail::trText(QStringLiteral("冻结快照"));
+    case PartitionOpKind::ModifyStorage: return quesail::trText(QStringLiteral("调整存储介质"));
     }
     return {};
 }
@@ -573,6 +596,10 @@ QStringList buildPartitionOpSql(DatabaseKind driver, const PartitionOpRequest& r
         ? qualifyTableName(driver, req.schema, req.tableName)
         : QString{};
 
+    QStringList olapSql;
+    if (buildOlapPartitionOpSql(driver, req, olapSql, errorOut))
+        return olapSql;
+
     if (isMySqlPartitionEngine(driver)) {
         switch (req.op) {
         case PartitionOpKind::Add: {
@@ -655,6 +682,26 @@ QStringList buildPartitionOpSql(DatabaseKind driver, const PartitionOpRequest& r
             }
             return QStringList{QStringLiteral("ALTER TABLE %1 OPTIMIZE PARTITION %2;")
                                    .arg(target, quoteIdentifier(req.partitionName.trimmed(), driver))};
+        case PartitionOpKind::Check:
+            if (!isValidIdent(req.partitionName)) {
+                setErr(errorOut, quesail::trText(QStringLiteral("请选择要检查的分区。")));
+                return {};
+            }
+            return QStringList{QStringLiteral("ALTER TABLE %1 CHECK PARTITION %2;")
+                                   .arg(target, quoteIdentifier(req.partitionName.trimmed(), driver))};
+        case PartitionOpKind::Repair:
+            if (!isValidIdent(req.partitionName)) {
+                setErr(errorOut, quesail::trText(QStringLiteral("请选择要修复的分区。")));
+                return {};
+            }
+            return QStringList{QStringLiteral("ALTER TABLE %1 REPAIR PARTITION %2;")
+                                   .arg(target, quoteIdentifier(req.partitionName.trimmed(), driver))};
+        case PartitionOpKind::RemovePartitioning:
+            return QStringList{QStringLiteral("ALTER TABLE %1 REMOVE PARTITIONING;").arg(target)};
+        case PartitionOpKind::Merge:
+            return buildSmartMySqlMergeSql(driver, req, errorOut);
+        case PartitionOpKind::Split:
+            return buildSmartMySqlSplitSql(driver, req, errorOut);
         default:
             setErr(errorOut, quesail::trText(QStringLiteral("MySQL 系列不支持该分区操作。")));
             return {};
@@ -830,6 +877,9 @@ QStringList buildPartitionOpSql(DatabaseKind driver, const PartitionOpRequest& r
             }
             return QStringList{QStringLiteral("ALTER TABLE %1 SET TABLESPACE %2;")
                                    .arg(childQual, quoteIdentifier(req.tablespace.trimmed(), driver))};
+        case PartitionOpKind::Split:
+        case PartitionOpKind::Merge:
+            return buildPgSplitOrMergeSql(driver, req, errorOut);
         default:
             setErr(errorOut, quesail::trText(QStringLiteral("PostgreSQL 系列不支持该分区操作。")));
             return {};
@@ -1057,18 +1107,48 @@ void applyPartitionScopeToDataPage(const ConnectionProfile& profile,
                                    const QString& sqlServerKeyCol,
                                    int partitionNumber,
                                    QString& fromClause,
-                                   QStringList& predicates) {
-    const QString pName = partitionName.trimmed();
-    if (pName.isEmpty())
+                                   QStringList& predicates,
+                                   bool isSubpartition,
+                                   const QStringList& partitionNames) {
+    QStringList names;
+    for (const QString& n : partitionNames)
+        if (!n.trimmed().isEmpty())
+            names.push_back(n.trimmed());
+    const QString pName = partitionName.trimmed().isEmpty() && !names.isEmpty() ? names.first() : partitionName.trimmed();
+    if (pName.isEmpty() && names.isEmpty())
         return;
     const DatabaseKind d = profile.driver;
-    if (isMySqlPartitionEngine(d) || isOracleOrDamengPartitionEngine(d) || isGaussNativePartitionEngine(d)) {
-        fromClause += QStringLiteral(" PARTITION (%1)").arg(quoteIdentifier(pName, d));
+    if (isMySqlPartitionEngine(d) || isDorisStarRocksPartitionEngine(d)) {
+        if (int(names.size()) > 1) {
+            QStringList qNames;
+            for (const QString& n : names)
+                qNames.push_back(quoteIdentifier(n, d));
+            fromClause += QStringLiteral(" PARTITION (%1)").arg(qNames.join(QStringLiteral(", ")));
+        } else {
+            fromClause += QStringLiteral(" PARTITION (%1)").arg(quoteIdentifier(pName, d));
+        }
+        return;
+    }
+    if (isOracleOrDamengPartitionEngine(d) || isGaussNativePartitionEngine(d)) {
+        const QString kw = isSubpartition ? QStringLiteral("SUBPARTITION") : QStringLiteral("PARTITION");
+        fromClause += QStringLiteral(" %1 (%2)").arg(kw, quoteIdentifier(pName, d));
         return;
     }
     if (isPostgresPartitionEngine(d)) {
         const QString sch = partitionSchema.trimmed().isEmpty() ? tableNode.schema : partitionSchema.trimmed();
         fromClause = QStringLiteral(" FROM ") + qualifyTableName(d, sch, pName);
+        return;
+    }
+    if (isClickHousePartitionEngine(d)) {
+        QString esc = pName;
+        esc.replace(QLatin1Char('\''), QStringLiteral("''"));
+        predicates.append(QStringLiteral("_partition_id = '%1'").arg(esc));
+        return;
+    }
+    if (isHiveLakehousePartitionEngine(d)) {
+        const QString where = parseHivePartitionSpecToWhere(d, pName);
+        if (!where.isEmpty())
+            predicates.append(where);
         return;
     }
     if (d == DatabaseKind::SQLServer && partitionNumber > 0 &&
@@ -1087,21 +1167,41 @@ QString buildPartitionDataPreviewSql(DatabaseKind driver,
                                      const QString& sqlServerPf,
                                      const QString& sqlServerKeyCol,
                                      int partitionNumber,
-                                     int limit) {
-    const QString pName = partitionName.trimmed();
+                                     int limit,
+                                     bool isSubpartition,
+                                     const QStringList& partitionNames) {
+    QStringList names;
+    for (const QString& n : partitionNames)
+        if (!n.trimmed().isEmpty())
+            names.push_back(n.trimmed());
+    const QString pName = partitionName.trimmed().isEmpty() && !names.isEmpty() ? names.first() : partitionName.trimmed();
     if (pName.isEmpty() || tableNode.object.trimmed().isEmpty())
         return {};
     const int capped = qBound(1, limit, 10000);
     const QString schema = tableNode.schema.isEmpty() ? tableNode.database : tableNode.schema;
     const QString qualTable = qualifyTableName(driver, schema, tableNode.object);
-    if (isMySqlPartitionEngine(driver) || isGaussNativePartitionEngine(driver)) {
+    if (isMySqlPartitionEngine(driver) || isDorisStarRocksPartitionEngine(driver)) {
+        QString partList = quoteIdentifier(pName, driver);
+        if (int(names.size()) > 1) {
+            QStringList qNames;
+            for (const QString& n : names)
+                qNames.push_back(quoteIdentifier(n, driver));
+            partList = qNames.join(QStringLiteral(", "));
+        }
         return QStringLiteral("SELECT * FROM %1 PARTITION (%2) LIMIT %3")
-            .arg(qualTable, quoteIdentifier(pName, driver))
+            .arg(qualTable, partList)
+            .arg(capped);
+    }
+    if (isGaussNativePartitionEngine(driver)) {
+        const QString kw = isSubpartition ? QStringLiteral("SUBPARTITION") : QStringLiteral("PARTITION");
+        return QStringLiteral("SELECT * FROM %1 %2 (%3) LIMIT %4")
+            .arg(qualTable, kw, quoteIdentifier(pName, driver))
             .arg(capped);
     }
     if (isOracleOrDamengPartitionEngine(driver)) {
-        return QStringLiteral("SELECT * FROM %1 PARTITION (%2) FETCH FIRST %3 ROWS ONLY")
-            .arg(qualTable, quoteIdentifier(pName, driver))
+        const QString kw = isSubpartition ? QStringLiteral("SUBPARTITION") : QStringLiteral("PARTITION");
+        return QStringLiteral("SELECT * FROM %1 %2 (%3) FETCH FIRST %4 ROWS ONLY")
+            .arg(qualTable, kw, quoteIdentifier(pName, driver))
             .arg(capped);
     }
     if (isPostgresPartitionEngine(driver)) {
@@ -1109,6 +1209,19 @@ QString buildPartitionDataPreviewSql(DatabaseKind driver,
         return QStringLiteral("SELECT * FROM %1 LIMIT %2")
             .arg(qualifyTableName(driver, sch, pName))
             .arg(capped);
+    }
+    if (isClickHousePartitionEngine(driver)) {
+        QString esc = pName;
+        esc.replace(QLatin1Char('\''), QStringLiteral("''"));
+        return QStringLiteral("SELECT * FROM %1 WHERE _partition_id = '%2' LIMIT %3")
+            .arg(qualTable, esc)
+            .arg(capped);
+    }
+    if (isHiveLakehousePartitionEngine(driver)) {
+        const QString where = parseHivePartitionSpecToWhere(driver, pName);
+        if (!where.isEmpty())
+            return QStringLiteral("SELECT * FROM %1 WHERE %2 LIMIT %3").arg(qualTable, where).arg(capped);
+        return QStringLiteral("SELECT * FROM %1 LIMIT %2").arg(qualTable).arg(capped);
     }
     if (driver == DatabaseKind::SQLServer && partitionNumber > 0 &&
         isValidIdent(sqlServerPf) && isValidIdent(sqlServerKeyCol)) {
