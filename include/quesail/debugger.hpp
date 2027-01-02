@@ -10,7 +10,8 @@
 
 namespace quesail {
 constexpr bool supportsMySqlTestCopy(DatabaseKind kind) {
-    return usesStandardMySqlDialect(kind) || kind == DatabaseKind::MariaDB;
+    return usesStandardMySqlDialect(kind) || kind == DatabaseKind::MariaDB ||
+           kind == DatabaseKind::PolarDbMySql || kind == DatabaseKind::GreatSql;
 }
 constexpr bool supportsSplFileTrace(DatabaseKind kind) {
     return kind == DatabaseKind::Informix || kind == DatabaseKind::GBase8s;

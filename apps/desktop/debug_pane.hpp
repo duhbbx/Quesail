@@ -7,15 +7,13 @@ class DebugController;
 class QTabWidget;
 class QTreeView;
 class QStandardItemModel;
-class QStandardItem;
 class QToolButton;
-class QLineEdit;
 class QPlainTextEdit;
 class QLabel;
 class QSplitter;
 class QComboBox;
-class QCheckBox;
-class QSpinBox;
+class QEvent;
+class QShowEvent;
 class DebugPane final : public QWidget {
     Q_OBJECT
   public:
@@ -26,14 +24,13 @@ class DebugPane final : public QWidget {
                   const quesail::SourceDefinition &);
     bool active() const;
     void stop();
-    void showAssistance();
     void activateMySqlTestCopy(quesail::ConnectionProfile);
     QJsonObject sessionState() const;
     void restoreState(const QJsonObject &);
-    void showGuide();
 
   protected:
     void showEvent(QShowEvent *) override;
+    void changeEvent(QEvent *) override;
 
   public:
   signals:
@@ -58,21 +55,24 @@ class DebugPane final : public QWidget {
     QVector<quesail::DebugBreakpoint> breakpoints_;
     QStringList watches_;
     QString runId_;
-    bool suppressAssistance_ = false, guideSeen_ = false, updating_ = false;
+    bool updating_ = false, autoStartOnReady_ = false, bannerIsError_ = false;
     int frame_ = 0;
     QSplitter *splitter_;
     QTabWidget *panels_;
+    QWidget *inlineBanner_ = nullptr;
     QToolButton *startButton_, *into_, *over_, *out_, *stop_, *check_,
         *collapse_, *mysqlCopyButton_;
-    QToolButton *outputButton_, *logButton_, *createLogButton_, *selectionButton_;
-    QToolButton *splStartButton_, *splStopButton_, *splCallButton_, *splOpenButton_;
-    QLabel *status_, *inlineError_, *capability_;
+    QToolButton *runAssistButton_, *outputButton_, *selectionButton_;
+    QToolButton *splStartButton_, *splStopButton_, *splCallButton_,
+        *splOpenButton_;
+    QToolButton *bannerRetryButton_ = nullptr, *bannerSwitchDbButton_ = nullptr,
+                *bannerCopyButton_ = nullptr;
+    QLabel *status_, *bannerLabel_;
     QStandardItemModel *variables_, *parameters_, *watchModel_, *stack_,
-        *bpModel_, *checks_, *trace_;
+        *bpModel_;
     QTreeView *watchView_, *stackView_, *bpView_;
     QPlainTextEdit *output_;
     QPlainTextEdit *splTraceOutput_;
-    QLineEdit *traceFilter_;
     QComboBox *keymap_;
     void inspect();
     void start();
@@ -84,17 +84,20 @@ class DebugPane final : public QWidget {
     void toggleBreakpoint(int, bool disable = false);
     void editBreakpoint(int);
     void sync();
-    void insertOutput(bool log);
-    void createLogTable();
-    void loadTrace();
+    void insertOutput();
     void insertSplTraceStart();
     void insertSplTraceSql(const QString &);
     void openSplTrace();
     void openCallQuery();
     void executePreview(const QString &, const QString &);
     void addWatch();
+    void showBanner(const QString &text, bool isError, bool showRetry,
+                    bool showSwitchDb, bool showCopy);
+    void hideBanner();
+    void applyThemeColors();
+    int sourceToCodeLineOffset() const;
+    bool viewingActiveRoutine() const;
     QString sourceKey() const;
-    QString traceSchema() const;
     QString sourceRoutine() const;
     QString sourceSchema() const;
     void updateKeymap();

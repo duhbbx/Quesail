@@ -6144,21 +6144,21 @@ void UiTest::debugGutterAndExecutionDoNotChangeSql() {
 }
 
 void UiTest::assistedDebuggerIsNonblockingAndRestoresOnlyDrafts() {
-    quesail::ConnectionProfile profile;profile.driver=quesail::DatabaseKind::MySQL;profile.name="Owned fixture";
+    quesail::ConnectionProfile mysql;mysql.driver=quesail::DatabaseKind::MySQL;mysql.name="Owned fixture";mysql.database="owned";
     quesail::CatalogNode node;node.kind="procedure";node.object=node.name="demo_debug";node.schema=node.database="owned";
-    SourcePane pane(profile,node,true);quesail::SourceDefinition definition;definition.exists=true;definition.node=node;definition.sql="CREATE PROCEDURE demo_debug(IN p_value INT) BEGIN SELECT p_value; END";pane.acceptDefinition(definition);pane.resize(1000,700);pane.show();
-    pane.startDebugger(profile);auto* notice=pane.findChild<QDialog*>("debugAssistanceDialog");QVERIFY(notice);QVERIFY(notice->isVisible());QVERIFY(!notice->isModal());auto* suppress=notice->findChild<QCheckBox*>();QVERIFY(suppress);QVERIFY(!suppress->isChecked());QVERIFY(!pane.debugging());
-    QApplication::processEvents();auto* continueButton=pane.findChild<QToolButton*>("debugContinue");QVERIFY(continueButton);QVERIFY(continueButton->isHidden());
-    auto* testCopy=notice->findChild<QToolButton*>("mysqlTestCopyRequested");
-    QVERIFY(testCopy);
-    QVERIFY(testCopy->isVisible());
-    QSignalSpy copyRequests(&pane, &SourcePane::mysqlTestCopyRequested);
-    suppress->setChecked(true);
-    testCopy->click();
-    QCOMPARE(copyRequests.size(), 1);
-    QVERIFY(!pane.debugging());
-    auto state=pane.sessionState();QVERIFY(state["debugger"].toObject()["suppressAssistance"].toBool());
-    SourcePane restored(profile,node,true);restored.restoreState(state);QVERIFY(!restored.debugging());QCOMPARE(restored.editor->toPlainText(),definition.sql);QVERIFY(!restored.dirty());QCOMPARE(restored.sessionState()["debugger"].toObject()["suppressAssistance"].toBool(),true);
+    SourcePane mysqlPane(mysql,node,true);quesail::SourceDefinition definition;definition.exists=true;definition.node=node;definition.sql="CREATE PROCEDURE demo_debug(IN p_value INT) BEGIN SELECT p_value; END";mysqlPane.acceptDefinition(definition);mysqlPane.resize(1000,700);mysqlPane.show();
+    QVERIFY(mysqlPane.findChild<QToolButton*>("debugSource")->isEnabled());
+    auto* gutter=mysqlPane.editor->findChild<QWidget*>("sqlLineNumbers");QVERIFY(gutter);QTest::mouseClick(gutter,Qt::LeftButton,Qt::NoModifier,QPoint(17,mysqlPane.editor->fontMetrics().height()/2+4));
+    QCOMPARE(mysqlPane.sessionState()["debugger"].toObject()["breakpoints"].toArray().size(),1);
+    mysqlPane.startDebugger(mysql);QVERIFY(!mysqlPane.findChild<QDialog*>("debugAssistanceDialog"));
+    QCOMPARE(mysqlPane.findChild<QTabWidget*>("sourceSections")->currentWidget(),mysqlPane.debugger);
+    auto* continueButton=mysqlPane.findChild<QToolButton*>("debugContinue");QVERIFY(continueButton && !continueButton->isHidden());
+    quesail::ConnectionProfile oceanBase=mysql;oceanBase.driver=quesail::DatabaseKind::OceanBase;
+    SourcePane pane(oceanBase,node,true);pane.acceptDefinition(definition);pane.resize(1000,700);pane.show();
+    pane.startDebugger(oceanBase);QVERIFY(!pane.findChild<QDialog*>("debugAssistanceDialog"));QVERIFY(!pane.debugging());
+    auto* banner=pane.findChild<QWidget*>("debugInlineBanner");QVERIFY(banner && banner->isVisible());
+    QVERIFY(pane.findChild<QToolButton*>("debugContinue")->isHidden());
+    auto state=pane.sessionState();SourcePane restored(oceanBase,node,true);restored.restoreState(state);QVERIFY(!restored.debugging());QCOMPARE(restored.editor->toPlainText(),definition.sql);QVERIFY(!restored.dirty());
 }
 
 void UiTest::debuggerPausedPresentationKeepsDefinition() {
@@ -6169,9 +6169,9 @@ void UiTest::debuggerPausedPresentationKeepsDefinition() {
     DebugSnapshot snapshot;snapshot.state=DebugState::Paused;snapshot.routine=node.object;snapshot.schema="public";snapshot.sourceKey="101";snapshot.line=5;snapshot.source="\nDECLARE\n v_total integer;\nBEGIN\n v_total := p_value + 1;\n RETURN v_total;\nEND;";
     DebugVariable value;value.name="v_total";value.type="integer";value.value="3";value.changed=true;snapshot.variables<<value;value.name="p_value";value.value="2";value.changed=false;value.parameter=true;snapshot.variables<<value;snapshot.frames.push_back({0,5,node.object,"public","101","p_value=2"});snapshot.frames.push_back({1,7,"run_report","public","102",{}});
     auto* controller=pane.debugger->findChild<DebugController*>();QVERIFY(controller);controller->snapshotReady(snapshot);auto* sections=pane.findChild<QTabWidget*>("sourceSections");sections->setCurrentWidget(pane.debugger);pane.resize(1180,820);pane.show();QTest::qWait(30);
-    QCOMPARE(pane.editor->toPlainText(),definition.sql);QVERIFY(!pane.dirty());auto* code=pane.findChild<SqlEditor*>("debugSourceEditor");QVERIFY(code);bool execution=false;for(const auto& mark:code->extraSelections())execution|=mark.cursor.blockNumber()==4 && mark.format.background().color()==QColor("#fff0a8");QVERIFY(execution);
+    QCOMPARE(pane.editor->toPlainText(),definition.sql);QVERIFY(!pane.dirty());auto* code=pane.findChild<SqlEditor*>("debugSourceEditor");QVERIFY(code);bool execution=false,sourceExecution=false;for(const auto& mark:code->extraSelections())execution|=mark.cursor.blockNumber()==4 && mark.format.background().color()==QColor("#fff0a8");for(const auto& mark:pane.editor->extraSelections())sourceExecution|=mark.cursor.blockNumber()==4 && mark.format.background().color()==QColor("#fff0a8");QVERIFY(execution && sourceExecution);
     auto* panels=pane.findChild<QTabWidget*>("debugPanels");auto* variables=qobject_cast<QTreeView*>(panels->widget(0));QVERIFY(variables);QCOMPARE(variables->model()->rowCount(),1);QCOMPARE(variables->model()->index(0,2).data().toString(),QString("3"));
-    auto* keymap=pane.findChild<QComboBox*>("debugKeymap");auto* guide=pane.findChild<QToolButton*>("debugGuide");QVERIFY(keymap);QVERIFY(guide);QTRY_VERIFY(!keymap->geometry().intersects(guide->geometry()));
+    auto* keymap=pane.findChild<QComboBox*>("debugKeymap");auto* togglePanels=pane.findChild<QToolButton*>("debugTogglePanels");QVERIFY(keymap && togglePanels);QTRY_VERIFY(!keymap->geometry().intersects(togglePanels->geometry()));
     auto image=qEnvironmentVariable("QUESAIL_DEBUGGER_PREVIEW");if(!image.isEmpty())QVERIFY(pane.grab().save(image));
 }
 
@@ -6201,7 +6201,7 @@ void UiTest::splTraceControlsKeepTheSavedRoutineSeparateFromTheDraft() {
     auto *stop = pane.findChild<QToolButton *>("debugSplTraceStop");
     QVERIFY(call && call->isEnabled());
     QVERIFY(stop && stop->isEnabled());
-    QVERIFY(pane.findChild<QToolButton *>("debugCreateLog")->isHidden());
+    QVERIFY(!pane.findChild<QToolButton *>("debugCreateLog"));
     QSignalSpy calls(&pane, &SourcePane::debugQueryRequested);
     call->click();
     QCOMPARE(calls.size(), 1);

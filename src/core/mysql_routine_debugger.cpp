@@ -154,7 +154,7 @@ class Instrumentation {
         for (const auto &st : model_.statements) {
             switch (st.kind) {
             case PointKind::RejectSessionVarSet:
-                reject(st.origin.begin, "调试器暂不支持写入会话变量");
+                reject(st.origin.begin, "调试器保留 @nd_dbg_* 会话变量前缀");
                 break;
             case PointKind::RejectInvalidReturn:
                 reject(st.origin.begin, "无法确定函数返回表达式");
@@ -165,13 +165,12 @@ class Instrumentation {
                 break;
             case PointKind::Sql: {
                 static const QRegularExpression allowed(
-                    "^\\s*(SELECT|INSERT|UPDATE|DELETE|WITH|REPLACE)\\b",
+                    "^\\s*(SELECT|INSERT|UPDATE|DELETE|WITH|REPLACE|DO|CALL)\\b",
                     QRegularExpression::CaseInsensitiveOption);
                 const auto statement = slice(st.origin);
                 if (!allowed.match(statement).hasMatch())
                     reject(st.origin.begin,
-                           "当前版本支持查询和常规 DML，事务控制、DDL、动态 SQL "
-                           "和子过程调用暂不支持");
+                           "当前版本支持查询、常规 DML 和子过程调用，事务控制、DDL 和动态 SQL 暂不支持");
                 static const QRegularExpression external(
                     "\\b(?:OUTFILE|DUMPFILE)\\b",
                     QRegularExpression::CaseInsensitiveOption);
@@ -464,6 +463,7 @@ struct MySqlRoutineDebugger::Impl {
             snapshot.variables << std::move(variable);
         }
         snapshot.line = where.line;
+        snapshot.frames = {{0, where.line, snapshot.routine, snapshot.schema, snapshot.sourceKey, {}}};
         snapshot.state = DebugState::Paused;
     }
 
@@ -539,20 +539,22 @@ DebugCapabilities MySqlRoutineDebugger::inspect(const CatalogNode &node,
     capabilities.backend = DebugBackend::MySqlTestCopy;
     const bool maria = d.profile.driver == DatabaseKind::MariaDB;
     const QString product = maria ? "MariaDB" : "MySQL";
+    if (d.profile.database.trimmed().isEmpty() && !node.database.trimmed().isEmpty())
+        d.profile.database = node.database.trimmed();
     capabilities.summary =
-        quesail::trText(QStringLiteral("%1 测试副本调试 · %2 / %3"))
+        quesail::trText(QStringLiteral("内置插桩调试 · %1 · %2 / %3"))
             .arg(product, d.profile.name, d.profile.database);
     const QSet<QString> systemDatabases = {"mysql", "sys", "information_schema",
                                            "performance_schema"};
     const bool eligible =
         !systemDatabases.contains(d.profile.database.toLower()) &&
-        isRoutineObject(node.kind) && (usesStandardMySqlDialect(d.profile.driver) || maria) &&
+        isRoutineObject(node.kind) && supportsMySqlTestCopy(d.profile.driver) &&
         !d.profile.database.trimmed().isEmpty() && !d.profile.readOnly &&
         !d.profile.http.enabled;
     capabilities.checks.push_back(
-        {"测试库连接",
-         eligible ? quesail::trText(QStringLiteral("例程将复制到所选测试库。"))
-                  : quesail::trText(QStringLiteral("请选择可写的 %1 测试库直连或 SSH 连接。")).arg(product),
+        {"调试连接",
+         eligible ? quesail::trText(QStringLiteral("将在独立事务中自动创建并清理临时调试对象。"))
+                  : quesail::trText(QStringLiteral("当前连接只读、为 HTTP 或位于系统库，请切换可写的 %1 连接/测试库。")).arg(product),
          {},
          eligible});
     if (!eligible)
@@ -622,13 +624,37 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
             d.snapshot.executableLines.insert(point.line);
         if (d.plan.parameters != start.mysqlArguments.size())
             fail("参数数目与源码不一致，请重新读取例程。");
-        for (const auto &b : d.breakpoints)
+        for (auto &b : d.breakpoints) {
+            if (!b.enabled || b.routine != d.snapshot.routine ||
+                b.schema != d.snapshot.schema)
+                continue;
+            const bool exact = std::any_of(
+                d.plan.points.cbegin(), d.plan.points.cend(),
+                [&](const auto &p) { return p.line == b.line; });
+            if (exact)
+                continue;
+            int snapped = -1;
+            for (const auto &p : d.plan.points) {
+                if (p.line >= b.line && (snapped < 0 || p.line < snapped))
+                    snapped = p.line;
+            }
+            b.line = snapped;
+        }
+        QSet<QString> seenSnapped;
+        QVector<DebugBreakpoint> deduped;
+        for (const auto &b : d.breakpoints) {
             if (b.enabled && b.routine == d.snapshot.routine &&
-                b.schema == d.snapshot.schema &&
-                std::none_of(d.plan.points.cbegin(), d.plan.points.cend(),
-                             [&](const auto &p) { return p.line == b.line; }))
-                fail(quesail::trText(QString("第 %1 行没有可暂停的语句。请移动或禁用该断点。"))
-                         .arg(b.line));
+                b.schema == d.snapshot.schema && b.line <= 0)
+                continue;
+            const QString key = QStringLiteral("%1:%2:%3:%4")
+                                    .arg(b.schema, b.routine, b.key)
+                                    .arg(b.line);
+            if (!seenSnapped.contains(key)) {
+                seenSnapped.insert(key);
+                deduped.push_back(b);
+            }
+        }
+        d.breakpoints = std::move(deduped);
 
         const auto mode = start.definition.sqlMode;
         if (!QRegularExpression("^[A-Z0-9_,]*$").match(mode).hasMatch())
@@ -719,11 +745,15 @@ DebugSnapshot MySqlRoutineDebugger::advance(DebugCommand command,
     auto &d = *impl_;
     if (d.snapshot.state != DebugState::Paused)
         fail("只有暂停中的测试副本可以继续。");
-    if (command != DebugCommand::Continue && command != DebugCommand::StepInto)
-        fail("测试副本支持继续和逐语句。");
+    if (command != DebugCommand::Continue &&
+        command != DebugCommand::StepInto &&
+        command != DebugCommand::StepOver)
+        fail("测试副本支持继续、逐过程和逐语句。");
     try {
         d.resume(cancel);
-        return d.wait(command == DebugCommand::StepInto, cancel);
+        return d.wait(command == DebugCommand::StepInto ||
+                          command == DebugCommand::StepOver,
+                      cancel);
     } catch (const std::exception &e) {
         return d.failure(QString::fromUtf8(e.what()));
     }

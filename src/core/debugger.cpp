@@ -245,6 +245,9 @@ DebugCapabilities debugCapabilities(K k, const QString &version) {
         c.summary = "使用 DBMS_OUTPUT.PUT_LINE 记录变量，通过 JDBC 查看同一次调用的输出和诊断消息。";
     } else if (k == K::Redshift) {
         c.summary = "跟踪函数调用的查询状态、耗时和错误；存储过程还可通过 RAISE NOTICE 查看变量。";
+    } else if (supportsMySqlTestCopy(k)) {
+        c.level = DebugLevel::Limited; c.backend = DebugBackend::MySqlTestCopy;
+        c.summary = QStringLiteral("内置自动插桩交互调试（独立事务执行，结束后自动回滚并清理临时对象）。");
     } else if (k == K::Trino) {
         c.summary = "使用当前编辑内容内联试跑 SQL 函数，查看返回值、错误及耗时。";
     } else
@@ -265,10 +268,7 @@ DebugCapabilities inspectDebugEnvironment(Database &db,
         "HTTP 隧道不能保持交互调试会话，请使用直连或 SSH。");
     add("允许执行例程", !p.readOnly,
         "只读连接禁止启动可能修改数据的例程调试。");
-    if (c.backend == DebugBackend::None) {
-        add("交互式调试接口", false, c.summary);
-        return c;
-    }
+    if (c.backend == DebugBackend::None) { add("交互式调试接口", false, c.summary); return c; }
     try {
         if (c.backend == DebugBackend::SqlServerExternal) {
             const auto edition = scalar(
@@ -1615,12 +1615,12 @@ DebugCapabilities DebugSession::inspect(const CatalogNode &n,
     auto &d = *impl_;
     if (d.attached)
         fail("已有活动调试会话");
-    if (mysqlTestCopy) {
+    auto local = debugCapabilities(d.profile.driver, d.profile.serverVersion);
+    if (mysqlTestCopy || local.backend == DebugBackend::MySqlTestCopy) {
         d.mysql = std::make_unique<MySqlRoutineDebugger>(d.profile, d.factory);
         return d.mysql->inspect(n, cancel);
     }
     d.mysql.reset();
-    auto local = debugCapabilities(d.profile.driver, d.profile.serverVersion);
     if (local.backend == DebugBackend::InterSystems) {
         if (!d.interSystems) d.interSystems=std::make_unique<InterSystemsDebugger>(d.profile,d.factory);
         return d.interSystems->inspect(n,cancel);
@@ -1634,10 +1634,7 @@ DebugCapabilities DebugSession::inspect(const CatalogNode &n,
         return d.dameng->inspect(n,cancel);
     }
     if (local.backend == DebugBackend::None) {
-        // L3 must not open a connection merely to rediscover a known
-        // limitation.
-        local.checks.push_back(
-            {"交互式调试接口", local.summary, {}, false, true});
+        local.checks.push_back({"交互式调试接口", local.summary, {}, false, true});
         d.capabilities = local;
         return local;
     }

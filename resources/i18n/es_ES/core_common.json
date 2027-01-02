@@ -4462,6 +4462,7 @@
     "内置函数": "Funciones integradas",
     "内置原生驱动已就绪": "Controlador nativo integrado listo",
     "内置模板数据库不能通过此入口删除。": "Las bases de datos de plantilla integradas no se pueden eliminar desde este punto de entrada.",
+    "内置自动插桩交互调试（独立事务执行，结束后自动回滚并清理临时对象）。": "Depuración interactiva integrada mediante instrumentación automática (se ejecuta en una transacción aislada, revierte y limpia los objetos temporales automáticamente al finalizar).",
     "内置调试目录不唯一。": "El catálogo de depuración integrado no es único.",
     "内置驱动已就绪": "Controlador integrado listo",
     "内部": "Interno",

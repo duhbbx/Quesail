@@ -507,7 +507,7 @@ private slots:
             auto testProfile = p_;
             testProfile.database = "quesail_debug_target";
             DebugSession session(testProfile);
-            QVERIFY(!session.inspect(node, token).ready);
+            QVERIFY(session.inspect(node, token).ready);
             const auto checked = session.inspect(node, token, true);
             for (const auto &item : checked.checks)
                 if (item.required && !item.passed)

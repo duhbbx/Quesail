@@ -105,7 +105,7 @@ struct ApplicationSettingsEditor::State {
   QWidget *aiPage = nullptr, *mcpPage = nullptr;
   std::function<bool()> saveAi, saveMcp;
   int aiVersion = -1, mcpVersion = -1;
-  bool aiVisited = false, mcpVisited = false, replayGuide = false;
+  bool aiVisited = false, mcpVisited = false;
   QTimer debounce;
   quint64 generation = 0;
   std::shared_ptr<std::atomic_bool> cancel;
@@ -502,13 +502,6 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   debugKeymap->addItems({"VS Code（F5 / F10 / F11）", "传统 IDE（F9 / F8 / F7）"});
   debugKeymap->setCurrentIndex(QSettings().value("debugger/keymap",0).toInt()==1?1:0);
   editor->addRow("数据库调试快捷键",debugKeymap);
-  auto *replayDebugGuide = new quesail::ui::PushButton("下次打开调试时重播三步引导");
-  replayDebugGuide->setObjectName("settingsReplayDebugGuide");
-  editor->addRow("调试引导", replayDebugGuide);
-  QObject::connect(replayDebugGuide, &QPushButton::clicked, &dialog, [&state, replayDebugGuide] {
-    state.replayGuide = true;
-    replayDebugGuide->setText("将在下次打开调试时显示");
-  });
   auto *query = formPage();
   query->section("新查询默认值");
   auto *rowLimit = new quesail::ui::Select;
@@ -1331,8 +1324,6 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       state.lastPreviewUiFontSize = qBound(10, settings.uiFontSize, 20);
       state.savedControls = snapshot();
       QSettings().setValue("debugger/keymap", debugKeymap->currentIndex());
-      if (state.replayGuide)
-        QSettings().setValue("debugger/replayGuide", true);
       if (state.applySettings)
         state.applySettings(state.settings);
       else
@@ -1357,9 +1348,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
     applyFeedbackTimer->stop();
     applyFeedback->clear();
     applyFeedback->setVisible(false);
-    state.replayGuide = false;
     formatPanel->loadFromSettings(state.settings);
-    replayDebugGuide->setText("下次打开调试时重播三步引导");
     previewSource->setCurrentIndex(state.sample ? 0 : 1);
     state.committedThemeMode = state.settings.themeMode;
     state.committedUiLanguage = state.settings.uiLanguage;

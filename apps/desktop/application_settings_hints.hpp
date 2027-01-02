@@ -93,7 +93,6 @@ inline void applyApplicationSettingsTooltips(QDialog &dialog) {
         {QStringLiteral("settingsCompletionTriggerDelayMs"), QStringLiteral("停止输入后等待指定毫秒数再弹出补全列表（0 表示立即弹出）。")},
         {QStringLiteral("settingsHoverDdlPreview"), QStringLiteral("鼠标悬停在表、视图、字段或函数名上时显示注释与字段结构预览卡片。")},
         {QStringLiteral("settingsDebugKeymap"), QStringLiteral("选择存储过程与函数调试器使用的单步、断点快捷键方案。")},
-        {QStringLiteral("settingsReplayDebugGuide"), QStringLiteral("重置引导状态，在下次进入调试器时重新展示三步操作提示。")},
         // 查询与结果
         {QStringLiteral("settingsQueryRowLimit"), QStringLiteral("设置新建查询页默认缓存的结果集最大行数，防止超大结果占用过多内存。")},
         {QStringLiteral("settingsDamengVarcharUnit"), QStringLiteral("控制达梦建表或迁移时 VARCHAR 字段长度单位使用自动保持、CHAR 或 BYTE。")},

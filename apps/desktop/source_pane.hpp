@@ -36,6 +36,8 @@ public:
     void startDebugger(const quesail::ConnectionProfile&);
     bool debugging()const;
     bool canTrialTrinoDraft() const;
+    void setPendingDebugAfterSave(bool pending) { pendingDebugAfterSave_ = pending; }
+    bool pendingDebugAfterSave() const { return pendingDebugAfterSave_; }
     QLineEdit* name;
     QToolButton *save,*reload,*stop,*copy,*run,*compile,*properties;
     QToolButton *saveLocal = nullptr;
@@ -109,7 +111,7 @@ private:
     quesail::DatabaseKind syntaxDriver_ = quesail::DatabaseKind::Unknown;
     bool outlineBeforeSplit_ = false;
     bool packageBodyNameEditable_ = false;
-    bool serviceBusy_=false, parameterMetadataLoaded_=false, triggerToggleBusy_=false;
+    bool serviceBusy_=false, parameterMetadataLoaded_=false, triggerToggleBusy_=false, pendingDebugAfterSave_=false;
     const EditorSqlTools *sqlTools_ = nullptr;
     void refreshModifiedLineHighlights();
     void toggleTrigger(bool enable);

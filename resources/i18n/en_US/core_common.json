@@ -4462,6 +4462,7 @@
     "内置函数": "Built-in Functions",
     "内置原生驱动已就绪": "Built-in native driver ready",
     "内置模板数据库不能通过此入口删除。": "Built-in template databases cannot be deleted from this entry point.",
+    "内置自动插桩交互调试（独立事务执行，结束后自动回滚并清理临时对象）。": "Built-in automatic instrumentation debugging (runs in an isolated transaction, automatically rolls back and cleans up temporary objects on exit).",
     "内置调试目录不唯一。": "The built-in debug catalog is not unique.",
     "内置驱动已就绪": "Built-in driver ready",
     "内部": "Internal",

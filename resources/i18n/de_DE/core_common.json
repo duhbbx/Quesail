@@ -4462,6 +4462,7 @@
     "内置函数": "Integrierte Funktionen",
     "内置原生驱动已就绪": "Integrierter nativer Treiber bereit",
     "内置模板数据库不能通过此入口删除。": "Integrierte Vorlagendatenbanken können über diesen Einstiegspunkt nicht gelöscht werden.",
+    "内置自动插桩交互调试（独立事务执行，结束后自动回滚并清理临时对象）。": "Integriertes interaktives Debugging per automatischer Instrumentierung (läuft in einer isolierten Transaktion, rollt automatisch zurück und bereinigt temporäre Objekte).",
     "内置调试目录不唯一。": "Der integrierte Debug-Katalog ist nicht eindeutig.",
     "内置驱动已就绪": "Integrierter Treiber bereit",
     "内部": "Intern",

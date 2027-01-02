@@ -4462,6 +4462,7 @@
     "内置函数": "Fonctions intégrées",
     "内置原生驱动已就绪": "Pilote natif intégré prêt",
     "内置模板数据库不能通过此入口删除。": "Les bases de données modèles intégrées ne peuvent pas être supprimées depuis cette entrée.",
+    "内置自动插桩交互调试（独立事务执行，结束后自动回滚并清理临时对象）。": "Débogage interactif intégré par instrumentation automatique (exécuté dans une transaction isolée, annulé et nettoyé automatiquement à la fin).",
     "内置调试目录不唯一。": "Le catalogue de débogage intégré n'est pas unique.",
     "内置驱动已就绪": "Pilote intégré prêt",
     "内部": "Interne",

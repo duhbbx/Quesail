@@ -533,8 +533,15 @@ class DebuggerTest : public QObject {
         QVERIFY(calls.contains("ROLLBACK"));
     }
     void capabilityTiers() {
-        QCOMPARE(debugCapabilities(DatabaseKind::MySQL).level,
-                 DebugLevel::Assisted);
+        for (const auto kind : {DatabaseKind::MySQL, DatabaseKind::MariaDB,
+                                DatabaseKind::PolarDbMySql, DatabaseKind::GreatSql}) {
+            QCOMPARE(debugCapabilities(kind).level, DebugLevel::Limited);
+            QCOMPARE(debugCapabilities(kind).backend, DebugBackend::MySqlTestCopy);
+        }
+        for (const auto kind : {DatabaseKind::TiDB, DatabaseKind::OceanBase}) {
+            QCOMPARE(debugCapabilities(kind).level, DebugLevel::Assisted);
+            QCOMPARE(debugCapabilities(kind).backend, DebugBackend::None);
+        }
         QCOMPARE(debugCapabilities(DatabaseKind::SQLServer,
                                    "Microsoft Azure SQL Database")
                      .backend,
@@ -548,6 +555,138 @@ class DebuggerTest : public QObject {
         QCOMPARE(debugCapabilities(DatabaseKind::OpenGauss).backend,
                  DebugBackend::OpenGauss);
         QVERIFY(!debugCapabilities(DatabaseKind::OceanBaseOracle).ready);
+    }
+    void mysqlDefaultInspectFallsBackToNodeDatabaseAndSupportsExpandedRoutineSyntax() {
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::MySQL;
+        // Empty profile.database should fall back to node.database automatically.
+        QStringList calls;
+        std::mutex mutex;
+        DebugSession session(profile, [&](const auto&) { return std::make_unique<MySqlDebugDatabase>(calls, mutex, false); });
+        CatalogNode node;
+        node.kind = "procedure";
+        node.object = "expanded_demo";
+        node.database = "debug_test";
+        node.schema = "debug_test";
+        const auto cancel = cancellation();
+        // Default inspect (without mysqlTestCopy=true) routes directly to MySQL instrumentation.
+        const auto caps = session.inspect(node, cancel);
+        QCOMPARE(caps.backend, DebugBackend::MySqlTestCopy);
+        QVERIFY(caps.ready);
+
+        // Routine with cursor, single-statement NOT FOUND handler, SELECT INTO, @user_var, CALL helper.
+        DebugStart start;
+        start.definition.exists = true;
+        start.definition.node = node;
+        start.definition.sql =
+            "CREATE PROCEDURE expanded_demo()\n"
+            "BEGIN\n"
+            "  DECLARE v_done INT DEFAULT 0;\n"
+            "  DECLARE v_id INT DEFAULT 0;\n"
+            "  DECLARE cur CURSOR FOR SELECT id FROM items;\n"
+            "  DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = 1;\n"
+            "  SET @user_flag = 1;\n"
+            "  SELECT COUNT(*) INTO v_id FROM items;\n"
+            "  OPEN cur;\n"
+            "  FETCH cur INTO v_id;\n"
+            "  CLOSE cur;\n"
+            "  CALL helper_proc(v_id);\n"
+            "END";
+        // Breakpoint on non-executable DECLARE line (line 3) should snap forward instead of failing launch.
+        DebugBreakpoint bp;
+        bp.routine = node.object;
+        bp.schema = node.schema;
+        bp.line = 3;
+        const auto res = session.start(start, {bp}, {}, cancel, cancellation());
+        QVERIFY2(res.state == DebugState::Finished, qPrintable(res.error));
+        QCOMPARE(calls.filter(QRegularExpression("^CREATE PROCEDURE .+_copy")).size(), 1);
+
+        // Writing debugger-reserved @nd_dbg_* session variable must be rejected.
+        QVERIFY(session.inspect(node, cancel).ready);
+        start.definition.sql =
+            "CREATE PROCEDURE expanded_demo()\n"
+            "BEGIN\n"
+            "  SET @nd_dbg_return = 1;\n"
+            "END";
+        const auto rejected = session.start(start, {}, {}, cancel, cancellation());
+        QCOMPARE(rejected.state, DebugState::Error);
+        QVERIFY(rejected.error.contains(QStringLiteral("@nd_dbg_")));
+    }
+    void mysqlStepOverAndFramesOnPause() {
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::MySQL;
+        profile.database = "debug_test";
+        QStringList calls;
+        std::mutex mutex;
+        struct SteppingDb final : Database {
+            QStringList &calls_;
+            std::mutex &mutex_;
+            std::atomic<int> &event_;
+            explicit SteppingDb(QStringList &c, std::mutex &m, std::atomic<int> &e)
+                : calls_(c), mutex_(m), event_(e) {}
+            QueryResult execute(const QString &sql, QueryLimits, const Cancellation &cancel) override {
+                {
+                    std::lock_guard lock(mutex_);
+                    calls_ << sql;
+                }
+                if (sql == "SELECT DATABASE(), @@server_uuid") return rows({{"debug_test", "fixture-uuid"}});
+                if (sql == "SELECT CONNECTION_ID(), @@server_uuid") return rows({{101, "fixture-uuid"}});
+                if (sql.startsWith("CALL ")) {
+                    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                    while (!cancel->load() && event_.load() < 3 && std::chrono::steady_clock::now() < until)
+                        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    return {};
+                }
+                if (sql.startsWith("SELECT event_id, point, payload")) {
+                    const int cur = event_.load();
+                    if (cur == 0) {
+                        event_.store(1);
+                        return rows({{1, 1, QByteArray("[[\"MQ==\",0]]")}});
+                    }
+                    if (cur == 1)
+                        return rows({{1, 1, QByteArray("[[\"MQ==\",0]]")}});
+                    return rows({{2, 2, QByteArray("[[\"Mg==\",0]]")}});
+                }
+                if (sql.startsWith("UPDATE ") && sql.contains("acknowledged=1")) {
+                    event_.store(2);
+                }
+                if (sql.startsWith("UPDATE ") && sql.contains("stopped=1")) {
+                    event_.store(3);
+                }
+                return {};
+            }
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return "8.4.7"; }
+        };
+        std::atomic<int> event{0};
+        DebugSession session(profile, [&](const auto &) { return std::make_unique<SteppingDb>(calls, mutex, event); });
+        CatalogNode node;
+        node.kind = "procedure";
+        node.object = "step_demo";
+        node.database = "debug_test";
+        node.schema = "debug_test";
+        const auto cancel = cancellation();
+        QVERIFY(session.inspect(node, cancel).ready);
+        DebugStart start;
+        start.definition.exists = true;
+        start.definition.node = node;
+        start.definition.sql =
+            "CREATE PROCEDURE step_demo(IN p INT)\n"
+            "BEGIN\n"
+            "  SET p = p + 1;\n"
+            "  SET p = p + 2;\n"
+            "END";
+        start.mysqlArguments << 1;
+        const auto paused1 = session.start(start, {}, {}, cancel, cancellation());
+        QVERIFY2(paused1.state == DebugState::Paused, qPrintable(paused1.error));
+        QCOMPARE(paused1.frames.size(), 1);
+        QCOMPARE(paused1.frames.front().routine, QString("step_demo"));
+        QCOMPARE(paused1.frames.front().line, 3);
+        const auto paused2 = session.advance(DebugCommand::StepOver, cancel);
+        QVERIFY2(paused2.state == DebugState::Paused, qPrintable(paused2.error));
+        QCOMPARE(paused2.frames.size(), 1);
+        QCOMPARE(paused2.frames.front().line, 4);
+        session.stop();
     }
     void yashanUsesNativeJdbcStartAndStepWithScopedBreakpoints() {
         ConnectionProfile profile;

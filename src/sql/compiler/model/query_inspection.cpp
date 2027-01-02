@@ -607,8 +607,17 @@ MysqlDebugRoutinePlan extractMysqlDebugRoutinePlan(
     switch (node.kind) {
     case ProceduralKind::Block:
     case ProceduralKind::Declare:
+    case ProceduralKind::CursorDeclare:
+    case ProceduralKind::MySqlCondition:
     case ProceduralKind::CaseWhen:
       break;
+    case ProceduralKind::MySqlHandler:
+      for (const auto child : node.children) {
+        if (m.nodes.at(child).syntax.kind == ProceduralKind::Block) {
+          self(self, child, false);
+        }
+      }
+      return;
     case ProceduralKind::If:
       if (!branch) emitPoint(PointKind::Normal, node, true);
       break;
@@ -617,20 +626,54 @@ MysqlDebugRoutinePlan extractMysqlDebugRoutinePlan(
     case ProceduralKind::Repeat:
     case ProceduralKind::Loop:
     case ProceduralKind::Assign:
+    case ProceduralKind::CursorOpen:
+    case ProceduralKind::CursorFetch:
+    case ProceduralKind::CursorClose:
     case ProceduralKind::Exit:
     case ProceduralKind::Continue:
     case ProceduralKind::MySqlSignal:
       emitPoint(PointKind::Normal, node, true);
       break;
-    case ProceduralKind::MySqlSetAssignments:
-      if (std::any_of(node.children.begin(), node.children.end(), [&](auto child) {
-            return m.nodes.at(child).syntax.kind != ProceduralKind::Assign;
-          })) {
+    case ProceduralKind::MySqlSessionAssignment: {
+      if (node.origin.begin < node.origin.end && node.origin.end <= source.size()) {
+        std::string lower(source.substr(node.origin.begin, node.origin.end - node.origin.begin));
+        std::transform(lower.begin(), lower.end(), lower.begin(),
+                       [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+        if (lower.find("@nd_dbg_") != std::string::npos) {
+          emitPoint(PointKind::RejectSessionVarSet, node, false);
+          return;
+        }
+      }
+      emitPoint(PointKind::Normal, node, true);
+      return;
+    }
+    case ProceduralKind::MySqlSetAssignments: {
+      bool usesInternalDebugVar = false;
+      bool hasSessionVar = false;
+      for (const auto child : node.children) {
+        const auto kind = m.nodes.at(child).syntax.kind;
+        if (kind == ProceduralKind::MySqlSessionAssignment) {
+          hasSessionVar = true;
+        } else if (kind != ProceduralKind::Assign) {
+          emitPoint(PointKind::RejectSessionVarSet, node, false);
+          return;
+        }
+      }
+      if (hasSessionVar && node.origin.begin < node.origin.end && node.origin.end <= source.size()) {
+        std::string lower(source.substr(node.origin.begin, node.origin.end - node.origin.begin));
+        std::transform(lower.begin(), lower.end(), lower.begin(),
+                       [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+        if (lower.find("@nd_dbg_") != std::string::npos) {
+          usesInternalDebugVar = true;
+        }
+      }
+      if (usesInternalDebugVar) {
         emitPoint(PointKind::RejectSessionVarSet, node, false);
         return;
       }
       emitPoint(PointKind::Normal, node, true);
       return;
+    }
     case ProceduralKind::Return:
       if (!d.function || node.expression.end <= node.expression.begin) {
         emitPoint(PointKind::RejectInvalidReturn, node, false);

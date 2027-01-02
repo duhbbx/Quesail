@@ -740,6 +740,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
             sourcePane_.clear();
             refreshWorkspaceActivity();
             if (!result.error.isEmpty() || result.cancelled) {
+                pane->setPendingDebugAfterSave(false);
                 // New packages are submitted as CREATE. Retrying cannot replace
                 // an object even when the first outcome was uncertain.
                 pane->needsReload |= result.partial &&

@@ -2805,16 +2805,15 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
   }
   if (debugAssistance_) {
     using Icon = quesail::ui::QuickActionIcon;
-    const QStringList labels{"插入调试 SELECT / 输出", "创建调试日志表", "插入日志写入", "分段执行选区"};
-    const Icon icons[]{Icon::Debug, Icon::NewTable, Icon::Edit, Icon::Run};
     menu.addSeparator();
     if (splTraceAssistance_ || jdbcTraceAssistance_) {
       quesail::ui::addIconAction(menu, Icon::Debug, splTraceAssistance_ ? "插入 SPL 变量追踪" : "插入变量输出", this,
                                 [this] { emit debugAssistRequested(0); });
     } else {
-      for (int action = 0; action < labels.size(); ++action)
-        quesail::ui::addIconAction(menu, icons[action], labels[action], this,
-                                  [this, action] { emit debugAssistRequested(action); });
+      quesail::ui::addIconAction(menu, Icon::Debug, "插入调试输出", this,
+                                [this] { emit debugAssistRequested(0); });
+      quesail::ui::addIconAction(menu, Icon::Run, "分段执行选区", this,
+                                [this] { emit debugAssistRequested(3); });
     }
   }
   menu.execAt(event->globalPos(),this);

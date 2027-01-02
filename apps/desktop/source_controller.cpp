@@ -133,6 +133,14 @@ SourcePane *MainWindow::createSourcePane(const quesail::ConnectionProfile &profi
     });
     connect(pane, &SourcePane::debugRequested, this, [this, pane] {
         if (pane->debugging()) return;
+        if (pane->dirty() && !pane->canTrialTrinoDraft()) {
+            if (quesail::ui::MessageDialog::question(this, quesail::trText(QStringLiteral("保存并调试")),
+                    quesail::trText(QStringLiteral("当前定义有未保存修改，是否先保存再立即启动调试？")),
+                    QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Yes) != QMessageBox::Yes) return;
+            pane->setPendingDebugAfterSave(true);
+            saveSource(pane);
+            return;
+        }
         if (quesail::isGenericJdbc(pane->profile.driver) && quesail::genericJdbcPostgresObject(pane->node)) {
             callSource(pane,true);
             return;
@@ -254,56 +262,47 @@ void MainWindow::restoreSourceTab(const quesail::ConnectionProfile &profile, con
 }
 
 void MainWindow::chooseMySqlDebugCopy(SourcePane *pane) {
-    if (!pane || !pane->debugger || pane->debugging() || !pane->loaded || pane->dirty())
-        return;
+    if (!pane || !pane->debugger || pane->debugging() || !pane->loaded || pane->dirty()) return;
     quesail::ui::Dialog dialog(this);
-    dialog.setWindowTitle("选择测试库");
+    dialog.setWindowTitle("切换调试库");
     auto *form = new QFormLayout(&dialog);
     auto *profile = new quesail::ui::Select;
     auto *database = new quesail::ui::TextInput;
-    profile->addItem("请选择测试连接");
-    for (const auto &p : profiles_)
-        if (p.driver == pane->profile.driver && !p.readOnly && !p.http.enabled)
-            profile->addItem(quesail::ui::connectionListIcon(p.driver),
-                             p.name + " · " + p.host + ":" + QString::number(p.port), p.id);
-    form->addRow("测试连接", profile);
+    int defaultIndex = 0;
+    for (const auto &p : profiles_) {
+        if (p.driver != pane->profile.driver || p.readOnly || p.http.enabled) continue;
+        if (p.id == pane->profileId) defaultIndex = profile->count();
+        profile->addItem(quesail::ui::connectionListIcon(p.driver), p.name + " · " + p.host + ":" + QString::number(p.port), p.id);
+    }
+    if (profile->count() == 0) {
+        showError("无可用连接", "请先配置可写的同类型直连或 SSH 连接。");
+        return;
+    }
+    profile->setCurrentIndex(defaultIndex);
+    form->addRow("调试连接", profile);
     database->setMaxLength(64);
     database->setPlaceholderText("已有的测试数据库名称");
-    form->addRow("测试数据库", database);
-    auto *help = new QLabel("请选择测试环境。副本会执行例程中的 SQL，并使用测试库中的对象。"
-                            "非事务表写入和触发器外部副作用无法通过回滚撤销。");
+    const QString initialDb = pane->database.isEmpty() ? pane->profile.database : pane->database;
+    database->setText(initialDb);
+    form->addRow("调试数据库", database);
+    auto *help = new QLabel("临时调试对象在独立事务中运行，结束或停止后自动回滚并清理。");
     help->setWordWrap(true);
     form->addRow(help);
-    auto *confirmed = new quesail::ui::CheckBox("我确认这是可以写入的测试环境");
-    form->addRow(confirmed);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     auto *check = buttons->button(QDialogButtonBox::Ok);
-    check->setText("检查测试库");
-    auto update = [=] {
-        check->setEnabled(profile->currentIndex() > 0 && !database->text().trimmed().isEmpty() &&
-                          confirmed->isChecked());
-    };
-    connect(profile, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, [this, profile, database, confirmed, update](int) {
+    check->setText("切换并调试");
+    auto update = [=] { check->setEnabled(profile->currentIndex() >= 0 && !database->text().trimmed().isEmpty()); };
+    connect(profile, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, [this, profile, database, update](int) {
         const auto id = profile->currentData().toString();
-        for (const auto &p : profiles_)
-            if (p.id == id) {
-                database->setText(p.database);
-                break;
-            }
-        confirmed->setChecked(false);
+        for (const auto &p : profiles_) if (p.id == id) { database->setText(p.database); break; }
         update();
     });
-    connect(database, &QLineEdit::textChanged, &dialog, [=] {
-        confirmed->setChecked(false);
-        update();
-    });
-    connect(confirmed, &QCheckBox::toggled, &dialog, update);
+    connect(database, &QLineEdit::textChanged, &dialog, [=] { update(); });
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     form->addRow(buttons);
     update();
-    if (dialog.exec() != QDialog::Accepted)
-        return;
+    if (dialog.exec() != QDialog::Accepted) return;
     quesail::CatalogNode testDatabase;
     testDatabase.kind = "database";
     testDatabase.name = testDatabase.database = database->text().trimmed();
@@ -398,8 +397,7 @@ void MainWindow::loadSource(SourcePane* pane) {
     pane->message->setText("正在读取完整定义和参数…");
 }
 void MainWindow::saveSource(SourcePane* pane) {
-    if (service_.busy() || workspaceCloseFlow_ || sourceWorkspace(pane)->property("closingWorkspace").toBool() || !pane->loaded || pane->needsReload)
-        return;
+    if (service_.busy() || workspaceCloseFlow_ || sourceWorkspace(pane)->property("closingWorkspace").toBool() || !pane->loaded || pane->needsReload) { pane->setPendingDebugAfterSave(false); return; }
     if (auto *split = dynamic_cast<PackageSplitPane *>(sourceWorkspace(pane))) {
         const auto specName = split->spec->name->text().trimmed();
         const auto bodyName = split->body->name->text().trimmed();
@@ -418,6 +416,9 @@ void MainWindow::saveSource(SourcePane* pane) {
         return;
     }
     const QPointer<SourcePane> guarded(pane);
+    const auto clearPendingDebug = qScopeGuard([guarded] {
+        if (guarded && !guarded->saving) guarded->setPendingDebugAfterSave(false);
+    });
     const bool replacesGreatSql = pane->profile.driver == quesail::DatabaseKind::GreatSql &&
         QVersionNumber::fromString(pane->profile.serverVersion) >= QVersionNumber(8,0,32);
     if (pane->baseline.exists && !replacesGreatSql && (quesail::isMySqlFamily(pane->profile.driver) || quesail::routineSqlKind(pane->profile.driver)==quesail::DatabaseKind::MySQL) && (quesail::isRoutineObject(node.kind) || node.kind=="trigger") &&
@@ -437,8 +438,7 @@ void MainWindow::saveSource(SourcePane* pane) {
     if (!guarded) return;
     const auto target = databaseToolProfile(pane->profileId, node);
     if (!target || !guarded || sourceWorkspace(pane)->property("closingWorkspace").toBool() ||
-        !service_.saveSource(*target, pane->baseline, node, pane->saveableSourceSql(), false, pane->requestId))
-        return;
+        !service_.saveSource(*target, pane->baseline, node, pane->saveableSourceSql(), false, pane->requestId)) { if (guarded) pane->setPendingDebugAfterSave(false); return; }
     pane->profile = *target;
     pane->saving = true;
     pane->loading = false;
