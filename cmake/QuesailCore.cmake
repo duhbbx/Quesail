@@ -152,6 +152,7 @@ set(quesail_core_sources
     src/core/intersystems_debugger.cpp
     src/core/mysql_accounts.cpp
     src/core/mysql_routine_debugger.cpp
+    src/core/debug_input_suggester.cpp
     src/core/object_dependencies.cpp
     src/core/object_dependency_filters.cpp
     src/core/navigation_menu_spec.cpp

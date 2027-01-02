@@ -417,6 +417,7 @@ set(quesail_desktop_library_sources
     apps/desktop/debug_controller.cpp
     apps/desktop/debug_pane.cpp
     apps/desktop/debug_timeline_bar.cpp
+    apps/desktop/debug_start_dialog.cpp
     apps/desktop/routine_profiler_panel.cpp
     apps/desktop/routine_test_window.cpp
     apps/desktop/ops_script_dialog.cpp

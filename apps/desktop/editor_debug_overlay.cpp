@@ -120,6 +120,16 @@ QString singleLineText(QString raw) {
     raw.replace(QLatin1Char('\t'), QLatin1Char(' '));
     return raw.trimmed();
 }
+
+QString formatDurationMicros(qint64 micros) {
+    if (micros < 1000)
+        return QString::number(micros) + QStringLiteral("\u00b5s");
+    if (micros < 1000000) {
+        const double ms = double(micros) / 1000.0;
+        return QString::number(ms, 'f', ms < 10.0 ? 1 : 0) + QStringLiteral("ms");
+    }
+    return QString::number(double(micros) / 1000000.0, 'f', 2) + QStringLiteral("s");
+}
 } // namespace
 
 EditorDebugOverlay::EditorDebugOverlay(SqlEditor &editor) : editor_(editor) {}
@@ -150,6 +160,61 @@ void EditorDebugOverlay::clear() {
     activeLine_ = 0;
     isReplay_ = false;
     editor_.viewport()->update();
+}
+
+void EditorDebugOverlay::setLineProfile(
+    const QSet<int> &executableLines,
+    const QMap<int, quesail::DebugLineProfile> &lineStats) {
+    executableLines_ = executableLines;
+    lineStats_ = lineStats;
+    editor_.viewport()->update();
+}
+
+void EditorDebugOverlay::clearLineProfile() {
+    if (executableLines_.isEmpty() && lineStats_.isEmpty())
+        return;
+    executableLines_.clear();
+    lineStats_.clear();
+    editor_.viewport()->update();
+}
+
+int EditorDebugOverlay::coveredLineCount() const {
+    int count = 0;
+    for (int ln : executableLines_) {
+        const auto it = lineStats_.constFind(ln);
+        if (it != lineStats_.cend() && it->hitCount > 0)
+            ++count;
+    }
+    return count;
+}
+
+int EditorDebugOverlay::uncoveredLineCount() const {
+    int count = 0;
+    for (int ln : executableLines_) {
+        const auto it = lineStats_.constFind(ln);
+        if (it == lineStats_.cend() || it->hitCount <= 0)
+            ++count;
+    }
+    return count;
+}
+
+QString EditorDebugOverlay::profileTextForLine(int line) const {
+    const auto it = lineStats_.constFind(line);
+    if (it == lineStats_.cend() || it->hitCount <= 0)
+        return {};
+    qint64 totalUs = 0;
+    for (auto s = lineStats_.cbegin(); s != lineStats_.cend(); ++s)
+        totalUs += qMax<qint64>(0, s->totalMicros);
+    const QString hits = QStringLiteral("\u00d7") + QString::number(it->hitCount);
+    if (it->totalMicros <= 0)
+        return hits;
+    const QString dur = formatDurationMicros(it->totalMicros);
+    if (totalUs > 0) {
+        const int pct = qBound(0, int((it->totalMicros * 100 + totalUs / 2) / totalUs), 100);
+        return hits + QStringLiteral(" \u00b7 ") + dur + QStringLiteral(" (") +
+               QString::number(pct) + QStringLiteral("%)");
+    }
+    return hits + QStringLiteral(" \u00b7 ") + dur;
 }
 
 QString EditorDebugOverlay::inlineTextForLine(int line) const {
@@ -272,8 +337,12 @@ void EditorDebugOverlay::paint(const QRect &clipRect, int debugLine,
         }
     }
 
-    if (inlineLines_.isEmpty())
+    if (inlineLines_.isEmpty() && executableLines_.isEmpty() && lineStats_.isEmpty())
         return;
+
+    qint64 totalProfileMicros = 0;
+    for (auto s = lineStats_.cbegin(); s != lineStats_.cend(); ++s)
+        totalProfileMicros += qMax<qint64>(0, s->totalMicros);
 
     QPainter painter(editor_.viewport());
     painter.setClipRect(clipRect);
@@ -298,42 +367,78 @@ void EditorDebugOverlay::paint(const QRect &clipRect, int debugLine,
         if (!block.isVisible() || geom.bottom() < clipRect.top() ||
             !block.layout() || block.layout()->lineCount() == 0)
             continue;
-        const auto it = inlineLines_.constFind(block.blockNumber() + 1);
-        if (it == inlineLines_.cend())
-            continue;
+        const int lineNo = block.blockNumber() + 1;
+        // Left-edge coverage rail for executable lines.
+        if (executableLines_.contains(lineNo)) {
+            const auto ps = lineStats_.constFind(lineNo);
+            const bool covered = ps != lineStats_.cend() && ps->hitCount > 0;
+            QColor railColor(covered ? c.success : c.borderSubtle);
+            railColor.setAlpha(covered ? 205 : 145);
+            painter.fillRect(QRectF(1.0, geom.top() + 1.0, 3.0, qMax<qreal>(2.0, geom.height() - 2.0)),
+                             railColor);
+        }
+
         const auto lastLine =
             block.layout()->lineAt(block.layout()->lineCount() - 1);
-        const qreal endX = geom.left() + lastLine.naturalTextWidth() + kGap;
-        const qreal avail = vpWidth - endX - 8.0;
-        if (avail < kMinAvail)
-            continue;
-        const qreal maxTextWidth = avail - 2.0 * kPadX;
-        const QString drawn =
-            fm.elidedText(it->text, Qt::ElideRight, maxTextWidth);
-        if (drawn.isEmpty())
-            continue;
-        const qreal pillW = fm.horizontalAdvance(drawn) + 2.0 * kPadX;
+        qreal cursorX = geom.left() + lastLine.naturalTextWidth() + kGap;
         const qreal lineTop = geom.top() + lastLine.y();
         const qreal lineH = lastLine.height();
         const qreal pillH = qMin(lineH - 2.0, fm.height() + 2.0);
         const qreal pillY = lineTop + (lineH - pillH) / 2.0;
-        const QRectF pillRect(endX, pillY, pillW, pillH);
 
-        QColor bg(it->changed ? c.badgeStagingBg : c.bgSubtle);
-        bg.setAlpha(it->changed ? 225 : 205);
-        QColor border(it->changed ? c.accent : c.borderSubtle);
-        border.setAlpha(it->changed ? 120 : 165);
-        const QColor fg(it->changed ? c.badgeStagingFg : c.textMuted);
+        const auto it = inlineLines_.constFind(lineNo);
+        if (it != inlineLines_.cend()) {
+            const qreal avail = vpWidth - cursorX - 8.0;
+            if (avail >= kMinAvail) {
+                const QString drawn =
+                    fm.elidedText(it->text, Qt::ElideRight, avail - 2.0 * kPadX);
+                if (!drawn.isEmpty()) {
+                    const qreal pillW = fm.horizontalAdvance(drawn) + 2.0 * kPadX;
+                    const QRectF pillRect(cursorX, pillY, pillW, pillH);
+                    QColor bg(it->changed ? c.badgeStagingBg : c.bgSubtle);
+                    bg.setAlpha(it->changed ? 225 : 205);
+                    QColor border(it->changed ? c.accent : c.borderSubtle);
+                    border.setAlpha(it->changed ? 120 : 165);
+                    const QColor fg(it->changed ? c.badgeStagingFg : c.textMuted);
+                    QPainterPath path;
+                    path.addRoundedRect(pillRect, kRadius, kRadius);
+                    painter.fillPath(path, bg);
+                    painter.setPen(QPen(border, 1.0));
+                    painter.drawPath(path);
+                    painter.setPen(fg);
+                    painter.drawText(pillRect.adjusted(kPadX, 0, -kPadX, 0),
+                                     Qt::AlignVCenter | Qt::AlignLeft, drawn);
+                    cursorX = pillRect.right() + 6.0;
+                }
+            }
+        }
 
-        QPainterPath path;
-        path.addRoundedRect(pillRect, kRadius, kRadius);
-        painter.fillPath(path, bg);
-        painter.setPen(QPen(border, 1.0));
-        painter.drawPath(path);
-
-        painter.setPen(fg);
-        painter.drawText(pillRect.adjusted(kPadX, 0, -kPadX, 0),
-                         Qt::AlignVCenter | Qt::AlignLeft, drawn);
+        const QString profText = profileTextForLine(lineNo);
+        if (!profText.isEmpty()) {
+            const qreal avail = vpWidth - cursorX - 8.0;
+            if (avail >= kMinAvail) {
+                const auto ps = lineStats_.constFind(lineNo);
+                const int pct = (ps != lineStats_.cend() && totalProfileMicros > 0)
+                                    ? int((ps->totalMicros * 100 + totalProfileMicros / 2) / totalProfileMicros)
+                                    : 0;
+                const bool hot = ps != lineStats_.cend() && ps->totalMicros >= 500 && pct >= 40;
+                const bool warm = !hot && ps != lineStats_.cend() && ps->totalMicros >= 500 && pct >= 15;
+                const QString drawn = fm.elidedText(profText, Qt::ElideRight, avail - 2.0 * kPadX);
+                if (!drawn.isEmpty()) {
+                    const qreal pillW = fm.horizontalAdvance(drawn) + 2.0 * kPadX;
+                    const QRectF pillRect(cursorX, pillY, pillW, pillH);
+                    QColor bg(hot ? c.badgeProdBg : warm ? c.badgeStagingBg : c.bgSubtle);
+                    bg.setAlpha(hot || warm ? 220 : 190);
+                    QColor fg(hot ? c.badgeProdFg : warm ? c.badgeStagingFg : c.textMuted);
+                    QPainterPath path;
+                    path.addRoundedRect(pillRect, kRadius, kRadius);
+                    painter.fillPath(path, bg);
+                    painter.setPen(fg);
+                    painter.drawText(pillRect.adjusted(kPadX, 0, -kPadX, 0),
+                                     Qt::AlignVCenter | Qt::AlignLeft, drawn);
+                }
+            }
+        }
     }
 }
 

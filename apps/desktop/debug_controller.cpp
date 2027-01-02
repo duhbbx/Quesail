@@ -153,3 +153,24 @@ void DebugController::execute(quesail::ConnectionProfile profile, QString sql) {
             Qt::QueuedConnection);
     });
 }
+void DebugController::sampleInputs(quesail::ConnectionProfile profile,
+                                   QString defaultSchema,
+                                   QVector<quesail::DebugColumnReference> refs) {
+    if (active_ || busy_)
+        return;
+    task([this, profile = std::move(profile),
+          defaultSchema = std::move(defaultSchema),
+          refs = std::move(refs)] {
+        DebugSampleResult out;
+        try {
+            auto db = quesail::connectDatabase(profile);
+            out.values = quesail::sampleDebugInputValues(
+                *db, profile, defaultSchema, refs, cancel_, 5);
+        } catch (const std::exception &e) {
+            out.error = QString::fromUtf8(e.what());
+        }
+        QMetaObject::invokeMethod(
+            this, [this, out = std::move(out)] { emit inputSamplesReady(out); },
+            Qt::QueuedConnection);
+    });
+}

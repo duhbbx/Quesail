@@ -1,5 +1,6 @@
 #include "mysql_routine_debugger.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/json_integer.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
@@ -12,6 +13,7 @@
 #include <QUuid>
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <future>
 #include <thread>
 
@@ -78,6 +80,117 @@ struct Point {
     int line;
     QVector<Capture> captures;
 };
+
+struct PendingCall {
+    std::size_t offset = 0;
+    QStringList values;
+};
+
+QString validateMySqlCondition(int lineNo, const QString &raw) {
+    const QString cond = raw.trimmed();
+    if (cond.isEmpty())
+        return QStringLiteral("1");
+    if (cond.toUtf8().size() > 1024)
+        fail(quesail::trText(QStringLiteral("第 %1 行断点条件无效：条件超过 1 KB。")).arg(lineNo));
+    static const QSet<QString> forbidden = {
+        QStringLiteral("INTO"),   QStringLiteral("OUTFILE"), QStringLiteral("DUMPFILE"),
+        QStringLiteral("SLEEP"),  QStringLiteral("CALL"),    QStringLiteral("DO"),
+        QStringLiteral("SELECT"), QStringLiteral("INSERT"),  QStringLiteral("UPDATE"),
+        QStringLiteral("DELETE"), QStringLiteral("DROP"),    QStringLiteral("ALTER"),
+        QStringLiteral("CREATE"), QStringLiteral("SET"),     QStringLiteral("LOCK"),
+        QStringLiteral("SIGNAL")};
+    const auto bytes = cond.toUtf8();
+    const std::string text(bytes.constData(), static_cast<std::size_t>(bytes.size()));
+    const auto lexed = sql::lex(text, sql::Dialect::MySQL);
+    if (!lexed.diagnostics.empty())
+        fail(quesail::trText(QStringLiteral("第 %1 行断点条件无效：词法错误。")).arg(lineNo));
+    for (const auto &tok : lexed.tokens) {
+        const auto spelling =
+            QString::fromUtf8(bytes.constData() + static_cast<int>(tok.begin),
+                              static_cast<int>(tok.end - tok.begin));
+        if (tok.kind == sql::TokenKind::Comment)
+            fail(quesail::trText(QStringLiteral("第 %1 行断点条件无效：不允许包含注释。")).arg(lineNo));
+        if (spelling == QLatin1String(";"))
+            fail(quesail::trText(QStringLiteral("第 %1 行断点条件无效：不允许包含分号。")).arg(lineNo));
+        if (spelling.toCaseFolded().startsWith(QLatin1String("@nd_dbg_")))
+            fail(quesail::trText(QStringLiteral("第 %1 行断点条件无效：不允许访问保留前缀 @nd_dbg_。")).arg(lineNo));
+        if (tok.kind == sql::TokenKind::Word && forbidden.contains(spelling.toUpper()))
+            fail(quesail::trText(QStringLiteral("第 %1 行断点条件无效：不允许使用关键字 %2。")).arg(lineNo).arg(spelling));
+    }
+    return cond;
+}
+
+QString formatLogpointMessage(const QString &tpl,
+                              const QVector<DebugVariable> &vars) {
+    QHash<QString, QString> lookup;
+    for (const auto &v : vars)
+        lookup.insert(v.name.toCaseFolded(),
+                      v.isNull ? QStringLiteral("NULL") : v.value.left(256));
+    QString out;
+    out.reserve(tpl.size());
+    const int n = int(tpl.size());
+    int i = 0;
+    while (i < n) {
+        if (tpl.at(i) == QLatin1Char('{')) {
+            const int end = tpl.indexOf(QLatin1Char('}'), i + 1);
+            if (end > i + 1) {
+                const QString name = tpl.mid(i + 1, end - i - 1).trimmed();
+                const auto it = lookup.constFind(name.toCaseFolded());
+                if (it != lookup.cend()) {
+                    out += it.value();
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+        out += tpl.at(i);
+        ++i;
+    }
+    return out;
+}
+
+bool breakpointMatchesRoutine(const DebugBreakpoint &b, const QString &routine,
+                              const QString &schema, const QString &sourceKey) {
+    if (b.routine != routine)
+        return false;
+    if (b.schema == schema)
+        return true;
+    return (b.schema.isEmpty() || schema.isEmpty()) &&
+           !sourceKey.isEmpty() && b.key == sourceKey;
+}
+
+QMap<int, DebugLineProfile> parseLineProfileJson(
+    const QByteArray &jsonBytes, const QVector<Point> &points,
+    int pendingPoint = 0, qint64 pendingMicros = 0) {
+    QMap<int, DebugLineProfile> stats;
+    const auto doc = QJsonDocument::fromJson(jsonBytes);
+    if (doc.isObject()) {
+        const auto obj = doc.object();
+        for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+            const QString k = it.key();
+            if (!k.startsWith(QLatin1Char('p')))
+                continue;
+            bool ok = false;
+            const int pt = k.mid(1).toInt(&ok);
+            if (!ok || pt < 1 || pt > int(points.size()))
+                continue;
+            const auto arr = it.value().toArray();
+            if (arr.size() < 2)
+                continue;
+            const int lineNo = points.at(pt - 1).line;
+            auto &entry = stats[lineNo];
+            entry.hitCount += qMax(0, arr.at(0).toInt());
+            entry.totalMicros += qMax<qint64>(0, quesail::jsonInteger(arr.at(1)));
+        }
+    }
+    if (pendingPoint >= 1 && pendingPoint <= int(points.size())) {
+        const int lineNo = points.at(pendingPoint - 1).line;
+        auto &entry = stats[lineNo];
+        entry.hitCount += 1;
+        entry.totalMicros += qMax<qint64>(0, pendingMicros);
+    }
+    return stats;
+}
 
 struct Plan {
     QString definition;
@@ -151,7 +264,9 @@ class Instrumentation {
         }
     }
 
-    Plan build() {
+    Plan build(const QVector<DebugBreakpoint> &breakpoints = {},
+               const QString &routine = {}, const QString &schema = {},
+               const QString &sourceKey = {}) {
         using PointKind = compiler::MysqlDebugStatementPoint::Kind;
         for (const auto &st : model_.statements) {
             switch (st.kind) {
@@ -195,6 +310,62 @@ class Instrumentation {
         if (points_.isEmpty())
             fail("例程没有可设置断点的语句。");
 
+        // Snap enabled breakpoints for this routine onto executable points for pushdown.
+        QHash<int, QVector<DebugBreakpoint>> lineBps;
+        for (auto b : breakpoints) {
+            if (!b.enabled || !breakpointMatchesRoutine(b, routine, schema, sourceKey))
+                continue;
+            int snapped = -1;
+            const bool exact = std::any_of(
+                points_.cbegin(), points_.cend(),
+                [&](const auto &p) { return p.line == b.line; });
+            if (exact) {
+                snapped = b.line;
+            } else {
+                for (const auto &p : points_) {
+                    if (p.line >= b.line && (snapped < 0 || p.line < snapped))
+                        snapped = p.line;
+                }
+            }
+            if (snapped > 0)
+                lineBps[snapped].push_back(std::move(b));
+        }
+
+        for (int i = 0; i < int(points_.size()); ++i) {
+            const int ptNo = i + 1;
+            const int ln = points_.at(i).line;
+            const auto &matched = lineBps.value(ln);
+            QString condExpr = QStringLiteral("1");
+            int hitTarget = 0;
+            int isLogpoint = 0;
+            if (!matched.isEmpty()) {
+                bool allCond = true;
+                QStringList conds;
+                bool allLog = true;
+                for (const auto &b : matched) {
+                    if (b.condition.trimmed().isEmpty()) {
+                        allCond = false;
+                    } else {
+                        conds << QStringLiteral("(") + validateMySqlCondition(ln, b.condition) + QStringLiteral(")");
+                    }
+                    if (b.logMessage.trimmed().isEmpty())
+                        allLog = false;
+                }
+                if (allCond && !conds.isEmpty())
+                    condExpr = conds.join(QStringLiteral(" OR "));
+                if (matched.size() == 1 && matched.front().hitCount > 0)
+                    hitTarget = matched.front().hitCount;
+                isLogpoint = allLog ? 1 : 0;
+            }
+            const auto call =
+                "CALL " + hook_ + "(" + QString::number(ptNo) + ", JSON_ARRAY(" +
+                pendingCalls_.at(i).values.join(",") + "), IF((" + condExpr +
+                "), 1, 0), " + QString::number(hitTarget) + ", " +
+                QString::number(isLogpoint) + "); ";
+            edits_.push_back({pendingCalls_.at(i).offset,
+                              pendingCalls_.at(i).offset, call.toUtf8()});
+        }
+
         QStringList parameters;
         for (const auto &origin : model_.parameterOrigins)
             parameters << slice(origin).trimmed();
@@ -207,7 +378,8 @@ class Instrumentation {
             source_.mid(static_cast<int>(model_.rootBodyOrigin.begin),
                         static_cast<int>(model_.rootBodyOrigin.end - model_.rootBodyOrigin.begin));
         std::stable_sort(edits_.begin(), edits_.end(), [](const auto& a, const auto& b) {
-            return a.begin < b.begin;
+            if (a.begin != b.begin) return a.begin < b.begin;
+            return a.end < b.end;
         });
         for (auto it = edits_.crbegin(); it != edits_.crend(); ++it)
             body.replace(static_cast<int>(it->begin - model_.rootBodyOrigin.begin),
@@ -239,6 +411,7 @@ class Instrumentation {
     QString procedure_, hook_, returnValue_, returnBlock_;
     compiler::MysqlDebugRoutinePlan model_;
     QVector<Point> points_;
+    QVector<PendingCall> pendingCalls_;
     struct Edit { std::size_t begin, end; QByteArray text; };
     std::vector<Edit> edits_;
 
@@ -298,10 +471,7 @@ class Instrumentation {
                           ")>" + QString::number(maxValueBytes) + ")";
         }
         points_ << std::move(entry);
-        const auto call = "CALL " + hook_ + "(" +
-                          QString::number(points_.size()) + ", JSON_ARRAY(" +
-                          values.join(",") + ")); ";
-        edits_.push_back({st.origin.begin, st.origin.begin, call.toUtf8()});
+        pendingCalls_.push_back({st.origin.begin, std::move(values)});
     }
 };
 
@@ -309,13 +479,32 @@ QString helperSql(const QString &name, const QString &mailbox) {
     // NOW() can be fixed for the duration of CALL. Counting quiet polls
     // against a heartbeat serial also works on servers with sysdate-is-now.
     return "CREATE PROCEDURE " + name +
-           "(IN point_no INT, IN snapshot_bytes VARBINARY(16384)) SQL SECURITY "
-           "INVOKER\n"
-           "BEGIN\n"
+           "(IN point_no INT, IN snapshot_bytes VARBINARY(16384), "
+           "IN cond_ok TINYINT, IN hit_target INT, IN is_logpoint TINYINT) "
+           "SQL SECURITY INVOKER\n"
+           "hook_body: BEGIN\n"
            "  DECLARE seen BIGINT DEFAULT -1;\n"
            "  DECLARE pulse BIGINT;\n"
            "  DECLARE quiet_checks INT DEFAULT 0;\n"
-           "  DECLARE released, end_run BOOLEAN DEFAULT FALSE;\n"
+           "  DECLARE released, end_run, in_step BOOLEAN DEFAULT FALSE;\n"
+           "  DECLARE now_ts DATETIME(6) DEFAULT SYSDATE(6);\n"
+           "  DECLARE cur_hits INT DEFAULT 0;\n"
+           "  DECLARE prev_hits INT DEFAULT 0;\n"
+           "  DECLARE prev_us BIGINT DEFAULT 0;\n"
+           "  IF @nd_dbg_prev_pt > 0 AND @nd_dbg_prev_ts IS NOT NULL THEN\n"
+           "    SET @nd_dbg_prof = COALESCE(@nd_dbg_prof, JSON_OBJECT());\n"
+           "    SET prev_hits = COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(@nd_dbg_prof, CONCAT('$.p', @nd_dbg_prev_pt, '[0]'))) AS SIGNED), 0) + 1;\n"
+           "    SET prev_us = COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(@nd_dbg_prof, CONCAT('$.p', @nd_dbg_prev_pt, '[1]'))) AS SIGNED), 0) + GREATEST(0, TIMESTAMPDIFF(MICROSECOND, @nd_dbg_prev_ts, now_ts));\n"
+           "    SET @nd_dbg_prof = JSON_SET(@nd_dbg_prof, CONCAT('$.p', @nd_dbg_prev_pt), JSON_ARRAY(prev_hits, prev_us));\n"
+           "  END IF;\n"
+           "  SET @nd_dbg_hits = COALESCE(@nd_dbg_hits, JSON_OBJECT());\n"
+           "  SET cur_hits = COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(@nd_dbg_hits, CONCAT('$.p', point_no))) AS SIGNED), 0) + 1;\n"
+           "  SET @nd_dbg_hits = JSON_SET(@nd_dbg_hits, CONCAT('$.p', point_no), cur_hits);\n"
+           "  SELECT step_mode INTO in_step FROM " + mailbox + ";\n"
+           "  IF NOT in_step AND (cond_ok = 0 OR (hit_target > 0 AND cur_hits <> hit_target)) THEN\n"
+           "    SET @nd_dbg_prev_pt = point_no, @nd_dbg_prev_ts = SYSDATE(6);\n"
+           "    LEAVE hook_body;\n"
+           "  END IF;\n"
            "  UPDATE " +
            mailbox +
            " SET event_id=event_id+1, point=point_no, payload=snapshot_bytes;\n"
@@ -334,18 +523,30 @@ QString helperSql(const QString &name, const QString &mailbox) {
            "    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Quesail test debug "
            "paused without a controller';\n"
            "  END IF;\n"
+           "  SET @nd_dbg_prev_pt = point_no, @nd_dbg_prev_ts = SYSDATE(6);\n"
            "END";
 }
 QString recordHelperSql(const QString &name, const QString &mailbox) {
     return "CREATE PROCEDURE " + name +
-           "(IN point_no INT, IN snapshot_bytes VARBINARY(16384)) SQL SECURITY "
-           "INVOKER\n"
+           "(IN point_no INT, IN snapshot_bytes VARBINARY(16384), "
+           "IN cond_ok TINYINT, IN hit_target INT, IN is_logpoint TINYINT) "
+           "SQL SECURITY INVOKER\n"
            "BEGIN\n"
+           "  DECLARE now_ts DATETIME(6) DEFAULT SYSDATE(6);\n"
+           "  DECLARE prev_hits INT DEFAULT 0;\n"
+           "  DECLARE prev_us BIGINT DEFAULT 0;\n"
+           "  IF @nd_dbg_prev_pt > 0 AND @nd_dbg_prev_ts IS NOT NULL THEN\n"
+           "    SET @nd_dbg_prof = COALESCE(@nd_dbg_prof, JSON_OBJECT());\n"
+           "    SET prev_hits = COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(@nd_dbg_prof, CONCAT('$.p', @nd_dbg_prev_pt, '[0]'))) AS SIGNED), 0) + 1;\n"
+           "    SET prev_us = COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(@nd_dbg_prof, CONCAT('$.p', @nd_dbg_prev_pt, '[1]'))) AS SIGNED), 0) + GREATEST(0, TIMESTAMPDIFF(MICROSECOND, @nd_dbg_prev_ts, now_ts));\n"
+           "    SET @nd_dbg_prof = JSON_SET(@nd_dbg_prof, CONCAT('$.p', @nd_dbg_prev_pt), JSON_ARRAY(prev_hits, prev_us));\n"
+           "  END IF;\n"
            "  IF (SELECT COUNT(*) FROM " + mailbox + ") < " +
            QString::number(maxTraceSteps) + " THEN\n"
            "    INSERT INTO " + mailbox +
            " (point, payload) VALUES (point_no, snapshot_bytes);\n"
            "  END IF;\n"
+           "  SET @nd_dbg_prev_pt = point_no, @nd_dbg_prev_ts = SYSDATE(6);\n"
            "END";
 }
 } // namespace
@@ -363,7 +564,12 @@ struct MySqlRoutineDebugger::Impl {
     unsigned long long targetId = 0;
     Cancellation targetCancel;
     std::thread target;
-    struct Execution { QString error, output; };
+    struct Execution {
+        QString error, output;
+        QByteArray profileJson;
+        int pendingPoint = 0;
+        qint64 pendingMicros = 0;
+    };
     std::future<Execution> result;
 
     void stale() {
@@ -436,10 +642,11 @@ struct MySqlRoutineDebugger::Impl {
         return snapshot;
     }
 
-    void resume(const Cancellation &cancel) {
+    void resume(const Cancellation &cancel, bool stepMode = false) {
         run(*control,
             "UPDATE " + mailbox + " SET acknowledged=" +
-                QString::number(event) + ", heartbeat=heartbeat+1",
+                QString::number(event) + ", step_mode=" +
+                (stepMode ? "1" : "0") + ", heartbeat=heartbeat+1",
             cancel);
     }
 
@@ -482,12 +689,8 @@ struct MySqlRoutineDebugger::Impl {
     }
 
     bool matchesRoutine(const DebugBreakpoint &b) const {
-        if (b.routine != snapshot.routine)
-            return false;
-        if (b.schema == snapshot.schema)
-            return true;
-        return (b.schema.isEmpty() || snapshot.schema.isEmpty()) &&
-               !snapshot.sourceKey.isEmpty() && b.key == snapshot.sourceKey;
+        return breakpointMatchesRoutine(b, snapshot.routine, snapshot.schema,
+                                        snapshot.sourceKey);
     }
 
     void normalizeBreakpoints(QVector<DebugBreakpoint> points) {
@@ -525,6 +728,14 @@ struct MySqlRoutineDebugger::Impl {
         breakpoints = std::move(deduped);
     }
 
+    void mergeExecutionProfile(const Execution &finished) {
+        const auto parsed = parseLineProfileJson(
+            finished.profileJson, plan.points, finished.pendingPoint,
+            finished.pendingMicros);
+        if (!parsed.isEmpty())
+            snapshot.lineStats = parsed;
+    }
+
     DebugSnapshot wait(bool singleStep, const Cancellation &cancel) {
         QElapsedTimer elapsed;
         elapsed.start();
@@ -532,6 +743,7 @@ struct MySqlRoutineDebugger::Impl {
             if (result.wait_for(std::chrono::seconds(0)) ==
                 std::future_status::ready) {
                 const auto finished = result.get();
+                mergeExecutionProfile(finished);
                 snapshot.state =
                     finished.error.isEmpty() ? DebugState::Finished : DebugState::Error;
                 snapshot.error = finished.error;
@@ -553,17 +765,37 @@ struct MySqlRoutineDebugger::Impl {
                 if (point < 1 || point > plan.points.size())
                     fail("测试副本返回了无效的暂停位置。");
                 snapshot.line = plan.points[point - 1].line;
-                if (singleStep ||
-                    std::any_of(breakpoints.cbegin(), breakpoints.cend(),
-                                [&](const auto &b) {
-                                    return b.enabled &&
-                                           b.line == snapshot.line &&
-                                           matchesRoutine(b);
-                                })) {
+                snapshot.lineStats[snapshot.line].hitCount += 1;
+                QVector<DebugBreakpoint> matchedBps;
+                for (const auto &b : breakpoints) {
+                    if (b.enabled && b.line == snapshot.line && matchesRoutine(b))
+                        matchedBps.push_back(b);
+                }
+                if (singleStep) {
                     capture(point, row.value(2).toByteArray());
                     return snapshot;
                 }
-                resume(cancel);
+                if (!matchedBps.isEmpty()) {
+                    capture(point, row.value(2).toByteArray());
+                    bool allLogpoints = true;
+                    QStringList logLines;
+                    for (const auto &b : matchedBps) {
+                        if (b.logMessage.trimmed().isEmpty()) {
+                            allLogpoints = false;
+                        } else {
+                            logLines << quesail::trText(QStringLiteral("[日志断点 行 %1] %2"))
+                                            .arg(snapshot.line)
+                                            .arg(formatLogpointMessage(b.logMessage, snapshot.variables));
+                        }
+                    }
+                    if (!logLines.isEmpty()) {
+                        if (!snapshot.output.isEmpty()) snapshot.output += '\n';
+                        snapshot.output += logLines.join(QLatin1Char('\n'));
+                    }
+                    if (!allLogpoints)
+                        return snapshot;
+                }
+                resume(cancel, false);
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(15));
         }
@@ -676,12 +908,19 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
         d.copy = prefix + quote(unique + "_copy");
         d.hook = prefix + quote(unique + "_hook");
         d.mailbox = prefix + quote(unique + "_state");
-        d.plan = Instrumentation(start, d.copy, d.hook, d.profile.driver, cancel).build();
+        d.plan = Instrumentation(start, d.copy, d.hook, d.profile.driver, cancel)
+                     .build(d.breakpoints, d.snapshot.routine,
+                            d.snapshot.schema, d.snapshot.sourceKey);
         for (const auto &point : d.plan.points)
             d.snapshot.executableLines.insert(point.line);
         if (d.plan.parameters != start.mysqlArguments.size())
             fail("参数数目与源码不一致，请重新读取例程。");
         d.normalizeBreakpoints(std::move(d.breakpoints));
+        const bool hasEnabledBreakpoint = std::any_of(
+            d.breakpoints.cbegin(), d.breakpoints.cend(),
+            [&](const auto &b) {
+                return b.enabled && d.matchesRoutine(b) && b.line > 0;
+            });
 
         const auto mode = start.definition.sqlMode;
         if (!QRegularExpression("^[A-Z0-9_,]*$").match(mode).hasMatch())
@@ -704,11 +943,15 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
                     "event_id BIGINT NOT NULL, acknowledged BIGINT NOT NULL, point "
                     "INT NOT NULL, "
                     "payload VARBINARY(16384), stopped TINYINT NOT NULL, heartbeat "
-                    "BIGINT NOT NULL"
+                    "BIGINT NOT NULL, step_mode TINYINT NOT NULL DEFAULT 0"
                     ") ENGINE=MEMORY",
                 cancel);
             d.hasMailbox = true;
-            run(*d.control, "INSERT INTO " + d.mailbox + " VALUES (0,0,0,NULL,0,0)",
+            run(*d.control,
+                QStringLiteral("INSERT INTO ") + d.mailbox +
+                    QStringLiteral(" VALUES (0,0,0,NULL,0,0,") +
+                    (hasEnabledBreakpoint ? QStringLiteral("0") : QStringLiteral("1")) +
+                    QStringLiteral(")"),
                 cancel);
             run(*d.control, helperSql(d.hook, d.mailbox), cancel);
         }
@@ -751,6 +994,11 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
                 announced = true;
                 for (const auto &sql : setup)
                     run(*db, sql, targetCancel);
+                // Reset profiler/hit state on the target session before running.
+                try {
+                    run(*db, "SET @nd_dbg_prof=NULL, @nd_dbg_hits=NULL, @nd_dbg_prev_pt=0, @nd_dbg_prev_ts=NULL", targetCancel);
+                } catch (...) {
+                }
                 run(*db, "START TRANSACTION", targetCancel);
                 run(*db, invocation, targetCancel, {60, 256 * 1024, 4096});
                 QString output;
@@ -763,12 +1011,33 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
                             QStringLiteral("0x") + QString::fromLatin1(value.toByteArray().toHex()) : value.toString());
                     if (result.cellTruncated) output += "（已截断）";
                 }
+                QByteArray profileJson;
+                int pendingPt = 0;
+                qint64 pendingUs = 0;
+                try {
+                    const auto profRes = run(
+                        *db,
+                        "SELECT @nd_dbg_prof, @nd_dbg_prev_pt, "
+                        "IF(@nd_dbg_prev_ts IS NULL, 0, GREATEST(0, TIMESTAMPDIFF(MICROSECOND, @nd_dbg_prev_ts, SYSDATE(6))))",
+                        targetCancel, {1, 256 * 1024, 131072});
+                    if (!profRes.rows.isEmpty()) {
+                        const auto &prow = profRes.rows.front();
+                        const auto rawJson = prow.value(0);
+                        if (rawJson.isValid() && !rawJson.isNull())
+                            profileJson = rawJson.userType() == QMetaType::QByteArray
+                                              ? rawJson.toByteArray()
+                                              : rawJson.toString().toUtf8();
+                        pendingPt = prow.value(1).toInt();
+                        pendingUs = prow.value(2).toLongLong();
+                    }
+                } catch (...) {
+                }
                 run(*db, "ROLLBACK", targetCancel);
-                finished.set_value({{},std::move(output)});
+                finished.set_value({{}, std::move(output), std::move(profileJson), pendingPt, pendingUs});
             } catch (const std::exception &e) {
                 if (!announced)
                     connected.set_exception(std::current_exception());
-                finished.set_value({QString::fromUtf8(e.what()),{}});
+                finished.set_value({QString::fromUtf8(e.what()), {}, {}, 0, 0});
             }
         });
         d.targetId = id.get();
@@ -787,6 +1056,7 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
                                     : "测试副本执行超过 60 秒，已停止。");
             }
             const auto finished = d.result.get();
+            d.mergeExecutionProfile(finished);
             const auto traceResult = run(
                 *d.control,
                 "SELECT event_id, point, payload FROM " + d.mailbox +
@@ -794,6 +1064,8 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
                     QString::number(maxTraceSteps),
                 cancel, {maxTraceSteps, int(maxTraceBytes), maxEventBytes});
             QVector<DebugSnapshot> steps;
+            QStringList logLines;
+            const bool hadServerProfile = !d.snapshot.lineStats.isEmpty();
             qint64 totalBytes = 0;
             for (const auto &row : traceResult.rows) {
                 const int point = row.value(1).toInt();
@@ -804,6 +1076,16 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
                 if (totalBytes > maxTraceBytes)
                     break;
                 d.capture(point, payload);
+                if (!hadServerProfile)
+                    d.snapshot.lineStats[d.snapshot.line].hitCount += 1;
+                for (const auto &b : d.breakpoints) {
+                    if (b.enabled && b.line == d.snapshot.line &&
+                        d.matchesRoutine(b) && !b.logMessage.trimmed().isEmpty()) {
+                        logLines << quesail::trText(QStringLiteral("[日志断点 行 %1] %2"))
+                                        .arg(d.snapshot.line)
+                                        .arg(formatLogpointMessage(b.logMessage, d.snapshot.variables));
+                    }
+                }
                 auto step = d.snapshot;
                 step.traceSteps.clear();
                 step.error.clear();
@@ -816,19 +1098,19 @@ DebugSnapshot MySqlRoutineDebugger::start(const DebugStart &start,
             d.snapshot.error = finished.error;
             if (!finished.error.isEmpty())
                 d.stale();
+            d.cleanup(false);
+            if (!logLines.isEmpty()) {
+                if (!d.snapshot.output.isEmpty())
+                    d.snapshot.output += '\n';
+                d.snapshot.output += logLines.join(QLatin1Char('\n'));
+            }
             if (!finished.output.isEmpty()) {
                 if (!d.snapshot.output.isEmpty())
                     d.snapshot.output += '\n';
                 d.snapshot.output += finished.output;
             }
-            d.cleanup(false);
             return d.snapshot;
         }
-        const bool hasEnabledBreakpoint = std::any_of(
-            d.breakpoints.cbegin(), d.breakpoints.cend(),
-            [&](const auto &b) {
-                return b.enabled && d.matchesRoutine(b) && b.line > 0;
-            });
         return d.wait(!hasEnabledBreakpoint, cancel);
     } catch (const std::exception &e) {
         return d.failure(QString::fromUtf8(e.what()));
@@ -845,10 +1127,10 @@ DebugSnapshot MySqlRoutineDebugger::advance(DebugCommand command,
         command != DebugCommand::StepOver)
         fail("测试副本支持继续、逐过程和逐语句。");
     try {
-        d.resume(cancel);
-        return d.wait(command == DebugCommand::StepInto ||
-                          command == DebugCommand::StepOver,
-                      cancel);
+        const bool stepMode = command == DebugCommand::StepInto ||
+                              command == DebugCommand::StepOver;
+        d.resume(cancel, stepMode);
+        return d.wait(stepMode, cancel);
     } catch (const std::exception &e) {
         return d.failure(QString::fromUtf8(e.what()));
     }

@@ -67,7 +67,7 @@ class QLabel;
 class QHideEvent;
 class QFrame;
 class QTreeView;
-namespace quesail { struct DebugVariable; }
+namespace quesail { struct DebugVariable; struct DebugLineProfile; }
 namespace quesail::ui { class DiagnosticCard; }
 
 class SqlHighlighter;
@@ -177,6 +177,8 @@ public:
     void setDebugExecutionLine(int,const QString& error={});
     void setDebugVariables(const QVector<quesail::DebugVariable>&, int activeLine = 0, bool isReplay = false);
     void clearDebugVariables();
+    void setDebugLineProfile(const QSet<int>&, const QMap<int, quesail::DebugLineProfile>&);
+    void clearDebugLineProfile();
     EditorDebugOverlay *debugOverlay() const { return debugOverlay_.get(); }
     void setDebugAssistanceEnabled(bool enabled, bool splTrace = false, bool jdbcTrace = false){
         debugAssistance_=enabled;

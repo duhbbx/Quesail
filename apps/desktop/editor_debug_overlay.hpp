@@ -20,6 +20,12 @@ class EditorDebugOverlay final {
     void setVariables(const QVector<quesail::DebugVariable> &variables,
                       int activeLine = 0, bool isReplay = false);
     void clear();
+    void setLineProfile(const QSet<int> &executableLines,
+                        const QMap<int, quesail::DebugLineProfile> &lineStats);
+    void clearLineProfile();
+    int coveredLineCount() const;
+    int uncoveredLineCount() const;
+    QString profileTextForLine(int line) const;
     bool hasVariables() const { return !varMap_.isEmpty(); }
     QString inlineTextForLine(int line) const;
     bool lineHasChangedValue(int line) const;
@@ -42,6 +48,8 @@ class EditorDebugOverlay final {
     SqlEditor &editor_;
     QHash<QString, quesail::DebugVariable> varMap_;
     QMap<int, InlineLine> inlineLines_;
+    QSet<int> executableLines_;
+    QMap<int, quesail::DebugLineProfile> lineStats_;
     int activeLine_ = 0;
     bool isReplay_ = false;
 };

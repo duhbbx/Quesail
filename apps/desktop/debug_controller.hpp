@@ -1,7 +1,13 @@
 #pragma once
+#include "quesail/debug_input_suggester.hpp"
 #include "quesail/debugger.hpp"
 #include <QObject>
 #include <QThread>
+struct DebugSampleResult {
+    QMap<QString, QVector<QVariant>> values;
+    QString error;
+};
+Q_DECLARE_METATYPE(DebugSampleResult)
 class DebugController final : public QObject {
     Q_OBJECT
   public:
@@ -17,12 +23,15 @@ class DebugController final : public QObject {
     void refresh(int, QVector<quesail::DebugBreakpoint>, QStringList);
     void stop();
     void execute(quesail::ConnectionProfile, QString);
+    void sampleInputs(quesail::ConnectionProfile, QString defaultSchema,
+                      QVector<quesail::DebugColumnReference>);
   signals:
     void capabilitiesReady(const quesail::DebugCapabilities &);
     void snapshotReady(const quesail::DebugSnapshot &);
     void operationChanged(bool);
     void executionStarted();
     void executionReady(const quesail::QueryResult &);
+    void inputSamplesReady(const DebugSampleResult &);
     void failed(const QString &);
 
   private:

@@ -6,6 +6,7 @@
 #include <QSignalSpy>
 #include <QTextBlock>
 #include <QToolButton>
+#include <QTreeView>
 #include <QtTest>
 
 using namespace quesail;
@@ -149,6 +150,60 @@ class DebugP0UiTest final : public QObject {
         auto *timeline = pane.findChild<DebugTimelineBar *>(QStringLiteral("debugTimelineBar"));
         QVERIFY(timeline != nullptr);
         QVERIFY(timeline->isHidden());
+    }
+
+    void lineProfileOverlayComputesCoverageAndTimingBadges() {
+        SqlEditor editor;
+        editor.setPlainText(
+            QStringLiteral("BEGIN\n  SET a = 1;\n  SET b = 2;\n  SET c = 3;\nEND"));
+        QSet<int> execLines{2, 3, 4};
+        QMap<int, DebugLineProfile> stats;
+        stats.insert(2, {3, 1200});
+        stats.insert(3, {1, 800});
+        editor.setDebugLineProfile(execLines, stats);
+
+        auto *overlay = editor.debugOverlay();
+        QVERIFY(overlay != nullptr);
+        QCOMPARE(overlay->coveredLineCount(), 2);
+        QCOMPARE(overlay->uncoveredLineCount(), 1);
+        const QString line2 = overlay->profileTextForLine(2);
+        QVERIFY(line2.contains(QStringLiteral("\u00d73")));
+        QVERIFY(line2.contains(QStringLiteral("1.2ms")));
+        QVERIFY(line2.contains(QStringLiteral("60%")));
+        QVERIFY(overlay->profileTextForLine(4).isEmpty());
+
+        editor.clearDebugLineProfile();
+        QCOMPARE(overlay->coveredLineCount(), 0);
+        QCOMPARE(overlay->uncoveredLineCount(), 0);
+    }
+
+    void mysqlBreakpointColumnsVisibleInDebugPane() {
+        SqlEditor source;
+        source.setPlainText(QStringLiteral("CREATE FUNCTION fn_ok() RETURNS INT BEGIN RETURN 1; END"));
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::MySQL;
+        profile.database = QStringLiteral("hr_db");
+        SourceDefinition def;
+        def.exists = true;
+        def.sql = source.toPlainText();
+        def.node.kind = QStringLiteral("function");
+        def.node.object = QStringLiteral("fn_ok");
+        def.node.database = QStringLiteral("hr_db");
+        def.node.schema = QStringLiteral("hr_db");
+
+        DebugPane pane(&source);
+        pane.setContext(profile, def);
+        const auto views = pane.findChildren<QTreeView *>();
+        bool foundBpView = false;
+        for (auto *v : views) {
+            if (v->model() && v->model()->columnCount() == 6) {
+                foundBpView = true;
+                QVERIFY(!v->isColumnHidden(3));
+                QVERIFY(!v->isColumnHidden(4));
+                QVERIFY(!v->isColumnHidden(5));
+            }
+        }
+        QVERIFY(foundBpView);
     }
 };
 

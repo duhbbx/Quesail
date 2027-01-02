@@ -1,6 +1,7 @@
 #include "debug_pane.hpp"
 #include "components.hpp"
 #include "debug_controller.hpp"
+#include "debug_start_dialog.hpp"
 #include "debug_timeline_bar.hpp"
 #include "editor.hpp"
 #include "export_paths.hpp"
@@ -226,7 +227,7 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
     }
     bpTools->addStretch();
     bpLayout->addLayout(bpTools);
-    bpView_ = makeDebugTable(bpModel_, QStringList{QStringLiteral("启用"), QStringLiteral("例程"), QStringLiteral("行号"), QStringLiteral("条件"), QStringLiteral("第 N 次命中")}, bps);
+    bpView_ = makeDebugTable(bpModel_, QStringList{QStringLiteral("启用"), QStringLiteral("例程"), QStringLiteral("行号"), QStringLiteral("条件"), QStringLiteral("第 N 次命中"), QStringLiteral("日志模板")}, bps);
     bpLayout->addWidget(bpView_);
     panels_->addTab(bps, QStringLiteral("断点"));
 
@@ -567,7 +568,8 @@ void DebugPane::setContext(const quesail::ConnectionProfile &profile,
     recordTraceOnNextStart_ = false;
     timelineBar_->clear();
     code_->clearDebugVariables();
-    if (source_) source_->clearDebugVariables();
+    code_->clearDebugLineProfile();
+    if (source_) { source_->clearDebugVariables(); source_->clearDebugLineProfile(); }
     code_->setDiagnosticContext(profile.driver);
     code_->setPlainText(routineBody(definition, profile.driver));
     const bool splTrace = quesail::supportsSplFileTrace(profile.driver);
@@ -711,8 +713,9 @@ void DebugPane::updateControls() {
 
     code_->setVisible(native);
     code_->setProperty("debugWatchUnavailable", mysqlCopy);
-    bpView_->setColumnHidden(3, mysqlCopy);
-    bpView_->setColumnHidden(4, mysqlCopy);
+    bpView_->setColumnHidden(3, false);
+    bpView_->setColumnHidden(4, false);
+    bpView_->setColumnHidden(5, !mysqlCopy);
     // Tabs: 0=局部变量, 1=参数, 2=监视, 3=调用堆栈, 4=断点, 5=调试输出, 6=SPL 追踪
     panels_->setTabVisible(0, native);
     panels_->setTabVisible(1, native);
@@ -1060,91 +1063,34 @@ void DebugPane::startMySqlTestCopy(bool recordTrace) {
         snapshot_.state = quesail::DebugState::Starting;
         timelineBar_->clear();
         code_->clearDebugVariables();
-        if (source_) source_->clearDebugVariables();
+        code_->clearDebugLineProfile();
+        if (source_) { source_->clearDebugVariables(); source_->clearDebugLineProfile(); }
         appendOutput(recordTrace ? QStringLiteral("正在录制完整执行轨迹…") : QStringLiteral("正在创建并启动调试会话…"));
         controller_->start(start_, breakpoints_, {});
         return;
     }
 
-    quesail::ui::Dialog dialog(this);
-    dialog.setObjectName(QStringLiteral("mysqlTestCopyStart"));
-    dialog.setWindowTitle(QStringLiteral("启动调试"));
-    auto *layout = new QVBoxLayout(&dialog);
-    auto *headerRow = new QHBoxLayout;
-    auto *target = new QLabel(quesail::trText(QStringLiteral("当前调试库：%1 / %2")).arg(activeProfile.name, dbName));
-    target->setTextFormat(Qt::PlainText);
-    auto *switchDb = new quesail::ui::Button(QStringLiteral("切换测试库"), QStringLiteral("mysqlStartSwitchDb"), quesail::ui::QuickActionIcon::Database);
-    headerRow->addWidget(target, 1);
-    headerRow->addWidget(switchDb);
-    layout->addLayout(headerRow);
-    bool switchRequested = false;
-    connect(switchDb, &QToolButton::clicked, &dialog, [&] {
-        switchRequested = true;
-        dialog.reject();
-    });
-
-    auto *help = new QLabel(QStringLiteral("独立事务自动创建并清理临时调试对象，结束或停止后回滚未提交事务。"));
-    help->setWordWrap(true);
-    layout->addWidget(help);
-
-    auto *params = new QStandardItemModel(&dialog);
-    params->setHorizontalHeaderLabels(QStringList{QStringLiteral("参数"), QStringLiteral("类型 / 模式"), QStringLiteral("输入值"), QStringLiteral("NULL")});
-    for (const auto &parameter : definition_.parameters) {
-        if (parameter.detail.startsWith(QStringLiteral("RETURN ")))
-            continue;
-        auto *value = new QStandardItem;
-        auto *null = makeCell({});
-        null->setCheckable(true);
-        null->setCheckState(Qt::Checked);
-        const bool output = parameter.detail.startsWith(QStringLiteral("OUT "));
-        value->setEditable(!output);
-        null->setEnabled(!output);
-        params->appendRow({makeCell(parameter.name), makeCell(parameter.detail), value, null});
-    }
-    auto *view = new QTreeView;
-    view->setObjectName(QStringLiteral("mysqlTestCopyParameters"));
-    view->setModel(params);
-    view->setRootIsDecorated(false);
-    view->setAlternatingRowColors(true);
-    view->header()->setSectionResizeMode(2, QHeaderView::Stretch);
-    layout->addWidget(view);
-    connect(params, &QStandardItemModel::itemChanged, &dialog, [params](QStandardItem *item) {
-        if (item->column() == 2)
-            params->item(item->row(), 3)->setCheckState(Qt::Unchecked);
-    });
-
-    auto *recordCheck = new QCheckBox(QStringLiteral("录制完整轨迹（时间旅行回放）"), &dialog);
-    recordCheck->setObjectName(QStringLiteral("mysqlRecordTraceCheck"));
-    recordCheck->setChecked(recordTrace);
-    layout->addWidget(recordCheck);
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-    buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("启动调试"));
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    layout->addWidget(buttons);
     const QPointer<DebugPane> self(this);
-    if (dialog.exec() != QDialog::Accepted || !self) {
-        if (self && switchRequested)
+    const auto launch = showMySqlDebugStartDialog(
+        this, controller_, activeProfile, dbName, definition_, recordTrace);
+    if (!self)
+        return;
+    if (!launch.accepted) {
+        if (launch.switchDbRequested)
             emit mysqlTestCopyRequested();
         return;
     }
-
     start_ = {};
     start_.definition = definition_;
-    start_.recordTrace = recordCheck->isChecked();
-    start_.invocation = quesail::trText(QStringLiteral("调试库 %1 / %2")).arg(activeProfile.name, dbName);
-    for (int i = 0; i < params->rowCount(); ++i) {
-        const bool isNull = params->item(i, 3)->checkState() == Qt::Checked;
-        const auto value = params->item(i, 2)->text();
-        start_.mysqlArguments << (isNull ? QVariant{} : QVariant(value));
-        start_.invocation += QLatin1Char('\n') + params->item(i, 0)->text() +
-                             QStringLiteral(" = ") + (isNull ? QStringLiteral("NULL") : value.left(4096));
-    }
+    start_.recordTrace = launch.recordTrace;
+    start_.mysqlArguments = launch.arguments;
+    start_.invocation = launch.invocationSummary;
     frame_ = 0;
     snapshot_.state = quesail::DebugState::Starting;
     timelineBar_->clear();
     code_->clearDebugVariables();
-    if (source_) source_->clearDebugVariables();
+    code_->clearDebugLineProfile();
+    if (source_) { source_->clearDebugVariables(); source_->clearDebugLineProfile(); }
     appendOutput(start_.recordTrace ? QStringLiteral("正在录制完整执行轨迹…") : QStringLiteral("正在创建并启动调试会话…"));
     controller_->start(start_, breakpoints_, {});
 }
@@ -1166,6 +1112,18 @@ void DebugPane::applySnapshot(const quesail::DebugSnapshot &snapshot) {
     } else {
         hideBanner();
         if ((paused || !snapshot.traceSteps.isEmpty()) && panels_->currentIndex() == 5) panels_->setCurrentIndex(0);
+    }
+    if (!snapshot.executableLines.isEmpty() || !snapshot.lineStats.isEmpty()) {
+        code_->setDebugLineProfile(snapshot.executableLines, snapshot.lineStats);
+        if (source_ && viewingActiveRoutine()) {
+            const int offset = sourceToCodeLineOffset();
+            QSet<int> srcExec;
+            for (int ln : snapshot.executableLines) srcExec.insert(ln + offset);
+            QMap<int, quesail::DebugLineProfile> srcStats;
+            for (auto it = snapshot.lineStats.cbegin(); it != snapshot.lineStats.cend(); ++it)
+                srcStats.insert(it.key() + offset, it.value());
+            source_->setDebugLineProfile(srcExec, srcStats);
+        }
     }
     if (!paused) capabilities_.ready = false;
     if (!snapshot.output.isEmpty()) appendOutput(snapshot.output);
@@ -1239,11 +1197,14 @@ void DebugPane::renderBreakpoints() {
         bpModel_->appendRow(
             {enabled, makeCell(b.schema + QLatin1Char('.') + b.routine),
              makeCell(QString::number(b.line)), makeCell(b.condition),
-             makeCell(b.hitCount ? QString::number(b.hitCount) : QStringLiteral("每次"))});
+             makeCell(b.hitCount ? QString::number(b.hitCount) : QStringLiteral("每次")),
+             makeCell(b.logMessage)});
         if ((!sourceKey().isEmpty() && b.key == sourceKey()) ||
             (b.routine == sourceRoutine() && b.schema == sourceSchema())) {
             const QString tip = b.condition + (b.hitCount
                 ? quesail::trText(QStringLiteral("\n第 %1 次命中暂停")).arg(b.hitCount)
+                : QString{}) + (!b.logMessage.isEmpty()
+                ? quesail::trText(QStringLiteral("\n日志断点：%1")).arg(b.logMessage)
                 : QString{});
             markers[b.line] = {b.enabled, tip};
             if (syncSource)
@@ -1288,25 +1249,35 @@ void DebugPane::toggleBreakpoint(int line, bool disable) {
 
 void DebugPane::editBreakpoint(int row) {
     if (controller_->busy() || row < 0 || row >= int(breakpoints_.size()) ||
-        capabilities_.backend == quesail::DebugBackend::MySqlTestCopy ||
         capabilities_.backend == quesail::DebugBackend::Dameng ||
         capabilities_.backend == quesail::DebugBackend::YashanDb)
         return;
+    const bool mysqlCopy = capabilities_.backend == quesail::DebugBackend::MySqlTestCopy;
     quesail::ui::Dialog dialog(this);
     dialog.setWindowTitle(QStringLiteral("断点条件"));
     auto *layout = new QFormLayout(&dialog);
     auto *condition = new quesail::ui::TextInput;
     condition->setText(breakpoints_[row].condition);
-    condition->setMaxLength(4096);
+    condition->setMaxLength(mysqlCopy ? 1024 : 4096);
     auto *count = new quesail::ui::NumberInput;
     count->setRange(0, 1000000000);
     count->setSpecialValueText(QStringLiteral("每次"));
     count->setValue(breakpoints_[row].hitCount);
     layout->addRow(capabilities_.backend == quesail::DebugBackend::InterSystems
                        ? QStringLiteral("ObjectScript 条件")
-                       : QStringLiteral("布尔表达式（暂停快照求值）"),
+                       : mysqlCopy
+                             ? QStringLiteral("布尔表达式（服务端下推求值）")
+                             : QStringLiteral("布尔表达式（暂停快照求值）"),
                    condition);
     layout->addRow(QStringLiteral("仅第 N 次到达时暂停"), count);
+    quesail::ui::TextInput *logInput = nullptr;
+    if (mysqlCopy) {
+        logInput = new quesail::ui::TextInput;
+        logInput->setText(breakpoints_[row].logMessage);
+        logInput->setMaxLength(4096);
+        logInput->setPlaceholderText(QStringLiteral("留空则暂停；填写如 v_tier={v_tier} 仅输出日志"));
+        layout->addRow(QStringLiteral("日志模板（不暂停）"), logInput);
+    }
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     layout->addRow(buttons);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
@@ -1315,6 +1286,7 @@ void DebugPane::editBreakpoint(int row) {
         return;
     breakpoints_[row].condition = condition->text();
     breakpoints_[row].hitCount = count->value();
+    if (logInput) breakpoints_[row].logMessage = logInput->text();
     renderBreakpoints();
     sync();
     emit changed();

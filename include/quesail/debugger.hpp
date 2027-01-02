@@ -70,6 +70,7 @@ struct DebugBreakpoint {
     QString routine, schema, key, condition;
     int line = 1, hitCount = 0, hits = 0;
     bool enabled = true;
+    QString logMessage;
 };
 struct DebugVariable {
     QString name, type, value, error;
@@ -81,11 +82,16 @@ struct DebugFrame {
     QString routine, schema, key, arguments;
     int engineFrame = 0;
 };
+struct DebugLineProfile {
+    int hitCount = 0;
+    qint64 totalMicros = 0;
+};
 struct DebugSnapshot {
     DebugState state = DebugState::Idle;
     QVector<DebugVariable> variables, watches;
     QVector<DebugFrame> frames;
     QSet<int> executableLines;
+    QMap<int, DebugLineProfile> lineStats;
     QString source, sourceKey, routine, schema, error, output;
     int line = 0, selectedFrame = 0;
     QVector<DebugSnapshot> traceSteps;

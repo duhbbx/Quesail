@@ -507,7 +507,7 @@ QJsonObject debugBreakpointJson(const DebugBreakpoint &b) {
             {"line", b.line},
             {"condition", b.condition},
             {"hitCount", b.hitCount},
-            {"enabled", b.enabled}};
+            {"enabled", b.enabled}, {"logMessage", b.logMessage}};
 }
 DebugBreakpoint debugBreakpointFromJson(const QJsonObject &j) {
     DebugBreakpoint b;
@@ -517,7 +517,7 @@ DebugBreakpoint debugBreakpointFromJson(const QJsonObject &j) {
     b.line = qBound(1, j["line"].toInt(1), 1000000);
     b.condition = j["condition"].toString().left(4096);
     b.hitCount = qBound(0, j["hitCount"].toInt(), 1000000000);
-    b.enabled = j["enabled"].toBool(true);
+    b.enabled = j["enabled"].toBool(true); b.logMessage = j["logMessage"].toString().left(4096);
     return b;
 }
 QVector<DebugVariable>

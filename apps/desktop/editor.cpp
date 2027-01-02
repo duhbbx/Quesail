@@ -4248,7 +4248,7 @@ void SqlEditor::setDebugBreakpoints(const QMap<int, QPair<bool, QString>> &marke
   sqlGutter()->update();
 }
 void SqlEditor::setDebugExecutionLine(int line,const QString& error){debugLine_=qMax(0,line);if(debugLine_)revealSqlLine(document()->findBlockByNumber(debugLine_-1));debugError_=error;updateEditorSelections();sqlGutter()->update();viewport()->update();}
-void SqlEditor::setDebugVariables(const QVector<quesail::DebugVariable>& vars,int activeLine,bool isReplay){if(debugOverlay_)debugOverlay_->setVariables(vars,activeLine,isReplay);} void SqlEditor::clearDebugVariables(){if(debugOverlay_)debugOverlay_->clear();}
+void SqlEditor::setDebugVariables(const QVector<quesail::DebugVariable>& vars,int activeLine,bool isReplay){if(debugOverlay_)debugOverlay_->setVariables(vars,activeLine,isReplay);} void SqlEditor::clearDebugVariables(){if(debugOverlay_)debugOverlay_->clear();} void SqlEditor::setDebugLineProfile(const QSet<int>& lines,const QMap<int,quesail::DebugLineProfile>& stats){if(debugOverlay_)debugOverlay_->setLineProfile(lines,stats);} void SqlEditor::clearDebugLineProfile(){if(debugOverlay_)debugOverlay_->clearLineProfile();}
 int SqlEditor::debugLineAt(int y) const { return lineAtViewportY(y); }
 
 int SqlEditor::computeSmartHomeColumn(const QString &lineText, int currentColumn) {
