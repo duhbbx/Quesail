@@ -11,6 +11,13 @@
 
 using namespace quesail;
 
+namespace quesail::detail {
+void collectOracleFamilyMemory(Database &db,
+                               DatabaseKind driver,
+                               const Cancellation &cancel,
+                               DatabaseStorageSnapshot &snap);
+} // namespace quesail::detail
+
 class DatabaseStorageUsageTest final : public QObject {
     Q_OBJECT
 
@@ -207,6 +214,89 @@ private slots:
         QCOMPARE(int(loaded.at(0).tables.size()), 1);
         QCOMPARE(loaded.at(0).tables.at(0).name, QStringLiteral("orders"));
         QCOMPARE(loaded.at(0).tables.at(0).totalBytes, qint64(6144));
+    }
+
+    void oraclePdbMemoryUsesParameterPgaTargetAndSubtractsSgaFree() {
+        class MockOracleDb final : public Database {
+        public:
+            bool multiRowCdb = false;
+            QStringList seenQueries;
+            QueryResult execute(const QString &sql, QueryLimits, const Cancellation &) override {
+                seenQueries.append(sql);
+                QueryResult res;
+                const qint64 MiB = 1024LL * 1024;
+                if (sql.contains(QLatin1String("FROM v$sga"), Qt::CaseInsensitive) &&
+                    !sql.contains(QLatin1String("v$sgastat"), Qt::CaseInsensitive)) {
+                    res.rows = {
+                        {QStringLiteral("Fixed Size"), 5 * MiB},
+                        {QStringLiteral("Variable Size"), 608 * MiB},
+                        {QStringLiteral("Database Buffers"), 912 * MiB},
+                        {QStringLiteral("Redo Buffers"), 4 * MiB},
+                    };
+                } else if (sql.contains(QLatin1String("FROM v$sgastat"), Qt::CaseInsensitive)) {
+                    res.rows = {{181 * MiB}};
+                } else if (sql.contains(QLatin1String("FROM v$pgastat"), Qt::CaseInsensitive)) {
+                    if (multiRowCdb) {
+                        res.rows = {
+                            {QStringLiteral("aggregate PGA target parameter"), 512 * MiB},
+                            {QStringLiteral("total PGA allocated"), 320 * MiB},
+                            {QStringLiteral("aggregate PGA target parameter"), 0},
+                            {QStringLiteral("total PGA allocated"), 2 * MiB},
+                        };
+                    } else {
+                        res.rows = {
+                            {QStringLiteral("aggregate PGA target parameter"), 0},
+                            {QStringLiteral("total PGA allocated"), 18 * MiB},
+                        };
+                    }
+                } else if (sql.contains(QLatin1String("FROM v$parameter"), Qt::CaseInsensitive)) {
+                    res.rows = {
+                        {QStringLiteral("sga_max_size"), 1536 * MiB},
+                        {QStringLiteral("sga_target"), 0},
+                        {QStringLiteral("memory_target"), 0},
+                        {QStringLiteral("memory_max_target"), 0},
+                        {QStringLiteral("pga_aggregate_target"), 512 * MiB},
+                        {QStringLiteral("pga_aggregate_limit"), 2048 * MiB},
+                    };
+                }
+                return res;
+            }
+            QString serverVersion() override { return QStringLiteral("23.26.1.0.0"); }
+            QStringList tables() override { return {}; }
+        };
+
+        const qint64 MiB = 1024LL * 1024;
+        const Cancellation cancel = cancellation();
+        StorageAlertPolicy policy;
+
+        // Case 1: Oracle 26ai PDB (v$pgastat reports target=0, real target in v$parameter).
+        MockOracleDb pdbDb;
+        DatabaseStorageSnapshot pdbSnap;
+        pdbSnap.profileId = QStringLiteral("ora-pdb");
+        pdbSnap.profileName = QStringLiteral("Oracle Free PDB");
+        quesail::detail::collectOracleFamilyMemory(pdbDb, DatabaseKind::Oracle, cancel, pdbSnap);
+        QCOMPARE(pdbSnap.memoryLimitBytes, 2048LL * MiB);
+        QCOMPARE(pdbSnap.memoryUsedBytes, (1529LL - 181LL + 18LL) * MiB);
+        QVERIFY(pdbSnap.memoryUsagePercent > 65.0 && pdbSnap.memoryUsagePercent < 68.0);
+        QCOMPARE(evaluateStorageAlert(pdbSnap, policy).severity, StorageAlertSeverity::Normal);
+
+        // Case 2: Oracle CDB multi-row v$pgastat (512 MB followed by 0 must not clobber target to 0).
+        MockOracleDb cdbDb;
+        cdbDb.multiRowCdb = true;
+        DatabaseStorageSnapshot cdbSnap;
+        cdbSnap.profileId = QStringLiteral("ora-cdb");
+        cdbSnap.profileName = QStringLiteral("Oracle Free CDB");
+        quesail::detail::collectOracleFamilyMemory(cdbDb, DatabaseKind::Oracle, cancel, cdbSnap);
+        QCOMPARE(cdbSnap.memoryLimitBytes, 2048LL * MiB);
+        QCOMPARE(cdbSnap.memoryUsedBytes, (1529LL - 181LL + 320LL) * MiB);
+        QVERIFY(cdbSnap.memoryUsagePercent > 80.0 && cdbSnap.memoryUsagePercent < 83.0);
+
+        // Case 3: Verify internal Oracle schemas are excluded from DBA_SEGMENTS ownerFilter.
+        QFile usageSrc(QString::fromUtf8(QT_TESTCASE_SOURCEDIR) + QStringLiteral("/src/core/database_storage_usage.cpp"));
+        QVERIFY(usageSrc.open(QIODevice::ReadOnly));
+        const QString usageText = QString::fromUtf8(usageSrc.readAll());
+        QVERIFY(usageText.contains(QStringLiteral("'AUDSYS'")));
+        QVERIFY(usageText.contains(QStringLiteral("'VECSYS'")));
     }
 };
 

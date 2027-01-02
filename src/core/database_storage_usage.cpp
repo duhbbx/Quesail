@@ -475,7 +475,10 @@ void collectOracleFamilyStorage(Database &db,
 
     if (!summaryOnly && !(cancel && cancel->load())) {
         const QString ownerFilter = schemaScope.trimmed().isEmpty()
-            ? QStringLiteral("owner NOT IN ('SYS','SYSTEM','CTXSYS','MDSYS','XDB','OUTLN')")
+            ? QStringLiteral("owner NOT IN ('SYS','SYSTEM','CTXSYS','MDSYS','XDB','OUTLN',"
+                             "'AUDSYS','VECSYS','WMSYS','DBSNMP','OJVMSYS','ORDSYS','DVSYS',"
+                             "'LBACSYS','GSMADMIN_INTERNAL','APPQOSSYS','DBSFWUSER','GGSYS',"
+                             "'SYSBACKUP','SYSDG','SYSKM','SYSRAC','SYS$UMF')")
             : QStringLiteral("owner = %1").arg(sqlLit(schemaScope.trimmed()));
         const QString ownerSql = QStringLiteral(
                                      "SELECT owner, SUM(bytes) FROM DBA_SEGMENTS WHERE %1 GROUP BY owner ORDER BY 2 DESC")

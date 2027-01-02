@@ -340,6 +340,19 @@ void collectOracleFamilyMemory(Database &db,
                           quesail::trText(QStringLiteral("v$sga 组件")));
         }
     }
+    qint64 sgaFree = 0;
+    const auto sgaFreeRes = safeMemoryQuery(
+        db,
+        QStringLiteral("SELECT COALESCE(SUM(bytes), 0) FROM v$sgastat WHERE LOWER(name) LIKE '%free memory%'"),
+        cancel);
+    if (sgaFreeRes.error.isEmpty() && !sgaFreeRes.rows.isEmpty()) {
+        sgaFree = qMin(sgaTotal, toNonNegInt(sgaFreeRes.rows.at(0).value(0)));
+        if (sgaFree > 0) {
+            addMemoryItem(snap, QStringLiteral("SGA · free memory"), sgaFree, sgaTotal > 0 ? sgaTotal : -1,
+                          sgaTotal > 0 ? double(sgaFree) * 100.0 / double(sgaTotal) : -1.0,
+                          quesail::trText(QStringLiteral("v$sga 组件")));
+        }
+    }
     qint64 pgaTarget = 0;
     qint64 pgaAlloc = 0;
     const auto pgaRes = safeMemoryQuery(
@@ -354,19 +367,22 @@ void collectOracleFamilyMemory(Database &db,
             const QString name = r.value(0).toString();
             const qint64 val = toNonNegInt(r.value(1));
             if (name == QLatin1String("aggregate PGA target parameter"))
-                pgaTarget = val;
+                pgaTarget = qMax(pgaTarget, val);
             else if (name == QLatin1String("total PGA allocated"))
-                pgaAlloc = val;
+                pgaAlloc = qMax(pgaAlloc, val);
             addMemoryItem(snap, QStringLiteral("PGA · ") + name, val, -1, -1.0,
                           quesail::trText(QStringLiteral("v$pgastat 统计")));
         }
     }
     qint64 sgaMax = 0;
     qint64 memMaxTarget = 0;
+    qint64 pgaParamTarget = 0;
+    qint64 pgaParamLimit = 0;
     const auto paramRes = safeMemoryQuery(
         db,
         QStringLiteral("SELECT name, value FROM v$parameter WHERE name IN "
-                       "('sga_max_size','sga_target','memory_target','memory_max_target')"),
+                       "('sga_max_size','sga_target','memory_target','memory_max_target',"
+                       "'pga_aggregate_target','pga_aggregate_limit')"),
         cancel);
     if (paramRes.error.isEmpty()) {
         for (int i = 0; i < int(paramRes.rows.size()); ++i) {
@@ -376,10 +392,16 @@ void collectOracleFamilyMemory(Database &db,
                 sgaMax = val;
             else if (name == QLatin1String("memory_max_target"))
                 memMaxTarget = val;
+            else if (name == QLatin1String("pga_aggregate_target"))
+                pgaParamTarget = val;
+            else if (name == QLatin1String("pga_aggregate_limit"))
+                pgaParamLimit = val;
         }
     }
-    const qint64 used = sgaTotal + pgaAlloc;
-    const qint64 limit = qMax(memMaxTarget, qMax(sgaMax + pgaTarget, sgaTotal + pgaTarget));
+    const qint64 effectivePgaBudget = qMax(pgaTarget, pgaParamTarget > 0 ? pgaParamTarget : pgaParamLimit);
+    const qint64 sgaUsed = qMax<qint64>(0, sgaTotal - sgaFree);
+    const qint64 used = sgaUsed + pgaAlloc;
+    const qint64 limit = qMax(memMaxTarget, qMax(sgaMax + effectivePgaBudget, sgaTotal + effectivePgaBudget));
     if (used > 0 || limit > 0) {
         snap.memoryUsedBytes = used;
         snap.memoryLimitBytes = limit > 0 ? limit : -1;
