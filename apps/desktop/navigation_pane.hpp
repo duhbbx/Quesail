@@ -166,6 +166,9 @@ class NavigationPane final : public QWidget {
     void setDialogOpen(bool open);
     int treeItemCount() const;
     void setSilentCredentialLoader(CredentialPrompt loader);
+    void startStartupAutoConnect(const QStringList &profileIds);
+    bool startupAutoConnectActive() const;
+    int startupAutoConnectFailureCount() const;
     QJsonObject captureNavigationState() const;
     void restoreNavigationState(const QJsonObject &state, const QString &mode);
     void cancelNavigationRestore();
@@ -289,6 +292,14 @@ class NavigationPane final : public QWidget {
         bool scheduled = false;
     };
     std::optional<NavigationRestoreState> navigationRestore_;
+    struct StartupAutoConnectState {
+        QStringList queue;
+        QString waitingProfileId;
+        QStringList failedNames;
+        bool scheduled = false;
+    };
+    std::optional<StartupAutoConnectState> startupAutoConnect_;
+    int lastStartupAutoConnectFailureCount_ = 0;
     bool refreshScheduled_ = false;
     bool menuOpen_ = false;
     bool dialogOpen_ = false;
@@ -329,6 +340,13 @@ class NavigationPane final : public QWidget {
     void handleNavigationRestoreFailure(QTreeWidgetItem *item);
     void onNavigationItemCollapsedDuringRestore(QTreeWidgetItem *item);
     void onNavigationConnectionClearedDuringRestore(const QString &profileId);
+    void scheduleStartupAutoConnect(int delayMs = 250);
+    void advanceStartupAutoConnect();
+    bool isStartupAutoConnectWaiting(const QTreeWidgetItem *item) const;
+    void onStartupAutoConnectLoaded(QTreeWidgetItem *item);
+    void handleStartupAutoConnectFailure(QTreeWidgetItem *item, const QString &errorDetail);
+    void recordStartupAutoConnectFailure(QTreeWidgetItem *item, const QString &profileName, const QString &reason);
+    void cancelStartupAutoConnectForProfile(const QString &profileId);
     void scheduleCachedSearch();
     void searchCachedObjects();
     void refreshNextItem();

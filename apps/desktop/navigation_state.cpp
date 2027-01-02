@@ -2,6 +2,7 @@
 #include "navigation_pane_roles.hpp"
 #include "components.hpp"
 #include "quesail/driver_packages.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/query_service.hpp"
 #include <QJsonArray>
 #include <QJsonObject>
@@ -570,4 +571,193 @@ void NavigationPane::onNavigationConnectionClearedDuringRestore(const QString &p
         navigationRestore_->waiting.data(ProfileRole).toString() == profileId) {
         navigationRestore_->waiting = QPersistentModelIndex();
     }
+}
+
+void NavigationPane::startStartupAutoConnect(const QStringList &profileIds) {
+    startupAutoConnect_.reset();
+    lastStartupAutoConnectFailureCount_ = 0;
+    if (profileIds.isEmpty())
+        return;
+    StartupAutoConnectState state;
+    state.queue = profileIds;
+    startupAutoConnect_ = std::move(state);
+    scheduleStartupAutoConnect(350);
+}
+
+bool NavigationPane::startupAutoConnectActive() const {
+    return startupAutoConnect_.has_value();
+}
+
+int NavigationPane::startupAutoConnectFailureCount() const {
+    return lastStartupAutoConnectFailureCount_;
+}
+
+bool NavigationPane::isStartupAutoConnectWaiting(const QTreeWidgetItem *item) const {
+    if (!startupAutoConnect_ || !item || startupAutoConnect_->waitingProfileId.isEmpty())
+        return false;
+    return item->data(0, ProfileRole).toString() == startupAutoConnect_->waitingProfileId &&
+           item->data(0, CatalogRole).value<quesail::CatalogNode>().kind == QLatin1String("connection");
+}
+
+void NavigationPane::cancelStartupAutoConnectForProfile(const QString &profileId) {
+    if (!startupAutoConnect_ || profileId.isEmpty())
+        return;
+    startupAutoConnect_->queue.removeAll(profileId);
+    if (startupAutoConnect_->waitingProfileId == profileId) {
+        startupAutoConnect_->waitingProfileId.clear();
+        scheduleStartupAutoConnect(0);
+    }
+}
+
+void NavigationPane::scheduleStartupAutoConnect(int delayMs) {
+    if (!startupAutoConnect_ || startupAutoConnect_->scheduled)
+        return;
+    startupAutoConnect_->scheduled = true;
+    QTimer::singleShot(delayMs, this, [this] {
+        if (!startupAutoConnect_)
+            return;
+        startupAutoConnect_->scheduled = false;
+        advanceStartupAutoConnect();
+    });
+}
+
+void NavigationPane::recordStartupAutoConnectFailure(QTreeWidgetItem *item,
+                                                     const QString &profileName,
+                                                     const QString &reason) {
+    if (item && tree_) {
+        {
+            const QSignalBlocker blocker(tree_);
+            qDeleteAll(item->takeChildren());
+            item->setExpanded(false);
+        }
+        item->setData(0, LoadedRole, false);
+        item->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
+        const QString id = item->data(0, ProfileRole).toString();
+        const auto pIt = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                      [&](const auto &p) { return p.id == id; });
+        if (pIt != profiles_.cend())
+            updateConnectionTooltip(*pIt);
+        const QString detail = reason.trimmed().isEmpty()
+            ? quesail::trText(QStringLiteral("连接失败"))
+            : reason.trimmed();
+        const QString tip = item->toolTip(0);
+        const QString notice = quesail::trText(QStringLiteral("上次启动自动连接失败：%1（右键刷新或双击可重试）")).arg(detail);
+        item->setToolTip(0, tip.isEmpty() ? notice : (tip + QLatin1Char('\n') + notice));
+    }
+    if (startupAutoConnect_) {
+        const QString label = profileName.trimmed().isEmpty() ? QStringLiteral("?") : profileName.trimmed();
+        if (!startupAutoConnect_->failedNames.contains(label))
+            startupAutoConnect_->failedNames.append(label);
+        lastStartupAutoConnectFailureCount_ = int(startupAutoConnect_->failedNames.size());
+        if (lastStartupAutoConnectFailureCount_ == 1) {
+            emit statusChanged(quesail::trText(QStringLiteral("启动自动连接未就绪：%1（悬停节点查看原因，右键可重试）"))
+                                   .arg(startupAutoConnect_->failedNames.first()));
+        } else {
+            emit statusChanged(quesail::trText(QStringLiteral("%1 个启动自动连接未就绪（悬停节点查看原因，右键可重试）"))
+                                   .arg(lastStartupAutoConnectFailureCount_));
+        }
+    }
+    updateTreePresentation();
+}
+
+void NavigationPane::advanceStartupAutoConnect() {
+    if (!startupAutoConnect_ || !tree_)
+        return;
+    if (!startupAutoConnect_->waitingProfileId.isEmpty())
+        return;
+    if (dialogOpen_ || menuOpen_ || navigationRestoreActive() ||
+        service_.operationBusy() || service_.catalogBusy() || !refreshRequest_.isEmpty()) {
+        scheduleStartupAutoConnect(250);
+        return;
+    }
+
+    while (!startupAutoConnect_->queue.isEmpty()) {
+        const QString id = startupAutoConnect_->queue.takeFirst();
+        auto pIt = std::find_if(profiles_.begin(), profiles_.end(),
+                                [&](const auto &p) { return p.id == id; });
+        QTreeWidgetItem *item = connectionItem(id);
+        if (pIt == profiles_.end() || !item || connectionOpen(id) || item->data(0, LoadedRole).toBool())
+            continue;
+        if (!isAutoRestorableProfile(*pIt))
+            continue;
+
+        const auto missing = quesail::checkMissingDriverForConnection(*pIt);
+        if (missing.reason != quesail::MissingDriverReason::None) {
+            recordStartupAutoConnectFailure(item, pIt->name, missing.message);
+            continue;
+        }
+
+        const bool hasSavedCreds =
+            pIt->driver == quesail::DatabaseKind::SQLite ||
+            pIt->savePassword ||
+            pIt->credentialSource == quesail::CredentialSource::Passwordless ||
+            quesail::usesExternalDatabaseAuth(*pIt);
+        const bool needsSshPrompt =
+            pIt->ssh.enabled && !pIt->ssh.savePassword &&
+            (pIt->ssh.authentication == quesail::SshAuthentication::Password ||
+             pIt->ssh.authentication == quesail::SshAuthentication::PasswordAndKey);
+        if (!hasSavedCreds || needsSshPrompt || !silentCredentialLoader_ || !silentCredentialLoader_(*pIt)) {
+            recordStartupAutoConnectFailure(item, pIt->name, quesail::trText(QStringLiteral("需要手动输入凭据")));
+            continue;
+        }
+
+        auto node = item->data(0, CatalogRole).value<quesail::CatalogNode>();
+        node.tableProperties[QStringLiteral("catalogObjectLimit")] = effectiveCatalogLimit(id, node);
+        const QString request = item->data(0, RequestRole).toString();
+        startupAutoConnect_->waitingProfileId = id;
+        if (service_.catalog(*pIt, node, request, false)) {
+            catalogRequest_ = request;
+            emit catalogActivityChanged();
+            return;
+        }
+        startupAutoConnect_->waitingProfileId.clear();
+        startupAutoConnect_->queue.prepend(id);
+        scheduleStartupAutoConnect(250);
+        return;
+    }
+
+    lastStartupAutoConnectFailureCount_ = int(startupAutoConnect_->failedNames.size());
+    startupAutoConnect_.reset();
+}
+
+void NavigationPane::onStartupAutoConnectLoaded(QTreeWidgetItem *item) {
+    if (!startupAutoConnect_)
+        return;
+    startupAutoConnect_->waitingProfileId.clear();
+    if (item && tree_) {
+        {
+            const QSignalBlocker blocker(tree_);
+            item->setExpanded(true);
+        }
+        const QString id = item->data(0, ProfileRole).toString();
+        const auto pIt = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                      [&](const auto &p) { return p.id == id; });
+        if (pIt != profiles_.cend())
+            updateConnectionTooltip(*pIt);
+    }
+    scheduleStartupAutoConnect(0);
+}
+
+void NavigationPane::handleStartupAutoConnectFailure(QTreeWidgetItem *item, const QString &errorDetail) {
+    if (!startupAutoConnect_)
+        return;
+    startupAutoConnect_->waitingProfileId.clear();
+    if (!errorDetail.trimmed().isEmpty()) {
+        QString profileName;
+        if (item) {
+            const QString id = item->data(0, ProfileRole).toString();
+            const auto pIt = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                          [&](const auto &p) { return p.id == id; });
+            profileName = pIt != profiles_.cend() ? pIt->name : item->text(0);
+        }
+        recordStartupAutoConnectFailure(item, profileName, errorDetail);
+    } else if (item && tree_) {
+        const QSignalBlocker blocker(tree_);
+        qDeleteAll(item->takeChildren());
+        item->setExpanded(false);
+        item->setData(0, LoadedRole, false);
+        item->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
+        updateTreePresentation();
+    }
+    scheduleStartupAutoConnect(0);
 }

@@ -187,7 +187,7 @@ QVector<NodeAction> buildConnectionActions(DatabaseKind d, bool opened) {
     }
 
     const auto c = sqlConnectionCapabilities(d);
-    QVector<A> a{A::ViewConnection, A::EditConnection, A::NewConnection, A::DeleteConnection,
+    QVector<A> a{A::ViewConnection, A::EditConnection, A::ToggleAutoConnect, A::NewConnection, A::DeleteConnection,
                  A::DuplicateConnection, A::RenameConnection, A::ExportConnection,
                  A::CopyConnectionInfo, A::Separator};
     if (c.canNewDatabase) a << A::NewDatabase;

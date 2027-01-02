@@ -1339,6 +1339,49 @@ private slots:
         QTest::qWait(20);
         QCOMPARE(optedOut.columnWidth(0), 91);
     }
+
+    void connectionContextMenuTogglesStartupAutoConnect() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        quesail::ConnectionProfile p;
+        p.id = QStringLiteral("toggle-autoconnect-sqlite");
+        p.name = QStringLiteral("Toggle AutoConnect SQLite");
+        p.driver = quesail::DatabaseKind::SQLite;
+        p.database = dir.filePath(QStringLiteral("toggle.db"));
+        p.advanced.autoConnect = true;
+        quesail::ProfileStore store(quesail::localStorePath(dir.path()));
+        store.save({p});
+
+        MainWindow window(dir.path(), nullptr, nullptr, false, false);
+        auto *nav = window.findChild<NavigationPane *>();
+        QVERIFY(nav != nullptr);
+        auto *item = nav->connectionItem(p.id);
+        QVERIFY(item != nullptr);
+
+        QMenu menu;
+        emit nav->populateContextMenu(&menu, item);
+        auto *toggleAct = menu.findChild<QAction *>(QStringLiteral("contextToggleAutoConnect"));
+        QVERIFY(toggleAct != nullptr);
+        QCOMPARE(toggleAct->text(), QStringLiteral("取消启动时自动连接"));
+        toggleAct->trigger();
+        QCoreApplication::processEvents();
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            const auto loaded = store.load();
+            return loaded.size() == 1 && !loaded.first().advanced.autoConnect;
+        }(), 3000);
+
+        QMenu menu2;
+        emit nav->populateContextMenu(&menu2, item);
+        auto *toggleAct2 = menu2.findChild<QAction *>(QStringLiteral("contextToggleAutoConnect"));
+        QVERIFY(toggleAct2 != nullptr);
+        QCOMPARE(toggleAct2->text(), QStringLiteral("启用启动时自动连接"));
+        toggleAct2->trigger();
+        QCoreApplication::processEvents();
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            const auto loaded = store.load();
+            return loaded.size() == 1 && loaded.first().advanced.autoConnect;
+        }(), 3000);
+    }
 };
 
 QTEST_MAIN(Wave2DesktopUxTest)

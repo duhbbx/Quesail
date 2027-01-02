@@ -1040,6 +1040,72 @@ private slots:
         QCOMPARE(expandedSpy.count(), 1);
         QCOMPARE(expandedSpy.first().first().toString(), p.id);
     }
+
+    void startupAutoConnectFailsSilentlyWithAggregatedSummary() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        quesail::ConnectionProfile p1;
+        p1.id = QStringLiteral("auto-pg-nocred");
+        p1.name = QStringLiteral("Auto PG Offline");
+        p1.driver = quesail::DatabaseKind::PostgreSQL;
+        p1.host = QStringLiteral("127.0.0.1");
+        p1.port = 1;
+        p1.savePassword = false;
+        p1.advanced.autoConnect = true;
+
+        quesail::ConnectionProfile p2;
+        p2.id = QStringLiteral("auto-sqlite-bad");
+        p2.name = QStringLiteral("Auto SQLite BadPath");
+        p2.driver = quesail::DatabaseKind::SQLite;
+        p2.database = dir.filePath(QStringLiteral("no_such_dir_xyz/missing.db"));
+        p2.advanced.autoConnect = true;
+
+        QVector<quesail::ConnectionProfile> profiles{p1, p2};
+        quesail::ProfileStore store(dir.filePath(QStringLiteral("profiles.sqlite")));
+        store.save(profiles);
+        quesail::QueryService service;
+        QJsonObject tableSettings;
+        NavigationPane pane(service, profiles, store, dir.filePath(QStringLiteral("meta.sqlite")),
+                            tableSettings, [](const QJsonObject &) { return true; },
+                            [](quesail::ConnectionProfile &) { return false; });
+        pane.setSilentCredentialLoader([](quesail::ConnectionProfile &) { return true; });
+        pane.rebuild();
+
+        QSignalSpy errorSpy(&pane, &NavigationPane::errorOccurred);
+        QSignalSpy driverSpy(&pane, &NavigationPane::missingDriverDetected);
+        QSignalSpy statusSpy(&pane, &NavigationPane::statusChanged);
+
+        // Single failure emits named non-blocking status message and collapses silently.
+        pane.startStartupAutoConnect(QStringList{p1.id});
+        QTRY_VERIFY_WITH_TIMEOUT(!pane.startupAutoConnectActive(), 5000);
+        QCOMPARE(errorSpy.count(), 0);
+        QCOMPARE(driverSpy.count(), 0);
+        QCOMPARE(pane.startupAutoConnectFailureCount(), 1);
+        auto *item1 = pane.connectionItem(p1.id);
+        QVERIFY(item1 != nullptr);
+        QVERIFY(!item1->isExpanded());
+        QCOMPARE(item1->childCount(), 0);
+        QVERIFY(item1->toolTip(0).contains(QStringLiteral("上次启动自动连接失败")));
+        QVERIFY(!statusSpy.isEmpty());
+        QVERIFY(statusSpy.last().first().toString().contains(p1.name));
+
+        // Multiple failures (credential skip + async catalog failure) aggregate count in status bar with zero modals.
+        statusSpy.clear();
+        pane.startStartupAutoConnect(QStringList{p1.id, p2.id});
+        QTRY_VERIFY_WITH_TIMEOUT(!pane.startupAutoConnectActive(), 10000);
+        QCOMPARE(errorSpy.count(), 0);
+        QCOMPARE(driverSpy.count(), 0);
+        QCOMPARE(pane.startupAutoConnectFailureCount(), 2);
+        auto *item2 = pane.connectionItem(p2.id);
+        QVERIFY(item2 != nullptr);
+        QVERIFY(!item1->isExpanded());
+        QVERIFY(!item2->isExpanded());
+        QCOMPARE(item2->childCount(), 0);
+        QVERIFY(item2->toolTip(0).contains(QStringLiteral("上次启动自动连接失败")));
+        QVERIFY(!statusSpy.isEmpty());
+        QVERIFY(statusSpy.last().first().toString().contains(QStringLiteral("2")));
+    }
 };
 
 QTEST_MAIN(NavigationStateRestoreTest)

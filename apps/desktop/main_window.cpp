@@ -682,48 +682,15 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
             &MainWindow::refreshWorkspaceActivity);
     connect(&service_, &quesail::QueryService::tableTaskCompleted, this,
             &MainWindow::refreshWorkspaceActivity);
-    auto *startupConnections = new QTimer(this);
-    startupConnections->setInterval(350);
+    navigation_->setSilentCredentialLoader([this](quesail::ConnectionProfile &profile) {
+        return connectionController_->prepareSilentCredentials(profile);
+    });
     QStringList startupIds;
     for (const auto &p : profiles_)
         if (autoConnectOnStartup_ && p.advanced.autoConnect && !quesail::isNonDatabaseConnection(p.driver))
             startupIds << p.id;
-    connect(startupConnections, &QTimer::timeout, this,
-            [this, startupConnections, ids = startupIds]() mutable {
-                if (service_.busy())
-                    return;
-                if (ids.isEmpty()) {
-                    startupConnections->stop();
-                    startupConnections->deleteLater();
-                    return;
-                }
-                auto id = ids.takeFirst();
-                auto profile =
-                    std::find_if(profiles_.begin(), profiles_.end(),
-                                 [&](const auto &p) { return p.id == id; });
-                if (profile == profiles_.end())
-                    return;
-                bool credentials =
-                    profile->driver == quesail::DatabaseKind::SQLite ||
-                    profile->savePassword ||
-                    profile->credentialSource ==
-                        quesail::CredentialSource::Passwordless ||
-                    quesail::usesExternalDatabaseAuth(*profile);
-                if (!credentials ||
-                    (profile->ssh.enabled && !profile->ssh.savePassword &&
-                     (profile->ssh.authentication ==
-                          quesail::SshAuthentication::Password ||
-                      profile->ssh.authentication ==
-                          quesail::SshAuthentication::PasswordAndKey))) {
-                    status_->setText(quesail::trText(QStringLiteral("%1 需要手动输入凭据，已跳过自动连接")).arg(profile->name));
-                    return;
-                }
-                navigation_->openConnection(navigation_->connectionItem(id));
-            });
     if (!startupIds.isEmpty())
-        startupConnections->start();
-    else
-        startupConnections->deleteLater();
+        navigation_->startStartupAutoConnect(startupIds);
     setupMenus();
     setupRightScriptRepoAndUtilityBar(findChild<QSplitter *>(QStringLiteral("workspaceSplitter")));
     updateWorkspaceActions();

@@ -42,7 +42,7 @@ private slots:
             int(NodeAction::ServerAccounts), int(NodeAction::ServerDashboard),
             int(NodeAction::Connect),
             int(NodeAction::Disconnect), int(NodeAction::DisconnectAll),
-            int(NodeAction::EditConnection), int(NodeAction::RenameConnection),
+            int(NodeAction::EditConnection), int(NodeAction::ToggleAutoConnect), int(NodeAction::RenameConnection),
             int(NodeAction::MoveConnection), int(NodeAction::DeleteConnection),
             int(NodeAction::ImportConnections), int(NodeAction::ExportConnection),
             int(NodeAction::FlushRedisAllDatabases), int(NodeAction::OpenQueryLibrary)};
@@ -309,7 +309,7 @@ private slots:
             }
             const auto connCaps = sqlConnectionCapabilities(drv);
             const auto connMenu = nodeActions(QStringLiteral("connection"), true, drv);
-            for (const A expected : {A::ViewConnection, A::EditConnection, A::NewQuery, A::DbaTools,
+            for (const A expected : {A::ViewConnection, A::EditConnection, A::ToggleAutoConnect, A::NewQuery, A::DbaTools,
                                      A::Disconnect, A::Refresh}) {
                 if (!connMenu.contains(expected))
                     failures << QStringLiteral("%1 | connection missing %2").arg(entry.name, nodeActionName(expected));

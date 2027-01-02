@@ -12,7 +12,7 @@ namespace quesail {
 enum class NodeAction {
     GenerateSql, Separator, NewConnection, ViewConnection, DuplicateConnection, NewGroup,
     ServerAccounts, ServerDashboard, DbaTools, OpenScheduledJobs, Connect, Disconnect,
-    DisconnectGroup, DisconnectAll, EditConnection, RenameConnection, MoveConnection,
+    DisconnectGroup, DisconnectAll, EditConnection, ToggleAutoConnect, RenameConnection, MoveConnection,
     DeleteConnection, RenameGroup, DeleteGroup, OpenDatabase, CloseDatabase, NewDatabase,
     NewSchema, DropNamespace, RenameNamespace, NamespaceProperties, EditDatabase,
     DatabaseConsole, RunDatabaseSqlFile, DumpDatabaseSql, CopyDatabase, DatabaseDictionary,

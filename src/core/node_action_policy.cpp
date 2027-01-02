@@ -202,6 +202,7 @@ quint32 nodeActionAllowedRoles(NodeAction action) {
     case A::Disconnect:
     case A::DisconnectAll:
     case A::EditConnection:
+    case A::ToggleAutoConnect:
     case A::RenameConnection:
     case A::MoveConnection:
     case A::DeleteConnection:
@@ -428,6 +429,7 @@ QString nodeActionName(NodeAction action) {
     case A::DisconnectGroup: return QStringLiteral("DisconnectGroup");
     case A::DisconnectAll: return QStringLiteral("DisconnectAll");
     case A::EditConnection: return QStringLiteral("EditConnection");
+    case A::ToggleAutoConnect: return QStringLiteral("ToggleAutoConnect");
     case A::RenameConnection: return QStringLiteral("RenameConnection");
     case A::MoveConnection: return QStringLiteral("MoveConnection");
     case A::DeleteConnection: return QStringLiteral("DeleteConnection");

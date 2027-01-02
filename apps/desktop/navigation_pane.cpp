@@ -1178,6 +1178,7 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
         return;
     const auto node = data.value<quesail::CatalogNode>();
     const auto id = item->data(0, ProfileRole).toString();
+    cancelStartupAutoConnectForProfile(id);
     const auto p = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &entry) {
         return entry.id == id;
     });
@@ -1991,6 +1992,7 @@ void NavigationPane::openConnection(QTreeWidgetItem *item) {
             "connection")
         return;
     const auto id = item->data(0, ProfileRole).toString();
+    cancelStartupAutoConnectForProfile(id);
     const auto p = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &entry) {
         return entry.id == id;
     });
@@ -2788,6 +2790,7 @@ void NavigationPane::applyCatalogResult(const QString &request,
             continue;
         const bool locating = cachedLocation_ && cachedLocation_->waiting == tree_->indexFromItem(item);
         const bool restoring = navigationRestore_ && navigationRestore_->waiting == tree_->indexFromItem(item);
+        const bool startupAuto = isStartupAutoConnectWaiting(item);
         item->setData(0, PrefetchedCountRole, QVariant{});
         QString requestedFolder;
         if (pendingFolder_ &&
@@ -2800,6 +2803,10 @@ void NavigationPane::applyCatalogResult(const QString &request,
         if (!result.error.isEmpty() || result.cancelled) {
             if (restoring) {
                 handleNavigationRestoreFailure(item);
+                return;
+            }
+            if (startupAuto) {
+                handleStartupAutoConnectFailure(item, result.cancelled ? QString{} : quesail::ui::translateErrorText(result.error));
                 return;
             }
             if (!result.cancelled) {
@@ -2865,7 +2872,7 @@ void NavigationPane::applyCatalogResult(const QString &request,
         }
         item->setChildIndicatorPolicy(
             QTreeWidgetItem::DontShowIndicatorWhenChildless);
-        if (!background && !restoring)
+        if (!background && !restoring && !startupAuto)
             emit statusChanged(
                 quesail::trText(QString("已加载 %1 个对象")).arg(result.nodes.size()));
         updateTreePresentation();
@@ -2875,6 +2882,7 @@ void NavigationPane::applyCatalogResult(const QString &request,
         if (isNamespace && pendingOpenQueryKey_ == nsKey) pendingOpenQueryKey_.clear();
         if (openQuery) emit databaseOpened(profileId, loadedNode);
         if (restoring) onNavigationRestoreCatalogLoaded(item);
+        if (startupAuto) onStartupAutoConnectLoaded(item);
         if (locating && cachedLocation_) advanceCachedLocation();
         if (!requestedFolder.isEmpty() && item->isExpanded() && !item->isHidden()) advanceFolderNavigation(item, requestedFolder);
         break;

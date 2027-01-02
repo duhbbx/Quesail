@@ -8,7 +8,7 @@
 #include "navigation_partition_actions.hpp"
 #include "duckdb_navigation_helpers.hpp"
 #include "quesail/trigger_design.hpp"
-#include "main_window.hpp"
+#include "main_window_internal.hpp"
 #include "data_transfer_pane.hpp"
 #include "quesail/data_transfer.hpp"
 #include "quesail/document_data_generation.hpp"
@@ -165,7 +165,7 @@ Icon nodeActionIcon(quesail::NodeAction action, const QString &nodeKind = {}) {
   case A::FlushRedisDatabase: case A::FlushRedisAllDatabases: case A::RemoveSnippetGroup: return Icon::Remove;
   case A::MoveConnection:
   case A::ManageTableGroup: return Icon::Folder;
-  case A::ToggleFavoriteTable: return Icon::Check;
+  case A::ToggleFavoriteTable: case A::ToggleAutoConnect: return Icon::Check;
   case A::InnoDbTablespaceTransport: case A::ManagePartitions: return Icon::Settings;
   case A::BrowseRedisKeys: return Icon::Search;
   case A::OpenDatabase:
@@ -1123,6 +1123,9 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     case A::EditConnection:
       menu.addAction(editConnectionAction_);
+      break;
+    case A::ToggleAutoConnect:
+      if (profile != profiles_.cend()) { const bool next = !profile->advanced.autoConnect; const QString name = profile->name; added = menu.addAction(next ? QStringLiteral("启用启动时自动连接") : QStringLiteral("取消启动时自动连接"), this, [this, id, name, next] { auto it = std::find_if(profiles_.begin(), profiles_.end(), [&](const auto &p) { return p.id == id; }); if (it == profiles_.end()) return; it->advanced.autoConnect = next; saveProfileMetadataAsync(store_, id, [next](quesail::ConnectionProfile &entry) { if (entry.advanced.autoConnect == next) return false; entry.advanced.autoConnect = next; return true; }, this, [this](const QString &err) { if (!err.isEmpty()) showError(quesail::trText(QStringLiteral("无法保存连接配置")), err); else lastConnectionsDigest_ = quesail::desktop::main_window_detail::connectionsDigest(dataDirectory_); }); status_->setText(quesail::trText(next ? QStringLiteral("已启用“%1”的启动时自动连接") : QStringLiteral("已取消“%1”的启动时自动连接")).arg(name)); }); added->setObjectName("contextToggleAutoConnect"); }
       break;
     case A::Disconnect: {
       const QPersistentModelIndex index(navigation_->indexFor(item));
