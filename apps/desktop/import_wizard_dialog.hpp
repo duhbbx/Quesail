@@ -3,6 +3,8 @@
 #include "components.hpp"
 #include "quesail/background_tasks.hpp"
 #include "quesail/table_design.hpp"
+#include "quesail/tabular_import.hpp"
+#include <QHash>
 #include <QList>
 #include <QStringList>
 #include <QVector>
@@ -16,6 +18,7 @@ class QThread;
 
 class ImportMappingModel;
 class ImportPreviewModel;
+class TabularSourceOptionsBar;
 
 class ImportWizardDialog final : public quesail::ui::Dialog {
     Q_OBJECT
@@ -95,6 +98,8 @@ signals:
 
 private:
     struct LoadedSourcePreview {
+        quesail::TabularSourceFormat resolvedFormat = quesail::TabularSourceFormat::Csv;
+        QString detectedEncoding = QStringLiteral("UTF-8");
         bool isXlsx = false;
         QStringList sheets;
         int selectedSheet = 0;
@@ -107,15 +112,20 @@ private:
     };
 
     void chooseFile();
+    void editSelectedColumnTransform();
+    void saveTemplate();
+    void loadTemplate();
+    void chooseRejectedRowsPath();
     void reloadPreview();
     void applyLoadedPreview(quint64 generation, const LoadedSourcePreview &preview);
     void updateControls();
     void updateSqlPreview();
     void startImport();
     void stopImport();
-    void finishImport(qint64 imported, qint64 failed, const QStringList &errors,
-                      bool cancelled, const QString &fatalError);
+    void finishImport(const quesail::TabularImportResult &result);
     void appendLogLine(const QString &line);
+    quesail::TabularSourceOptions currentSourceOptions(int sheetIndex = 0) const;
+    QVector<quesail::TabularColumnMapping> buildTabularMappings() const;
 
     quesail::ConnectionProfile profile_;
     quesail::CatalogNode tableNode_;
@@ -136,6 +146,7 @@ private:
     quesail::ui::CheckBox *stopOnError_ = nullptr;
     quesail::ui::CheckBox *ignoreDuplicates_ = nullptr;
     quesail::ui::Select *conflictModeSelect_ = nullptr;
+    TabularSourceOptionsBar *optionsBar_ = nullptr;
 
     QTabWidget *tabs_ = nullptr;
     QTableView *mappingView_ = nullptr;
@@ -148,8 +159,14 @@ private:
     ImportPreviewModel *previewModel_ = nullptr;
     quesail::ui::PushButton *autoMapButton_ = nullptr;
     quesail::ui::PushButton *clearMapButton_ = nullptr;
+    quesail::ui::PushButton *transformButton_ = nullptr;
+    quesail::ui::PushButton *saveTemplateButton_ = nullptr;
+    quesail::ui::PushButton *loadTemplateButton_ = nullptr;
+    quesail::ui::PushButton *rejectedPathButton_ = nullptr;
     QLabel *summaryLabel_ = nullptr;
     QVector<QVector<QVariant>> previewRows_;
+    QHash<QString, quesail::TabularColumnTransform> columnTransforms_;
+    QString rejectedRowsPath_;
 
     QProgressBar *progressBar_ = nullptr;
     QLabel *statusLabel_ = nullptr;
@@ -159,6 +176,7 @@ private:
     quesail::ui::PushButton *stopButton_ = nullptr;
     quesail::ui::PushButton *closeButton_ = nullptr;
 
+    quesail::TabularSourceFormat resolvedFormat_ = quesail::TabularSourceFormat::Auto;
     bool isXlsx_ = false;
     bool previewLoaded_ = false;
     bool loadingPreview_ = false;

@@ -286,6 +286,9 @@ set(quesail_core_sources
     src/core/table_metadata.cpp
     src/core/metadata_capabilities.cpp
     src/core/session_language_sync.cpp
+    src/core/tabular_import_readers.cpp
+    src/core/tabular_import_schema.cpp
+    src/core/tabular_import_engine.cpp
     src/core/table_column_type_meta.cpp
     src/core/table_metadata_vendors.cpp
     src/core/partition_spec.cpp

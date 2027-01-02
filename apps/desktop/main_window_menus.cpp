@@ -6,6 +6,7 @@
 #include "compile_error_locator.hpp"
 #include "data_generator_multi_table.hpp"
 #include "main_window_wave2_tools.hpp"
+#include "tabular_new_table_wizard.hpp"
 #include "quesail/kyuubi_backend.hpp"
 #include "quesail/node_actions.hpp"
 #include "quesail/package_members.hpp"
@@ -283,28 +284,20 @@ void MainWindow::openImportWizard() {
         if (tablePane->isLoaded() && !tablePane->originalDefinition().columns.isEmpty())
             existingDef = tablePane->originalDefinition();
     } else if (auto *item = navigation_->currentItem()) {
-        const auto candidate = item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
-        if (candidate.kind == QLatin1String("table")) {
-            profileId = item->data(0, Qt::UserRole).toString();
-            node = candidate;
-        }
+        profileId = item->data(0, Qt::UserRole).toString();
+        node = item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
     }
-    if (profileId.isEmpty() || node.object.isEmpty()) {
-        quesail::ui::MessageDialog::information(
-            this, QStringLiteral("数据导入向导"),
-            QStringLiteral("请先在左侧导航树中选择目标表，或打开目标表的数据/设计页签后再启动导入向导。"));
+    if (profileId.isEmpty()) {
+        quesail::ui::MessageDialog::information(this, QStringLiteral("数据导入向导"), QStringLiteral("请先在左侧导航树中选择目标连接、数据库或表后再启动导入向导。"));
         return;
     }
     if (existingDef) {
         auto profile = connectionController_->authenticatedProfile(profileId);
-        if (!profile)
-            return;
+        if (!profile) return;
         ImportWizardDialog dialog(*profile, node, *existingDef, this);
-        connect(&dialog, &ImportWizardDialog::openSqlInNewQueryRequested, this,
-                [this, id = profile->id, node](const QString &sql) {
-                    newQuery(sql, id, node.database, quesail::WorkspaceTabKind::Query,
-                             node.schema, true, false);
-                });
+        connect(&dialog, &ImportWizardDialog::openSqlInNewQueryRequested, this, [this, id = profile->id, node](const QString &sql) {
+            newQuery(sql, id, node.database, quesail::WorkspaceTabKind::Query, node.schema, true, false);
+        });
         dialog.exec();
         return;
     }
@@ -312,15 +305,18 @@ void MainWindow::openImportWizard() {
 }
 
 void MainWindow::openImportWizardFor(const QString &profileId, const quesail::CatalogNode &node) {
-    if (profileId.isEmpty() || node.object.isEmpty()) {
-        quesail::ui::MessageDialog::information(
-            this, QStringLiteral("数据导入向导"),
-            QStringLiteral("请先选择有效的目标连接与目标表后再启动导入向导。"));
+    if (profileId.isEmpty()) {
+        quesail::ui::MessageDialog::information(this, QStringLiteral("数据导入向导"), QStringLiteral("请先选择有效的目标连接后再启动导入向导。"));
         return;
     }
     auto profile = connectionController_->authenticatedProfile(profileId);
-    if (!profile)
+    if (!profile) return;
+    if (node.object.isEmpty()) {
+        TabularNewTableImportDialog dlg(*profile, node, {}, this);
+        if (dlg.exec() == QDialog::Accepted && dlg.importedAny() && navigation_)
+            navigation_->refreshFolder(profileId, node, QStringLiteral("tables"));
         return;
+    }
     status_->setText(QStringLiteral("正在读取目标表结构…"));
     QPointer<MainWindow> guarded(this);
     const auto resolved = *profile;

@@ -4,6 +4,7 @@
 
 #include "components.hpp"
 #include "import_wizard_dialog.hpp"
+#include "tabular_new_table_wizard.hpp"
 #include "quesail/file_open_routing.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/sql_file_task.hpp"
@@ -234,6 +235,19 @@ void openRelationalDropFileDialog(QWidget *parent,
     root->addWidget(editor, 1);
 
     auto *btns = new QHBoxLayout();
+    if (!classified.tabularFiles.isEmpty()) {
+        auto *newTableBtn = new PushButton(quesail::trText(QStringLiteral("新建表并导入")), dlg);
+        newTableBtn->setObjectName(QStringLiteral("relationalDropNewTableImportBtn"));
+        newTableBtn->setProperty("primary", true);
+        const QString firstTabFile = classified.tabularFiles.front();
+        QObject::connect(newTableBtn, &PushButton::clicked, dlg, [parent, profile, node, firstTabFile, dlg] {
+            dlg->accept();
+            auto *wizard = new TabularNewTableImportDialog(profile, node, firstTabFile, parent);
+            wizard->setAttribute(Qt::WA_DeleteOnClose, true);
+            wizard->show();
+        });
+        btns->addWidget(newTableBtn);
+    }
     btns->addStretch(1);
     auto *copyBtn = new PushButton(quesail::trText(QStringLiteral("复制脚本")), dlg);
     copyBtn->setObjectName(QStringLiteral("relationalDropCopyBtn"));

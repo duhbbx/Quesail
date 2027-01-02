@@ -560,6 +560,10 @@ quesail_add_core_test(quesail-dump-schema-rewrite-tests quesail-dump-schema-rewr
     SOURCES tests/dump_schema_rewrite_test.cpp
     TIMEOUT 30)
 
+quesail_add_core_test(quesail-tabular-import-tests quesail-tabular-import
+    SOURCES tests/tabular_import_test.cpp
+    TIMEOUT 60)
+
 quesail_add_core_test(quesail-mysql-fast-dump-tests quesail-mysql-fast-dump
     SOURCES tests/mysql_fast_dump_test.cpp
     TIMEOUT 30)
