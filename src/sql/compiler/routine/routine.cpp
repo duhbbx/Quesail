@@ -394,7 +394,7 @@ auto RoutineParser::mariaDbRow(std::shared_ptr<const MariaDbRowType> &output,
         fail("a ROW field requires a declared scalar type");
       const bool completingType = atCompletionSite();
       ProceduralSymbolId unused = 0;
-      field.type = type(unused);
+      field.type = type(unused, TypeUse::Declaration, nullptr, nullptr, false, nullptr, false);
       if (completingType) {
         completionSite->mariaDbAnchorType = false;
         completionSite->declarationType = true;
@@ -422,7 +422,8 @@ auto RoutineParser::type(ProceduralSymbolId &typeSource,
                                                ProceduralCursorId *rowCursor,
                                                std::vector<std::string> *sourceFields,
                                                bool routineResult,
-                                               std::shared_ptr<const MariaDbRowType> *rowType) -> BasicTypeSpec<std::vector<std::string>> {
+                                               std::shared_ptr<const MariaDbRowType> *rowType,
+                                               bool consumeMysqlCharset) -> BasicTypeSpec<std::vector<std::string>> {
     if (dialectRoutineTraits(lexed.dialect).isMariaDbEngine) {
       const auto feature = routineResult ? SqlFeature::MariaDbRowAndAnchoredResults : SqlFeature::MariaDbRowAndAnchoredTypes;
       if (completionSite && featureStatus(lexed.dialect, lexed.options, feature) == FeatureStatus::Available) {
@@ -552,10 +553,8 @@ auto RoutineParser::type(ProceduralSymbolId &typeSource,
         importEdbPackageTypes(package, result.origin, false);
       }
       const auto resolved = resolveDeclaredType(result, lexed.model.sourceProfile(), use);
-      if (!resolved.error.empty()) {
-        out.diagnostics.push_back({DiagnosticCode::InvalidQueryShape, result.origin, resolved.error});
-        throw Failure{};
-      }
+      if (!resolved.error.empty()) { out.diagnostics.push_back({DiagnosticCode::InvalidQueryShape, result.origin, resolved.error}); throw Failure{}; }
+      if (consumeMysqlCharset) consumeMySqlTypeAttributes(result.origin);
       if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, result.origin); return result;
     }catch(const ParseFailure &) {
       for(std::size_t i=diagnostics;i<lexed.diagnostics.size();++i)out.diagnostics.push_back(lexed.diagnostics[i]);

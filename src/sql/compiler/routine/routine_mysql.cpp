@@ -222,4 +222,26 @@ void RoutineParser::mySqlTriggerDefinition(bool currentRole) {
   }
 
 
+void RoutineParser::consumeMySqlTypeAttributes(SourceRange &origin) {
+  if (!mysql(lexed.dialect)) return;
+  auto attrName = [&] {
+    if (token().kind == TokenKind::String) { take(); return; }
+    (void)name(false);
+  };
+  for (;;) {
+    if (eat("CHARACTER")) {
+      need("SET");
+      attrName();
+    } else if (eat("CHARSET")) {
+      attrName();
+    } else if (eat("COLLATE")) {
+      attrName();
+    } else if (eat("BINARY") || eat("ASCII") || eat("UNICODE")) {
+    } else {
+      break;
+    }
+    origin.end = tokens[at - 1].range.end;
+  }
+}
+
 } // namespace quesail::sql::compiler::routine_detail

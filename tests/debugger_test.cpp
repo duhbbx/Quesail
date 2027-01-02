@@ -688,6 +688,72 @@ class DebuggerTest : public QObject {
         QCOMPARE(paused2.frames.front().line, 4);
         session.stop();
     }
+    void mysqlFunctionWithCharsetReturnAndCaseWhenInstrumentsCleanly() {
+        const QString fnSql = QStringLiteral(
+            "CREATE DEFINER=`root`@`%` FUNCTION `fn_ec_customer_tier`(p_total DECIMAL(14,2)) RETURNS varchar(20) CHARSET utf8mb4\n"
+            "    DETERMINISTIC\n"
+            "BEGIN\n"
+            "    DECLARE v_tier VARCHAR(20);\n"
+            "    CASE\n"
+            "        WHEN p_total >= 100000 THEN SET v_tier = 'DIAMOND';\n"
+            "        WHEN p_total >= 50000 THEN SET v_tier = 'PLATINUM';\n"
+            "        WHEN p_total >= 10000 THEN SET v_tier = 'GOLD';\n"
+            "        ELSE SET v_tier = 'NORMAL';\n"
+            "    END CASE;\n"
+            "    RETURN v_tier;\n"
+            "END");
+        const auto compiledFn = sql::compiler::compileRoutine(sql::compiler::Dialect::MySQL, fnSql.toStdString());
+        QVERIFY2(compiledFn.ok() && compiledFn.diagnostics.empty(),
+                 compiledFn.diagnostics.empty() ? "" : compiledFn.diagnostics.front().message.c_str());
+
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::MySQL;
+        profile.database = "debug_test";
+        QStringList calls;
+        std::mutex mutex;
+        DebugSession session(profile, [&](const auto &) { return std::make_unique<MySqlDebugDatabase>(calls, mutex, false); });
+        CatalogNode node;
+        node.kind = "function";
+        node.object = "fn_ec_customer_tier";
+        node.database = "debug_test";
+        node.schema = "debug_test";
+        const auto cancel = cancellation();
+        QVERIFY(session.inspect(node, cancel).ready);
+        DebugStart start;
+        start.definition.exists = true;
+        start.definition.node = node;
+        start.definition.sql = fnSql;
+        start.mysqlArguments << 120000;
+        DebugBreakpoint bp;
+        bp.routine = node.object;
+        bp.schema = node.schema;
+        bp.line = 4; // DECLARE line must snap forward cleanly.
+        const auto res = session.start(start, {bp}, {}, cancel, cancellation());
+        QVERIFY2(res.state == DebugState::Finished, qPrintable(res.error));
+        const auto copies = calls.filter(QRegularExpression("^CREATE PROCEDURE .+_copy"));
+        QCOMPARE(copies.size(), 1);
+        QVERIFY2(copies.front().contains(QStringLiteral("OUT `nd_dbg_ret0` varchar(20) CHARSET utf8mb4")),
+                 qPrintable(copies.front()));
+
+        // Procedure parameter & local DECLARE with CHARACTER SET / COLLATE must compile and instrument cleanly.
+        const QString procSql = QStringLiteral(
+            "CREATE PROCEDURE charset_proc(IN p_name VARCHAR(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci)\n"
+            "BEGIN\n"
+            "    DECLARE v_copy VARCHAR(50) CHARSET utf8mb4;\n"
+            "    SET v_copy = p_name;\n"
+            "END");
+        const auto compiledProc = sql::compiler::compileRoutine(sql::compiler::Dialect::MySQL, procSql.toStdString());
+        QVERIFY2(compiledProc.ok() && compiledProc.diagnostics.empty(),
+                 compiledProc.diagnostics.empty() ? "" : compiledProc.diagnostics.front().message.c_str());
+        QVERIFY(session.inspect(node, cancel).ready);
+        node.kind = "procedure";
+        node.object = "charset_proc";
+        start.definition.node = node;
+        start.definition.sql = procSql;
+        start.mysqlArguments = {QStringLiteral("hello")};
+        const auto procRes = session.start(start, {}, {}, cancel, cancellation());
+        QVERIFY2(procRes.state == DebugState::Finished, qPrintable(procRes.error));
+    }
     void yashanUsesNativeJdbcStartAndStepWithScopedBreakpoints() {
         ConnectionProfile profile;
         profile.driver = DatabaseKind::YashanDb;

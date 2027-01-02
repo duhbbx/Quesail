@@ -320,7 +320,9 @@ class RoutineParser {
                                                ProceduralCursorId *rowCursor = nullptr,
                                                std::vector<std::string> *sourceFields = nullptr,
                                                bool routineResult = false,
-                                               std::shared_ptr<const MariaDbRowType> *rowType = nullptr);
+                                               std::shared_ptr<const MariaDbRowType> *rowType = nullptr,
+                                               bool consumeMysqlCharset = true);
+  void consumeMySqlTypeAttributes(SourceRange &origin);
 
 
   bool recordType(const BasicTypeSpec<std::vector<std::string>> &type,
