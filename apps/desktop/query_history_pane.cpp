@@ -1,4 +1,6 @@
 #include "query_history_pane.hpp"
+#include "project_scope_controller.hpp"
+#include "tool_pane_project_scope.hpp"
 #include "application_settings.hpp"
 #include "background_job.hpp"
 #include "editor.hpp"
@@ -318,6 +320,11 @@ QueryHistoryPane::QueryHistoryPane(const QString &dataDirectory,
     recordingCheck_->setChecked(recordingEnabled_ ? *recordingEnabled_ : true);
     toolbarLayout->addWidget(recordingCheck_);
 
+    crossProjectCheck_ = createCrossProjectToggle(
+        toolbar, [this] { reload(); }, quesail::trText(QStringLiteral("显示其他项目历史")));
+    crossProjectCheck_->setObjectName(QStringLiteral("queryHistoryCrossProjectCheck"));
+    toolbarLayout->addWidget(crossProjectCheck_);
+
     toolbarLayout->addStretch(1);
 
     summaryLabel_ = new QLabel(toolbar);
@@ -591,12 +598,8 @@ void QueryHistoryPane::rebuildConnectionFilter() {
     const QSignalBlocker blocker(connectionSelect_);
     connectionSelect_->clear();
     connectionSelect_->addItem(quesail::trText(QStringLiteral("全部连接")), QString());
-    if (profiles_) {
-        for (const auto &profile : *profiles_) {
-            const QString label = profile.name.isEmpty() ? profile.id : profile.name;
-            connectionSelect_->addItem(quesail::ui::connectionListIcon(profile.driver), label, profile.id);
-        }
-    }
+    const bool includeOthers = crossProjectCheck_ && crossProjectCheck_->isChecked();
+    populateToolPaneConnectionCombo(this, connectionSelect_, profiles_, includeOthers, currentId, {});
     const int idx = currentId.isEmpty() ? 0 : connectionSelect_->findData(currentId);
     connectionSelect_->setCurrentIndex(idx >= 0 ? idx : 0);
 }
@@ -605,6 +608,16 @@ quesail::QueryHistoryFilter QueryHistoryPane::currentFilter() const {
     quesail::QueryHistoryFilter filter;
     filter.searchText = searchInput_ ? searchInput_->text().trimmed() : QString();
     filter.profileId = connectionSelect_ ? connectionSelect_->currentData().toString() : QString();
+    const bool includeOthers = crossProjectCheck_ && crossProjectCheck_->isChecked();
+    if (filter.profileId.isEmpty() && !includeOthers) {
+        if (const auto *pc = ProjectScopeController::findOn(window());
+            pc && !pc->activeProjectId().isEmpty()) {
+            filter.filterByProfileIds = true;
+            const auto visible = pc->visibleProfiles();
+            for (int i = 0; i < int(visible.size()); ++i)
+                filter.profileIds.push_back(visible.at(i).id);
+        }
+    }
     const int statusVal = statusSelect_ ? statusSelect_->currentData().toInt() : -1;
     if (statusVal >= 0)
         filter.status = static_cast<quesail::QueryHistoryStatus>(statusVal);

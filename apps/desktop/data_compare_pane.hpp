@@ -38,6 +38,7 @@ public:
     ~DataComparePane() override;
 
     void setCompareMode(CompareMode mode);
+    void refreshConnections();
     void setSourceSelection(const QString &profileId, const QString &database = {}, const QString &schema = {});
     void setTargetSelection(const QString &profileId, const QString &database = {}, const QString &schema = {});
 
@@ -175,6 +176,7 @@ private:
     quesail::ui::CheckBox *caseInsensitiveCheck_ = nullptr;
     quesail::ui::CheckBox *nullEqualsEmptyCheck_ = nullptr;
     quesail::ui::CheckBox *trimStringsCheck_ = nullptr;
+    quesail::ui::CheckBox *crossProjectCheck_ = nullptr;
     quesail::ui::Button *compareButton_ = nullptr;
     quesail::ui::Button *stopButton_ = nullptr;
 

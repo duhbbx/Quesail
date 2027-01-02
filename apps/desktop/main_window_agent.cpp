@@ -1,3 +1,5 @@
+#include "project_scope_controller.hpp"
+#include "quesail/project_scope.hpp"
 #include "main_window_internal.hpp"
 #include "command_registry.hpp"
 #include "app_lock_controller.hpp"
@@ -348,7 +350,11 @@ void MainWindow::openAiAssistant() {
             } catch (const std::exception &) {}
             return false;
         };
-        aiAssistant_ = new AiAssistant(dataDirectory_, context, [this] { return profiles_; }, openDraft, executeReview,
+        aiAssistant_ = new AiAssistant(dataDirectory_, context, [this] {
+            if (auto *pc = ProjectScopeController::findOn(this); pc && !pc->activeProjectId().isEmpty())
+                return pc->visibleProfiles();
+            return profiles_;
+        }, openDraft, executeReview,
             [this](const QString &id) { return connectionController_->authenticatedProfile(id); },
             aiSessionSecrets_, [this] { showSettings(aiSettingsCategory); },
             [this] { showSettings(mcpSettingsCategory); }, this);
@@ -539,8 +545,10 @@ ScriptRepoDock *MainWindow::ensureScriptRepoDock() {
     });
     auto *repos = scriptRepoDock_->scriptRepos();
     repos->setQueryLibraryInputProvider([this] {
+        const auto *pc = ProjectScopeController::findOn(this);
+        const auto scopedProfiles = (pc && !pc->activeProjectId().isEmpty()) ? pc->visibleProfiles() : profiles_;
         return quesail::desktop::captureQueryLibraryMetadataInput(
-            profiles_,
+            scopedProfiles,
             snippets_ ? snippets_->library() : quesail::QuerySnippetLibrary{},
             metadata_.get());
     });
@@ -553,9 +561,16 @@ ScriptRepoDock *MainWindow::ensureScriptRepoDock() {
                         return;
                     }
                 }
-                const auto t = resolveRepoScriptTarget(
-                    dataDirectory_, repo, abs, rel, profiles_,
+                const auto *pc = ProjectScopeController::findOn(this);
+                const auto scopedProfiles = (pc && !pc->activeProjectId().isEmpty()) ? pc->visibleProfiles() : profiles_;
+                auto t = resolveRepoScriptTarget(
+                    dataDirectory_, repo, abs, rel, scopedProfiles,
                     connection_->currentData().toString(), {}, {});
+                if (t.profileId.isEmpty() && scopedProfiles.size() != profiles_.size()) {
+                    t = resolveRepoScriptTarget(
+                        dataDirectory_, repo, abs, rel, profiles_,
+                        connection_->currentData().toString(), {}, {});
+                }
                 newQuery({}, t.profileId, t.database, quesail::WorkspaceTabKind::Query, t.schema, true);
                 if (auto *qp = currentPane())
                     qp->openScriptFile(abs);
@@ -857,9 +872,16 @@ void MainWindow::bindQueryPaneScriptIncludes(QueryPane *pane) {
         }
         const QString repo = quesail::findGitRepoRoot(absPath);
         const QString rel = repo.isEmpty() ? QString() : QDir::fromNativeSeparators(QDir(repo).relativeFilePath(absPath));
-        const auto t = resolveRepoScriptTarget(
-            dataDirectory_, repo, absPath, rel, profiles_,
+        const auto *pc = ProjectScopeController::findOn(this);
+        const auto scopedProfiles = (pc && !pc->activeProjectId().isEmpty()) ? pc->visibleProfiles() : profiles_;
+        auto t = resolveRepoScriptTarget(
+            dataDirectory_, repo, absPath, rel, scopedProfiles,
             connection_->currentData().toString(), {}, {});
+        if (t.profileId.isEmpty() && scopedProfiles.size() != profiles_.size()) {
+            t = resolveRepoScriptTarget(
+                dataDirectory_, repo, absPath, rel, profiles_,
+                connection_->currentData().toString(), {}, {});
+        }
         newQuery({}, t.profileId, t.database, quesail::WorkspaceTabKind::Query, t.schema, true);
         if (auto *qp = currentPane())
             qp->openScriptFile(absPath);
@@ -1001,6 +1023,9 @@ void MainWindow::openQuickJump() {
         }
     }
 
+    if (auto *pc = ProjectScopeController::findOn(this)) {
+        pc->augmentQuickJumpEntries(entries, [pc](const QString &pid) { pc->switchToProject(pid); });
+    }
     quesail::QuickJumpDialog dialog(entries, this);
     connect(&dialog, &quesail::QuickJumpDialog::sqlEntryActivated, this,
             [this](const QString &sql, const quesail::QuickJumpEntry &entry) {

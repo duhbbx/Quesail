@@ -14,11 +14,19 @@ void removeRetiredDemo(const QString& directory);
 
 class ProfileStore {
 public:
+    struct ProjectRegistry {
+        QVector<ConnectionProject> projects;
+        QString activeProjectId;
+    };
+
     explicit ProfileStore(QString path) : path_(std::move(path)) {}
     QVector<ConnectionProfile> load() const;
     WorkspaceProfiles loadWorkspace() const;
     void saveWorkspace(const WorkspaceProfiles&) const;
     void save(const QVector<ConnectionProfile>&) const;
+    ProjectRegistry loadProjects() const;
+    void saveProjects(const ProjectRegistry &registry) const;
+    bool copyProfileSecrets(const QString &sourceProfileId, const QString &targetProfileId) const;
     bool saveProfileCredentials(const ConnectionProfile &profile) const;
     bool updateProfileMetadata(const QString &profileId,
                                const std::function<bool(ConnectionProfile &)> &mutate) const;

@@ -918,6 +918,10 @@ quesail_add_desktop_test(quesail-navigation-state-restore-tests quesail-navigati
     SOURCES tests/navigation_state_restore_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-project-scope-desktop-tests quesail-project-scope-desktop
+    SOURCES tests/project_scope_desktop_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-drop-impact-tests quesail-drop-impact
     SOURCES tests/drop_impact_test.cpp
     TIMEOUT 60)
@@ -1193,6 +1197,9 @@ quesail_add_core_test(quesail-node-action-invariants-tests quesail-node-action-i
 
 quesail_add_core_test(quesail-catalog-tree-cache-tests quesail-catalog-tree-cache
     SOURCES tests/catalog_tree_cache_test.cpp)
+
+quesail_add_core_test(quesail-project-scope-tests quesail-project-scope
+    SOURCES tests/project_scope_test.cpp)
 
 quesail_add_core_test(quesail-driver-pure-logic-tests quesail-driver-pure-logic
     SOURCES tests/driver_pure_logic_test.cpp)

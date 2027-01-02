@@ -30,6 +30,8 @@ struct TeamConnectionSpec {
     QString sshHost;
     int sshPort = 22;
     QString sshUser;
+    ConnectionScope scope = ConnectionScope::Global;
+    QString projectName;
 
     bool operator==(const TeamConnectionSpec &other) const;
     bool operator!=(const TeamConnectionSpec &other) const { return !(*this == other); }
@@ -49,6 +51,7 @@ struct TeamSnippetSpec {
 struct TeamWorkspaceBundle {
     int formatVersion = 1;
     QString workspaceName;
+    QString projectName;
     QString exportedAtIso;
     QVector<TeamConnectionSpec> connections;
     QVector<TeamSnippetSpec> snippets;
@@ -85,6 +88,27 @@ QString formatTeamDiffSummaryMarkdown(const QVector<TeamDiffItem> &diffs);
 TeamWorkspaceBundle mergeTeamBundles(const TeamWorkspaceBundle &local,
                                      const TeamWorkspaceBundle &remote,
                                      TeamMergeStrategy strategy);
+
+struct TeamProjectImportResult {
+    QVector<ConnectionProfile> profiles;
+    QVector<ConnectionProject> projects;
+    int addedConnections = 0;
+    int createdProjects = 0;
+};
+
+QVector<TeamConnectionSpec> buildTeamConnectionSpecsWithProjects(
+    const QVector<ConnectionProfile> &profiles,
+    const QVector<ConnectionProject> &projects,
+    const QString &filterProjectId = {},
+    bool globalOnly = false);
+void serializeTeamConnectionScopeFields(const TeamConnectionSpec &spec, QJsonObject &obj);
+void deserializeTeamConnectionScopeFields(const QJsonObject &obj, TeamConnectionSpec &spec);
+TeamProjectImportResult applyTeamSyncImportWithProjectTarget(
+    const QVector<ConnectionProfile> &existingProfiles,
+    const QVector<ConnectionProject> &existingProjects,
+    const TeamWorkspaceBundle &mergedBundle,
+    const QString &targetMode,
+    const QString &targetProjectId = {});
 
 enum class TeamSyncBackend { LocalFile, WebDav, S3Compatible };
 

@@ -25,6 +25,7 @@ struct PreparedWorkspaceSession {
     QString storePath;
     QString legacyPath;
     QString draftDirectory;
+    QString documentKey;
     QJsonObject document;
     QHash<QString, QString> newDrafts;
     QSet<QString> retainedDrafts;
@@ -38,18 +39,21 @@ bool isRestorableSessionKind(const QString &kind);
 class WorkspaceSessionStore final {
 public:
     explicit WorkspaceSessionStore(const QString &dataDirectory);
-    std::optional<WorkspaceSession> load() const;
+    std::optional<WorkspaceSession> load(const QString &projectId = {}) const;
     QString sqlDraftPath(const QString &id) const;
     PreparedWorkspaceSession prepareSave(const QMainWindow &, const QTabWidget &,
                                          bool sidebarVisible, bool pruneOrphanDrafts = true,
                                          const QJsonObject &navigationState = {},
-                                         bool dropUnsavedSqlDrafts = false) const;
+                                         bool dropUnsavedSqlDrafts = false,
+                                         const QString &projectId = {}) const;
     static void commitPreparedSave(const PreparedWorkspaceSession &prepared);
     void save(const QMainWindow &, const QTabWidget &, bool sidebarVisible,
               bool pruneOrphanDrafts = true, const QJsonObject &navigationState = {},
-              bool dropUnsavedSqlDrafts = false) const;
+              bool dropUnsavedSqlDrafts = false,
+              const QString &projectId = {}) const;
     void saveAsync(PreparedWorkspaceSession prepared, QObject *receiver = nullptr,
                    std::function<void(QString)> done = {}) const;
+    void removeProjectSession(const QString &projectId) const;
 
 private:
     QString path_, legacyPath_;

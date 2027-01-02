@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "fulltext_data_search_pane.hpp"
+#include "quesail/project_scope.hpp"
 
 #include "catalog_surface_spec.hpp"
 #include "connection_categories.hpp"
@@ -316,6 +317,43 @@ QJsonObject FullTextDataSearchPane::sessionState() const {
         {QStringLiteral("schema"), currentSchema()},
         {QStringLiteral("query"), queryInput_ ? queryInput_->text() : QString{}}
     };
+}
+
+void FullTextDataSearchPane::refreshConnections(
+    const QVector<quesail::ConnectionProfile> &profiles,
+    const QString &activeProjectId,
+    const QVector<quesail::ConnectionProject> &projects) {
+    const QString currentId = currentProfileId();
+    profiles_ = profiles;
+    const QSignalBlocker block(connectionSelect_);
+    connectionSelect_->clear();
+    const auto visible = activeProjectId.isEmpty() && projects.isEmpty()
+        ? profiles_
+        : quesail::visibleConnectionsForProject(profiles_, projects, activeProjectId, true);
+    bool sawCurrent = false;
+    for (int i = 0; i < int(visible.size()); ++i) {
+        const auto &p = visible.at(i);
+        if (quesail::isNonDatabaseConnection(p.driver))
+            continue;
+        connectionSelect_->addItem(connectionListIcon(p.driver), p.name, p.id);
+        if (p.id == currentId)
+            sawCurrent = true;
+    }
+    if (!currentId.isEmpty() && !sawCurrent) {
+        for (int i = 0; i < int(profiles_.size()); ++i) {
+            const auto &p = profiles_.at(i);
+            if (p.id != currentId)
+                continue;
+            const QString pn = quesail::connectionProjectDisplayName(p, projects);
+            connectionSelect_->addItem(
+                connectionListIcon(p.driver),
+                pn.isEmpty() ? p.name : (p.name + QStringLiteral(" [") + pn + QLatin1Char(']')),
+                p.id);
+            break;
+        }
+    }
+    const int idx = connectionSelect_->findData(currentId);
+    connectionSelect_->setCurrentIndex(idx >= 0 ? idx : (connectionSelect_->count() > 0 ? 0 : -1));
 }
 
 void FullTextDataSearchPane::setInitialScope(const QString &initialProfileId,

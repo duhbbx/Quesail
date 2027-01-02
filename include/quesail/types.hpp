@@ -86,6 +86,26 @@ struct ConnectionProfile {
     bool secretsLoaded=false;
     bool savePassword=false;
     // Runtime transport endpoint. Never serialized or entered in the settings form.
+    enum class ConnectionScope { Global = 0, Project = 1 };
+    struct ConnectionProject {
+        QString id, name, description, badgeColorKey, linkedRepoPath;
+        bool showGlobalConnections = true;
+        bool defaultReadOnly = false;
+        bool lockScopeTransfer = false;
+        bool highlightWindowAccent = false;
+        qint64 createdMs = 0, lastOpenedMs = 0;
+        bool operator==(const ConnectionProject &o) const {
+            return std::tie(id, name, description, badgeColorKey, linkedRepoPath,
+                            showGlobalConnections, defaultReadOnly, lockScopeTransfer,
+                            highlightWindowAccent, createdMs, lastOpenedMs) ==
+                   std::tie(o.id, o.name, o.description, o.badgeColorKey, o.linkedRepoPath,
+                            o.showGlobalConnections, o.defaultReadOnly, o.lockScopeTransfer,
+                            o.highlightWindowAccent, o.createdMs, o.lastOpenedMs);
+        }
+        bool operator!=(const ConnectionProject &o) const { return !(*this == o); }
+    };
+    ConnectionScope scope = ConnectionScope::Global;
+    QString projectId;
     bool firebirdSnapshotReads = false; // Per-operation isolation for read-only SQL export.
     QString transportHost;
     int transportPort=0;
@@ -99,12 +119,20 @@ struct ConnectionProfile {
     bool readOnly = false;
     bool tls = true;
     bool operator==(const ConnectionProfile& p)const {
-        return std::tie(environment,advanced,ssl,ssh,http,proxy,oracle,sqlite,duckdb,redis,objectStorage,comm,kubernetes,ldap,cloudAuth,secretReference,interSystemsAtelierPort,interSystemsAtelierTls,jdbcDriverJar,jdbcDriverClass,jdbcConnectionUrl,sqlDialectOverride,cacheJava,bigQueryLocation,bigQueryMaxBilled,mongoAuthDatabase,databendWarehouse,kafkaSasl,cnosTenant,tdWsLibrary,hiveHttpPath,hivePrincipal,hiveJava,hiveKrb5Config,cassandraConsistency,cassandraContactPoints,cassandraLocalDc,cassandraSecureBundle,firebirdEmbeddedRoot,sparkJdbcSchema,h2File,firebirdEmbedded,iotdbTable,savePassword,notes,groupId,id,name,host,database,user,password,driver,version,detectedVersion,serverVersion,credentialSource,credentialContainer,credentialVariable,port,readOnly,tls,firebirdSnapshotReads)==std::tie(p.environment,p.advanced,p.ssl,p.ssh,p.http,p.proxy,p.oracle,p.sqlite,p.duckdb,p.redis,p.objectStorage,p.comm,p.kubernetes,p.ldap,p.cloudAuth,p.secretReference,p.interSystemsAtelierPort,p.interSystemsAtelierTls,p.jdbcDriverJar,p.jdbcDriverClass,p.jdbcConnectionUrl,p.sqlDialectOverride,p.cacheJava,p.bigQueryLocation,p.bigQueryMaxBilled,p.mongoAuthDatabase,p.databendWarehouse,p.kafkaSasl,p.cnosTenant,p.tdWsLibrary,p.hiveHttpPath,p.hivePrincipal,p.hiveJava,p.hiveKrb5Config,p.cassandraConsistency,p.cassandraContactPoints,p.cassandraLocalDc,p.cassandraSecureBundle,p.firebirdEmbeddedRoot,p.sparkJdbcSchema,p.h2File,p.firebirdEmbedded,p.iotdbTable,p.savePassword,p.notes,p.groupId,p.id,p.name,p.host,p.database,p.user,p.password,p.driver,p.version,p.detectedVersion,p.serverVersion,p.credentialSource,p.credentialContainer,p.credentialVariable,p.port,p.readOnly,p.tls,p.firebirdSnapshotReads);
+        return std::tie(environment,advanced,ssl,ssh,http,proxy,oracle,sqlite,duckdb,redis,objectStorage,comm,kubernetes,ldap,cloudAuth,secretReference,interSystemsAtelierPort,interSystemsAtelierTls,jdbcDriverJar,jdbcDriverClass,jdbcConnectionUrl,sqlDialectOverride,cacheJava,bigQueryLocation,bigQueryMaxBilled,mongoAuthDatabase,databendWarehouse,kafkaSasl,cnosTenant,tdWsLibrary,hiveHttpPath,hivePrincipal,hiveJava,hiveKrb5Config,cassandraConsistency,cassandraContactPoints,cassandraLocalDc,cassandraSecureBundle,firebirdEmbeddedRoot,sparkJdbcSchema,h2File,firebirdEmbedded,iotdbTable,savePassword,notes,groupId,scope,projectId,id,name,host,database,user,password,driver,version,detectedVersion,serverVersion,credentialSource,credentialContainer,credentialVariable,port,readOnly,tls,firebirdSnapshotReads)==std::tie(p.environment,p.advanced,p.ssl,p.ssh,p.http,p.proxy,p.oracle,p.sqlite,p.duckdb,p.redis,p.objectStorage,p.comm,p.kubernetes,p.ldap,p.cloudAuth,p.secretReference,p.interSystemsAtelierPort,p.interSystemsAtelierTls,p.jdbcDriverJar,p.jdbcDriverClass,p.jdbcConnectionUrl,p.sqlDialectOverride,p.cacheJava,p.bigQueryLocation,p.bigQueryMaxBilled,p.mongoAuthDatabase,p.databendWarehouse,p.kafkaSasl,p.cnosTenant,p.tdWsLibrary,p.hiveHttpPath,p.hivePrincipal,p.hiveJava,p.hiveKrb5Config,p.cassandraConsistency,p.cassandraContactPoints,p.cassandraLocalDc,p.cassandraSecureBundle,p.firebirdEmbeddedRoot,p.sparkJdbcSchema,p.h2File,p.firebirdEmbedded,p.iotdbTable,p.savePassword,p.notes,p.groupId,p.scope,p.projectId,p.id,p.name,p.host,p.database,p.user,p.password,p.driver,p.version,p.detectedVersion,p.serverVersion,p.credentialSource,p.credentialContainer,p.credentialVariable,p.port,p.readOnly,p.tls,p.firebirdSnapshotReads);
     }
     bool operator!=(const ConnectionProfile& p)const{return !(*this==p);}
 };
-struct ConnectionGroup { QString id, name; };
-struct WorkspaceProfiles { QVector<ConnectionProfile> connections; QVector<ConnectionGroup> groups; };
+using ConnectionScope = ConnectionProfile::ConnectionScope;
+using ConnectionProject = ConnectionProfile::ConnectionProject;
+struct ConnectionGroup { QString id, name, projectId; };
+struct WorkspaceProfiles {
+    QVector<ConnectionProfile> connections;
+    QVector<ConnectionGroup> groups;
+    QVector<ConnectionProject> projects;
+    QString activeProjectId;
+    bool hasProjectMetadata = false;
+};
 enum class TransactionState { Idle, Active, Failed, Unknown, Unavailable };
 enum class TransactionAction { None, Begin, Commit, Rollback };
 struct BoundQueryMarker {

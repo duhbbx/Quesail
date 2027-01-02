@@ -352,6 +352,7 @@ private:
 
     // Page 1: Connect & Assess
     quesail::ui::Select *sourceConnSelect_ = nullptr;
+    quesail::ui::CheckBox *crossProjectCheck_ = nullptr;
     QLabel *sourceDbLabel_ = nullptr;
     quesail::ui::ContextSelect *sourceDbSelect_ = nullptr;
     QLabel *sourceSchemaLabel_ = nullptr;

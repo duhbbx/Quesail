@@ -1370,6 +1370,7 @@
     "是否启用正排列存储": "Enable doc_values",
     "是否建立倒排索引": "Index Field Flag",
     "显示全部": "Show All",
+    "显示其他项目历史": "Show other projects' history",
     "显示合计行/列": "Show totals",
     "显示名称": "Display Name",
     "显示字段": "Display Columns",

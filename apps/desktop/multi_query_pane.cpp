@@ -1,4 +1,5 @@
 #include "multi_query_pane.hpp"
+#include "tool_pane_project_scope.hpp"
 #include "task_tracker.hpp"
 
 #include "components.hpp"
@@ -308,8 +309,11 @@ void MultiQueryPane::buildUi() {
     envFilterSelect_->addItem(quesail::trText(QStringLiteral("测试")), static_cast<int>(ConnectionEnvironment::Testing));
     envFilterSelect_->addItem(quesail::trText(QStringLiteral("预发")), static_cast<int>(ConnectionEnvironment::Staging));
     envFilterSelect_->addItem(quesail::trText(QStringLiteral("生产")), static_cast<int>(ConnectionEnvironment::Production));
+    crossProjectCheck_ = createCrossProjectToggle(targetCard, [this] { refreshConnections(); });
+    crossProjectCheck_->setObjectName(QStringLiteral("multiQueryCrossProjectCheck"));
     filterRow->addWidget(targetFilterInput_, 1);
     filterRow->addWidget(envFilterSelect_);
+    filterRow->addWidget(crossProjectCheck_);
     targetLayout->addLayout(filterRow);
 
     targetModel_ = new MultiQueryTargetModel(this);
@@ -565,12 +569,17 @@ void MultiQueryPane::refreshConnections() {
         return;
 
     QHash<QString, QVector<MultiQueryTargetRow>> existingByProfile;
+    QStringList enabledIds;
     for (const auto &row : targetModel_->rows()) {
         const QString pid = row.spec.profileId.isEmpty() ? row.spec.targetId : row.spec.profileId;
         existingByProfile[pid].push_back(row);
+        if (row.spec.enabled && !enabledIds.contains(pid))
+            enabledIds.push_back(pid);
     }
+    const bool includeOthers = crossProjectCheck_ && crossProjectCheck_->isChecked();
+    const auto scopedProfiles = resolveToolPaneProfiles(this, profiles_, includeOthers, enabledIds);
     QVector<MultiQueryTargetRow> updated;
-    for (const auto &profile : *profiles_) {
+    for (const auto &profile : scopedProfiles) {
         if (!supportsMultiQuerySql(profile.driver))
             continue;
         auto rowsForProfile = existingByProfile.value(profile.id);

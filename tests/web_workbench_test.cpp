@@ -169,6 +169,7 @@ private slots:
             QStringLiteral("id"),       QStringLiteral("name"),     QStringLiteral("driver"),
             QStringLiteral("host"),     QStringLiteral("port"),     QStringLiteral("database"),
             QStringLiteral("environment"), QStringLiteral("readOnly"),
+            QStringLiteral("scope"),    QStringLiteral("projectId"), QStringLiteral("projectName"),
         };
         const QStringList actualKeyList = item.keys();
         const QSet<QString> actualKeys(actualKeyList.cbegin(), actualKeyList.cend());

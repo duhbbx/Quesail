@@ -16,6 +16,7 @@
 #include "quesail/pii_compliance_scanner.hpp"
 #include "quesail/query_service.hpp"
 #include "fulltext_data_search_pane.hpp"
+#include "project_scope_controller.hpp"
 #include "connection_controller.hpp"
 #include "metadata_controller.hpp"
 #include "navigation_pane.hpp"
@@ -328,8 +329,9 @@ void openFullTextDataSearchDialog(MainWindow *window,
             effectiveSchema.clear();
         }
     }
+    auto *pc = ProjectScopeController::findOn(window);
     auto *pane = new FullTextDataSearchPane(
-        window->profiles_,
+        pc ? pc->visibleProfiles() : window->profiles_,
         [window](const QString &id) {
             return window->connectionController_
                        ? window->connectionController_->authenticatedProfile(id)

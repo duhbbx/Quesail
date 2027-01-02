@@ -1370,6 +1370,7 @@
     "是否启用正排列存储": "doc_values aktivieren",
     "是否建立倒排索引": "Feld indizieren",
     "显示全部": "Alle anzeigen",
+    "显示其他项目历史": "Verlauf anderer Projekte anzeigen",
     "显示合计行/列": "Summen anzeigen",
     "显示名称": "Anzeigename",
     "显示字段": "Angezeigte Spalten",

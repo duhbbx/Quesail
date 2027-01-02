@@ -2,6 +2,7 @@
 #include "catalog_surface_spec.hpp"
 #include "navigation_pane.hpp"
 #include "navigation_catalog_cache.hpp"
+#include "navigation_project_actions.hpp"
 #include "duckdb_navigation_helpers.hpp"
 #include "navigation_file_drop.hpp"
 #include "navigation_filter_actions.hpp" // NOLINT
@@ -907,7 +908,7 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
     cachedSearchDelay_.setSingleShot(true);
     cachedSearchDelay_.setInterval(150);
     connect(&cachedSearchDelay_, &QTimer::timeout, this,
-            &NavigationPane::searchCachedObjects);
+            &NavigationPane::searchCachedObjects); NavigationProjectAccess::install(*this);
     connect(&service_, &quesail::QueryService::metadataCompleted, this,
             [this](const QString &, const quesail::MetadataResult &result) {
                 if (!search_->text().trimmed().isEmpty() && result.snapshot &&
@@ -1288,6 +1289,7 @@ void NavigationPane::showContextMenu(QTreeWidgetItem *item,
     }
     if (menu.isEmpty()) emit populateContextMenu(&menu, item);
     if (item && selected.size() <= 1) { appendNavigationObjectFilterMenu(*this, menu, item); NavigationCatalogCacheAccess::appendNavigationCatalogCacheMenu(*this, menu, item); }
+    if (item) { QStringList scIds; for (const auto *row : tree_->selectedItems()) if (!row->isHidden() && row->data(0, CatalogRole).value<quesail::CatalogNode>().kind == QLatin1String("connection")) scIds << row->data(0, ProfileRole).toString(); NavigationProjectAccess::appendNavigationProjectScopeMenu(*this, menu, item, scIds); }
     if (item && selected.size() <= 1 && item->data(0, CatalogTruncatedRole).toBool()) {
         auto *targetItem = item;
         const auto itemNode = item->data(0, CatalogRole).value<quesail::CatalogNode>();
@@ -1493,6 +1495,7 @@ void NavigationPane::reorderNavigation(QTreeWidgetItem *source,
                                        QTreeWidgetItem *parent,
                                        const QTreeWidgetItem *anchor,
                                        bool after) {
+    if (NavigationProjectAccess::tryHandleProjectScopeDrop(*this, source, parent)) return;
     auto profiles = profiles_;
     auto groups = groups_;
     auto *oldParent =
@@ -1609,7 +1612,7 @@ void NavigationPane::addConnectionGroup() {
     if (name.isEmpty())
         return;
     auto groups = groups_;
-    groups.push_back({QUuid::createUuid().toString(QUuid::Id128), name});
+    groups.push_back({QUuid::createUuid().toString(QUuid::Id128), name, NavigationProjectAccess::activeProjectId(*this)});
     saveConnectionLayout(profiles_, std::move(groups));
 }
 
@@ -1849,73 +1852,7 @@ void NavigationPane::refreshFolder(const QString &id, const quesail::CatalogNode
 }
 
 void NavigationPane::rebuild() {
-    cachedLocation_.reset();
-    countParents_.clear();
-    if (countPrefetch_)
-        countPrefetch_->stop->store(true);
-    const QSignalBlocker blocker(tree_);
-    auto *selected = tree_->currentItem();
-    const auto selectedId =
-        selected ? selected->data(0, ProfileRole).toString() : QString{};
-    const auto selectedGroupId =
-        selected ? selected->data(0, GroupRole).toString() : QString{};
-    QHash<QString, QTreeWidgetItem *> items, groupItems;
-    QHash<QString, bool> expandedGroups;
-    for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
-        auto *item = *it;
-        const auto id = item->data(0, ProfileRole).toString();
-        if (!id.isEmpty() &&
-            item->data(0, CatalogRole).value<quesail::CatalogNode>().kind ==
-                "connection")
-            items[id] = item;
-        const auto group = item->data(0, GroupRole).toString();
-        if (!group.isEmpty())
-            expandedGroups[group] = item->isExpanded();
-    }
-    for (auto *item : items) {
-        if (item->parent())
-            item->parent()->takeChild(item->parent()->indexOfChild(item));
-        else
-            tree_->takeTopLevelItem(tree_->indexOfTopLevelItem(item));
-    }
-    tree_->clear();
-    for (const auto &group : groups_) {
-        auto *item = new NavigationOrderItem(tree_, {group.name});
-        item->setData(0, GroupRole, group.id);
-        item->setIcon(0, navigationObjectIcon("connectionGroup"));
-        item->setExpanded(expandedGroups.value(group.id, true));
-        groupItems[group.id] = item;
-    }
-    for (const auto &profile : profiles_) {
-        auto *parent = groupItems.value(profile.groupId);
-        auto *item = items.take(profile.id);
-        quesail::CatalogNode node;
-        node.name = profile.name;
-        node.expandable = !quesail::isCommProtocol(profile.driver);
-        if (item) {
-            if (parent)
-                parent->addChild(item);
-            else
-                tree_->addTopLevelItem(item);
-            item->setText(0, profile.name);
-            item->setData(0, CatalogRole, QVariant::fromValue(node));
-        } else
-            item = addCatalogItem(parent, profile.id, node);
-        if (!node.expandable) item->setChildIndicatorPolicy(QTreeWidgetItem::DontShowIndicator);
-        item->setIcon(0, quesail::ui::databaseIcon(profile.driver));
-        item->setData(0, DatabaseArtworkRole, true);
-    }
-    qDeleteAll(items);
-    if (!selectedId.isEmpty() &&
-        std::any_of(profiles_.begin(), profiles_.end(),
-                    [&](const auto &p) { return p.id == selectedId; }))
-        tree_->setCurrentItem(selected);
-    else if (!selectedGroupId.isEmpty())
-        tree_->setCurrentItem(groupItems.value(selectedGroupId));
-    cancelFolderNavigation();
-    updateTreePresentation();
-    scheduleCachedSearch();
-    emit treeRebuilt();
+    NavigationProjectAccess::rebuildProjectTree(*this);
 }
 void NavigationPane::clearConnectionCatalog(QTreeWidgetItem *item) {
     const auto id = item->data(0, ProfileRole).toString(); NavigationCatalogCacheAccess::invalidateCatalogCache(*this, id);
@@ -3180,6 +3117,7 @@ void NavigationPane::updateTreePresentation(QTreeWidgetItem *subtreeRoot) {
             if (!inlineTag.isEmpty()) comment = comment.isEmpty() ? inlineTag : inlineTag + QStringLiteral(" · ") + comment;
             applyNavigationFilterAnnotations(*this, item, countText, comment);
             NavigationCatalogCacheAccess::applyDegradedFolderAnnotation(*this, item, comment);
+            NavigationProjectAccess::applyProjectConnectionAnnotation(*this, item, comment);
             setNavigationAnnotations(item, countText, comment);
         };
     if (subtreeRoot) { update(subtreeRoot); if (auto *parent = subtreeRoot->parent(); parent && parent->data(0, CatalogRole).isValid()) update(parent); } else { for (int i = 0; i < tree_->topLevelItemCount(); ++i) update(tree_->topLevelItem(i)); }
@@ -3753,7 +3691,7 @@ void NavigationPane::searchCachedObjects() {
     };
     QVector<Connection> connections;
     for (const auto &profile : profiles_) {
-        if (scope.active() && profile.id != scope.profileId)
+        if (!NavigationProjectAccess::isProfileAllowedInNavigationSearch(*this, profile.id) || (scope.active() && profile.id != scope.profileId))
             continue;
         connections.push_back({profile.id, profile.name, profile.database,
                                quesail::metadataIdentity(profile), profile.driver,

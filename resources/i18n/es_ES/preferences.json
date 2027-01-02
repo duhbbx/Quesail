@@ -250,6 +250,8 @@
     "切换下载源失败。": "Error al cambiar el origen de descarga.",
     "切换应用界面与编辑器配色主题，支持跟随系统或选择内置及自定义主题。": "Cambia el tema de color de la interfaz y del editor (sistema, integrado o personalizado).",
     "切换菜单、对话框与提示信息的界面语言，即时预览生效。": "Cambia el idioma de menús, diálogos y sugerencias con vista previa inmediata.",
+    "切换项目时按项目独立保存和恢复标签页": "Guardar y restaurar pestañas por proyecto al cambiar de proyecto",
+    "切换项目时自动断开原项目的私有连接": "Desconectar automáticamente las conexiones privadas del proyecto anterior al cambiar",
     "初始堆（-Xms）": "Montón inicial (-Xms)",
     "删除对象时要求输入名称确认": "Exigir confirmación por nombre al eliminar objetos",
     "删除所选": "Eliminar selección",

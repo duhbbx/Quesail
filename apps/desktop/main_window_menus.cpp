@@ -1,3 +1,5 @@
+#include "navigation_project_actions.hpp"
+#include "project_scope_controller.hpp"
 #include "main_window_internal.hpp"
 #include "catalog_node_context.hpp"
 #include "command_registry.hpp"
@@ -566,45 +568,10 @@ void MainWindow::openPiiMaskingDialog() {
 }
 
 void MainWindow::openTeamSyncDialog() {
-    QVector<quesail::TeamSnippetSpec> snippets;
-    const auto &lib = snippets_->library();
-    snippets.reserve(lib.snippets.size());
-    for (const auto &s : lib.snippets) {
-        quesail::TeamSnippetSpec item;
-        item.id = s.id;
-        item.name = s.name;
-        item.sql = s.sql;
-        item.category = lib.groupPath(s.groupId);
-        snippets.push_back(std::move(item));
-    }
-    TeamSyncDialog dialog(profiles_, snippets, this);
-    if (dialog.exec() != QDialog::Accepted)
-        return;
-    const auto merged = dialog.mergedBundle();
-    bool changed = false;
-    QSet<QString> knownIds;
-    for (const auto &p : std::as_const(profiles_))
-        knownIds.insert(p.id);
-    for (const auto &spec : merged.connections) {
-        auto profile = quesail::toLocalConnectionProfile(spec);
-        profile.credentialSource = quesail::CredentialSource::Prompt;
-        const auto it = std::find_if(profiles_.begin(), profiles_.end(),
-                                     [&](const auto &existing) { return existing.id == profile.id; });
-        if (it == profiles_.end()) {
-            profiles_.push_back(std::move(profile));
-            changed = true;
-        }
-    }
-    if (changed) {
-        try {
-            store_.saveWorkspace({profiles_, navigation_->connectionGroups()});
+    if (auto *pc = ProjectScopeController::findOn(this)) {
+        pc->runTeamSyncDialog(snippets_->library(), [this] {
             lastConnectionsDigest_ = connectionsDigest(dataDirectory_);
-            syncConnections();
-            navigation_->rebuild();
-            status_->setText(QStringLiteral("已导入团队连接配置（凭据需按本地提示输入）"));
-        } catch (const std::exception &e) {
-            showError(QStringLiteral("保存同步连接失败"), QString::fromUtf8(e.what()));
-        }
+        });
     }
 }
 
@@ -1281,6 +1248,7 @@ void MainWindow::setupMenus() {
     });
     refreshAction_->setShortcut(QKeySequence("Ctrl+R"));
     auto *quickJump = addIconAction(*view, Icon::Query, "快速跳转", this, &MainWindow::openQuickJump); quickJump->setObjectName("menuQuickJump"); quickJump->setShortcut(QKeySequence("Ctrl+K"));
+    auto *switchProject = addIconAction(*view, Icon::Link, "切换连接项目", this, [this] { if (navigation_) NavigationProjectAccess::openProjectSwitcher(*navigation_); }); switchProject->setObjectName("menuSwitchProject"); switchProject->setShortcut(QKeySequence("Ctrl+Shift+P"));
     auto *toggleResultPanel = addIconAction(*view, Icon::LayoutBelow, "切换结果面板", this, [this] { if (auto *pane = currentPane()) pane->toggleResultPanelVisible(); }); toggleResultPanel->setObjectName("menuToggleResultPanel"); toggleResultPanel->setShortcut(QKeySequence(QStringLiteral("Ctrl+J")));
     view->addSeparator();
     themeMenu_ = addIconMenu(*view, Icon::Settings, "界面主题");

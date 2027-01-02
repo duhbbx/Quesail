@@ -351,8 +351,21 @@ QVector<QueryHistoryEntry> QueryHistoryStore::query(const QueryHistoryFilter &fi
         "status, error_summary, truncated FROM query_history";
 
     QVector<QByteArray> clauses;
-    if (!filter.profileId.isEmpty())
+    if (!filter.profileId.isEmpty()) {
         clauses.append("profile_id = ?");
+    } else if (filter.filterByProfileIds) {
+        if (filter.profileIds.isEmpty())
+            return {};
+        const int count = qMin(int(filter.profileIds.size()), 500);
+        QByteArray inClause("profile_id IN (");
+        for (int i = 0; i < count; ++i) {
+            if (i > 0)
+                inClause += ',';
+            inClause += '?';
+        }
+        inClause += ')';
+        clauses.append(inClause);
+    }
     if (filter.status.has_value())
         clauses.append("status = ?");
     if (filter.sinceUtcMs > 0)
@@ -379,8 +392,13 @@ QVector<QueryHistoryEntry> QueryHistoryStore::query(const QueryHistoryFilter &fi
 
     Statement s(db, sql.constData());
     int param = 1;
-    if (!filter.profileId.isEmpty())
+    if (!filter.profileId.isEmpty()) {
         s.bindText(param++, filter.profileId);
+    } else if (filter.filterByProfileIds) {
+        const int count = qMin(int(filter.profileIds.size()), 500);
+        for (int i = 0; i < count; ++i)
+            s.bindText(param++, filter.profileIds.at(i));
+    }
     if (filter.status.has_value())
         s.bindInt(param++, statusToInt(*filter.status));
     if (filter.sinceUtcMs > 0)

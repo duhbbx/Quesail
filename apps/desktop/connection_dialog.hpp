@@ -135,4 +135,5 @@ private:
     void applyJdbcUrlFill(const QString &rawUrl);
 protected:
     void changeEvent(QEvent *event) override;
+    friend struct ConnectionDialogScopeAccess;
 };

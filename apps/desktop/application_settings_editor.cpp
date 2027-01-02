@@ -200,8 +200,9 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   general->section("启动");
   auto *restore = new PreferenceSwitch("启动时恢复上次的标签和 SQL 草稿");
   restore->setObjectName("settingsRestoreWorkspace");
-  restore->setChecked(settings.restoreWorkspace);
-  general->addRow(restore);
+  restore->setChecked(settings.restoreWorkspace); general->addRow(restore);
+  auto *switchProjSessions = new PreferenceSwitch("切换项目时按项目独立保存和恢复标签页"); switchProjSessions->setObjectName("settingsSwitchProjectSessions"); switchProjSessions->setChecked(settings.switchProjectSessions); general->addRow(switchProjSessions);
+  auto *discProjConns = new PreferenceSwitch("切换项目时自动断开原项目的私有连接"); discProjConns->setObjectName("settingsDisconnectPrivateOnSwitch"); discProjConns->setChecked(settings.disconnectPrivateConnectionsOnProjectSwitch); general->addRow(discProjConns);
   auto *restoreNav = new quesail::ui::Select;
   restoreNav->setObjectName("settingsRestoreNavigationState");
   restoreNav->addItem(quesail::trText("关闭"), QStringLiteral("off"));
@@ -1199,7 +1200,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
         directory = QDir::cleanPath(directory);
       }
       settings.exportDirectory = directory;
-      settings.restoreWorkspace = restore->isChecked();
+      settings.restoreWorkspace = restore->isChecked(); settings.switchProjectSessions = switchProjSessions->isChecked(); settings.disconnectPrivateConnectionsOnProjectSwitch = discProjConns->isChecked();
       settings.restoreNavigationState = normalizeRestoreNavigationState(restoreNav->currentData().toString());
       settings.workspaceTabs = {Insertion(insertion->currentData().toInt()),
                                 newButtonPosition->currentIndex() == 1, compactTabs->isChecked(),

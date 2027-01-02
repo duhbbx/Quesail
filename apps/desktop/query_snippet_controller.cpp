@@ -58,6 +58,17 @@ void QuerySnippetController::reload() {
     refreshCompletions();
     emit libraryChanged();
 }
+QVector<quesail::QuerySnippet> QuerySnippetController::visibleSnippets(
+    const QSet<QString> &allowedProfileIds) const {
+    QVector<quesail::QuerySnippet> out;
+    out.reserve(int(library_.snippets.size()));
+    for (int i = 0; i < int(library_.snippets.size()); ++i) {
+        const auto &snippet = library_.snippets.at(i);
+        if (snippet.profileId.isEmpty() || allowedProfileIds.contains(snippet.profileId))
+            out.push_back(snippet);
+    }
+    return out;
+}
 void QuerySnippetController::refreshCompletions() {
     panes_.erase(std::remove_if(panes_.begin(),panes_.end(),[](const auto &p){return !p;}),panes_.end());
     for (const auto &pane : panes_) updateCompletions(*pane, *pane->editor);

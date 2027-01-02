@@ -1,4 +1,5 @@
 #include "connection_controller.hpp"
+#include "connection_dialog_scope.hpp"
 #include "metadata_controller.hpp"
 #include "scope_catalog_service.hpp"
 #include "components.hpp"
@@ -18,6 +19,7 @@
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
+#include "project_scope_controller.hpp"
 #include "message_dialog.hpp"
 #include <QScopeGuard>
 #include <QSet>
@@ -368,6 +370,13 @@ void ConnectionController::open(Mode mode, const QString &id, const QString &gro
     quesail::ConnectionProfile original;
     if (mode == Mode::Create) {
         original.groupId = groupId;
+        if (workspace_.activeProjectId) {
+            const QString activeProj = workspace_.activeProjectId();
+            if (!activeProj.isEmpty()) {
+                original.scope = quesail::ConnectionScope::Project;
+                original.projectId = activeProj;
+            }
+        }
     } else {
         auto found = std::find_if(profiles_.cbegin(), profiles_.cend(),
                                   [&](const auto &profile) { return profile.id == id; });
@@ -390,6 +399,10 @@ void ConnectionController::open(Mode mode, const QString &id, const QString &gro
 
     dialog_ = new ConnectionDialog(original, editing, workspace_.groups(), service_,
                                    owner_, mode == Mode::Create);
+    if (workspace_.projects) {
+        const QString activeProj = workspace_.activeProjectId ? workspace_.activeProjectId() : QString{};
+        ConnectionDialogScopeAccess::setProjects(*dialog_, workspace_.projects(), activeProj);
+    }
     dialog_->setSshDefaults(sshDefaults_);
     dialog_->configureSshRoutes(profiles_, original.id,
         [this](auto &profile, bool credentials) { return resolveSshRoute(profile, credentials); },
@@ -467,6 +480,8 @@ void ConnectionController::runDialog(const quesail::ConnectionProfile &original,
         auto comparable = profile;
         comparable.name = original.name;
         comparable.groupId = original.groupId;
+        comparable.scope = original.scope;
+        comparable.projectId = original.projectId;
         comparable.notes = original.notes;
         const bool endpointChanged = editing && comparable != original;
         emit connectionSaved(profile.id, editing, endpointChanged);
@@ -507,6 +522,9 @@ std::optional<quesail::ConnectionProfile> ConnectionController::authenticatedPro
         profile->redis.sentinelPassword = authenticated.redis.sentinelPassword;
         if (quesail::isRedisFamily(authenticated.driver) &&
             sshEnvironment(authenticated) == quesail::SshEnvironment::Production)
+            authenticated.readOnly = true;
+        if (const auto *pc = ProjectScopeController::findOn(owner_);
+            pc && pc->isEffectivelyReadOnly(authenticated))
             authenticated.readOnly = true;
         if (credentialsChanged)
             quesail::ui::ScopeCatalogService::instance().notifyProfileAuthenticated(profile->id);

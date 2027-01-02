@@ -46,6 +46,9 @@ public:
     void setInitialScope(const QString &profileId,
                          const QString &database = {},
                          const QString &schema = {});
+    void refreshConnections(const QVector<quesail::ConnectionProfile> &profiles,
+                            const QString &activeProjectId = {},
+                            const QVector<quesail::ConnectionProject> &projects = {});
     void triggerScopeRefresh();
 
     QString currentProfileId() const;

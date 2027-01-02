@@ -378,4 +378,5 @@ class NavigationPane final : public QWidget {
     friend void appendNavigationFilteredEmptyNote(const NavigationPane &, QTreeWidgetItem *, const quesail::CatalogResult &);
     friend struct NavigationFilterAccess;
     friend struct NavigationCatalogCacheAccess;
+    friend struct NavigationProjectAccess;
 };

@@ -1,4 +1,5 @@
 #include "quesail/web_workbench.hpp"
+#include "quesail/web_workbench_projects.hpp"
 
 #include "quesail/database.hpp"
 #include "quesail/database_sql.hpp"
@@ -137,26 +138,6 @@ void writeJsonResponse(QTcpSocket *socket, int status, const QJsonDocument &doc)
 
 void writeJsonError(QTcpSocket *socket, int status, const QString &message) {
     writeJsonResponse(socket, status, QJsonDocument(QJsonObject{{QStringLiteral("error"), message}}));
-}
-
-QJsonObject sanitizedProfileJson(const ConnectionProfile &profile, bool forceReadOnly) {
-    return QJsonObject{
-        {QStringLiteral("id"), profile.id},
-        {QStringLiteral("name"), profile.name},
-        {QStringLiteral("driver"), databaseKindKey(profile.driver)},
-        {QStringLiteral("host"), profile.host},
-        {QStringLiteral("port"), profile.port},
-        {QStringLiteral("database"), profile.database},
-        {QStringLiteral("environment"), connectionEnvironmentKey(profile.environment)},
-        {QStringLiteral("readOnly"), profile.readOnly || forceReadOnly},
-    };
-}
-
-QJsonArray serializeProfilesList(const QVector<ConnectionProfile> &profiles, bool forceReadOnly) {
-    QJsonArray array;
-    for (const auto &profile : profiles)
-        array.append(sanitizedProfileJson(profile, forceReadOnly));
-    return array;
 }
 
 QJsonValue cellToJson(const QVariant &value) {
@@ -490,7 +471,7 @@ struct WebWorkbenchServer::Impl {
     void spawnSchemaWorker(QTcpSocket *socket, const std::shared_ptr<ClientState> &client,
                            std::optional<ConnectionProfile> resolvedProfile,
                            const QString &connectionId, const QString &database);
-    void spawnConnectionsWorker(QTcpSocket *socket, const std::shared_ptr<ClientState> &client);
+    void spawnConnectionsWorker(QTcpSocket *socket, const std::shared_ptr<ClientState> &client, const QString &projectFilter);
     template <typename Fn>
     void spawnJsonWorker(QTcpSocket *socket, const std::shared_ptr<ClientState> &client,
                          const QByteArray &busyBody, Fn &&task);
@@ -754,21 +735,24 @@ void WebWorkbenchServer::Impl::dispatchRequest(QTcpSocket *socket, const std::sh
         return;
     }
 
+    if (client->path == "/api/projects") {
+        if (client->method != "GET") { writeJsonError(socket, 405, QStringLiteral("method not allowed")); return; }
+        if (!isAuthorizedRequest(config, client->headers.value(QByteArrayLiteral("authorization")))) { writeJsonError(socket, 401, QStringLiteral("unauthorized")); return; }
+        writeJsonResponse(socket, 200, QJsonDocument(serializeWebWorkbenchProjects(config.dataDirectory)));
+        return;
+    }
     if (client->path == "/api/connections") {
-        if (client->method != "GET") {
-            writeJsonError(socket, 405, QStringLiteral("method not allowed"));
-            return;
-        }
-        if (!isAuthorizedRequest(config, client->headers.value(QByteArrayLiteral("authorization")))) {
-            writeJsonError(socket, 401, QStringLiteral("unauthorized"));
-            return;
-        }
+        if (client->method != "GET") { writeJsonError(socket, 405, QStringLiteral("method not allowed")); return; }
+        if (!isAuthorizedRequest(config, client->headers.value(QByteArrayLiteral("authorization")))) { writeJsonError(socket, 401, QStringLiteral("unauthorized")); return; }
+        const QString projFilter = QUrlQuery(QString::fromUtf8(client->queryString)).queryItemValue(QStringLiteral("project"), QUrl::FullyDecoded).trimmed();
         if (profilesProvider) {
             const auto profiles = profilesProvider();
-            writeJsonResponse(socket, 200, QJsonDocument(serializeProfilesList(profiles, config.readOnlyMode)));
+            QVector<ConnectionProject> projects;
+            if (!config.dataDirectory.trimmed().isEmpty()) projects = ProfileStore(localStorePath(config.dataDirectory)).loadProjects().projects;
+            writeJsonResponse(socket, 200, QJsonDocument(serializeWebWorkbenchConnections(profiles, projects, projFilter, config.readOnlyMode)));
             return;
         }
-        spawnConnectionsWorker(socket, client);
+        spawnConnectionsWorker(socket, client, projFilter);
         return;
     }
 
@@ -908,23 +892,17 @@ void WebWorkbenchServer::Impl::spawnJsonWorker(QTcpSocket *socket,
     }).detach();
 }
 
-void WebWorkbenchServer::Impl::spawnConnectionsWorker(QTcpSocket *socket, const std::shared_ptr<ClientState> &client) {
+void WebWorkbenchServer::Impl::spawnConnectionsWorker(QTcpSocket *socket, const std::shared_ptr<ClientState> &client, const QString &projectFilter) {
     const QString dataDir = config.dataDirectory;
     const bool readOnlyMode = config.readOnlyMode;
-    const QByteArray busyBody =
-        QJsonDocument(QJsonObject{{QStringLiteral("error"), QStringLiteral("server busy")}}).toJson(QJsonDocument::Compact);
-
-    spawnJsonWorker(socket, client, busyBody, [dataDir, readOnlyMode](const Cancellation &) -> JsonOutcome {
+    const QByteArray busyBody = QJsonDocument(QJsonObject{{QStringLiteral("error"), QStringLiteral("server busy")}}).toJson(QJsonDocument::Compact);
+    spawnJsonWorker(socket, client, busyBody, [dataDir, readOnlyMode, projectFilter](const Cancellation &) -> JsonOutcome {
         try {
-            QVector<ConnectionProfile> profiles;
-            if (!dataDir.trimmed().isEmpty()) {
-                const ProfileStore store(localStorePath(dataDir));
-                profiles = store.load();
-            }
-            return {200, QJsonDocument(serializeProfilesList(profiles, readOnlyMode)).toJson(QJsonDocument::Compact)};
+            WorkspaceProfiles ws;
+            if (!dataDir.trimmed().isEmpty()) ws = ProfileStore(localStorePath(dataDir)).loadWorkspace();
+            return {200, QJsonDocument(serializeWebWorkbenchConnections(ws.connections, ws.projects, projectFilter, readOnlyMode)).toJson(QJsonDocument::Compact)};
         } catch (const std::exception &error) {
-            return {500, QJsonDocument(QJsonObject{{QStringLiteral("error"), QString::fromUtf8(error.what())}})
-                             .toJson(QJsonDocument::Compact)};
+            return {500, QJsonDocument(QJsonObject{{QStringLiteral("error"), QString::fromUtf8(error.what())}}).toJson(QJsonDocument::Compact)};
         }
     });
 }
@@ -1219,6 +1197,8 @@ th {
     <div class="workbench-main">
       <section class="card">
         <div class="row" style="margin-bottom: 10px;">
+          <label for="projectSelect">Project</label>
+          <select id="projectSelect" disabled><option value="">All connections</option></select>
           <label for="connectionSelect">Connection</label>
           <select id="connectionSelect" disabled>
             <option value="">No connections loaded</option>
@@ -1258,6 +1238,7 @@ th {
   const authStatus = document.getElementById("authStatus");
   const modeBadge = document.getElementById("modeBadge");
   const healthStatus = document.getElementById("healthStatus");
+  const projectSelect = document.getElementById("projectSelect");
   const connectionSelect = document.getElementById("connectionSelect");
   const databaseInput = document.getElementById("databaseInput");
   const refreshBtn = document.getElementById("refreshBtn");
@@ -1363,6 +1344,21 @@ th {
     }
   }
 
+  async function loadProjects() {
+    if (!authToken || !projectSelect) return;
+    try {
+      const res = await fetch("/api/projects", { headers: { "Authorization": "Bearer " + authToken } });
+      if (!res.ok) return;
+      const data = await res.json();
+      const prev = projectSelect.value;
+      projectSelect.textContent = "";
+      const addOpt = (v, t) => { const o = document.createElement("option"); o.value = v; o.textContent = t; projectSelect.appendChild(o); };
+      addOpt("", "All connections"); addOpt("__global__", "Global only");
+      for (const p of (data.projects || [])) addOpt(p.id, p.name + (p.defaultReadOnly ? " [RO]" : ""));
+      projectSelect.value = prev || data.activeProjectId || "";
+      projectSelect.disabled = false;
+    } catch (_) {}
+  }
   async function loadConnections() {
     showError("");
     if (!authToken) {
@@ -1371,9 +1367,9 @@ th {
       return;
     }
     try {
-      const res = await fetch("/api/connections", {
-        headers: { "Authorization": "Bearer " + authToken }
-      });
+      const proj = projectSelect ? projectSelect.value : "";
+      const url = proj ? "/api/connections?project=" + encodeURIComponent(proj) : "/api/connections";
+      const res = await fetch(url, { headers: { "Authorization": "Bearer " + authToken } });
       if (res.status === 401) {
         authStatus.textContent = "Unauthorized";
         setControlsEnabled(false);
@@ -1485,10 +1481,10 @@ th {
 
   loginBtn.addEventListener("click", () => {
     authToken = tokenInput.value.trim();
-    if (authToken) sessionStorage.setItem("quesail_web_token", authToken);
-    else sessionStorage.removeItem("quesail_web_token");
-    loadConnections();
+    if (authToken) sessionStorage.setItem("quesail_web_token", authToken); else sessionStorage.removeItem("quesail_web_token");
+    loadProjects().then(loadConnections);
   });
+  if (projectSelect) projectSelect.addEventListener("change", loadConnections);
 
   clearTokenBtn.addEventListener("click", () => {
     authToken = "";
@@ -1523,7 +1519,7 @@ th {
   });
 
   checkHealth();
-  if (authToken) loadConnections();
+  if (authToken) loadProjects().then(loadConnections);
 })();
 </script>
 </body>

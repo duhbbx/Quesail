@@ -72,6 +72,7 @@ set(quesail_core_sources
     src/core/manual_jdbc_profiles.cpp
     src/core/native_wire_profiles.cpp
     src/core/profile_store.cpp
+    src/core/project_scope.cpp
     src/core/secret_crypto.cpp
     src/core/secret_store.cpp
     src/core/ssh_inline_jumps.cpp
@@ -420,6 +421,7 @@ set(quesail_core_sources
     src/core/service_bus_commands.cpp
     src/core/sqs_commands.cpp
     src/core/web_workbench.cpp
+    src/core/web_workbench_projects.cpp
     src/core/worker_migration_hooks.cpp
     src/core/worker_web_sync_rpc.hpp
     src/core/worker_web_sync_rpc.cpp
@@ -509,6 +511,7 @@ set(quesail_core_sources
     src/core/sql_folding.cpp
     src/core/sql_olap_lakehouse_ops.cpp
     src/core/team_sync.cpp
+    src/core/team_sync_projects.cpp
     src/core/third_party_import.cpp
     src/core/ui_theme.cpp
     src/core/visual_query_builder.cpp

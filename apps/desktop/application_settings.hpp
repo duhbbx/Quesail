@@ -106,7 +106,7 @@ struct ApplicationSettings {
     QString keymapPreset = QStringLiteral("default");
     QString restoreNavigationState = QStringLiteral("groups");
 
-    bool restoreWorkspace = true, editorWordWrap = false, resultsBeside = false, autoMetadata = true,
+    bool restoreWorkspace = true, switchProjectSessions = true, disconnectPrivateConnectionsOnProjectSwitch = false, editorWordWrap = false, resultsBeside = false, autoMetadata = true,
          editorCompletion = true, vimModeEnabled = false, automaticUpdateCheck = true, debugLogEnabled = false,
          recordQueryHistory = true,
          piiMaskingEnabled = false, prodDefaultReadOnly = true,

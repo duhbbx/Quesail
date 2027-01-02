@@ -1,6 +1,7 @@
 #include "team_sync_dialog.hpp"
 #include "background_job.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/project_scope.hpp"
 #include <QScopeGuard>
 #include "components.hpp"
 #include "export_paths.hpp"
@@ -71,6 +72,12 @@ public:
             return;
         checked_.fill(checked);
         emit dataChanged(index(0, 0), index(rowCount() - 1, 0), {Qt::CheckStateRole});
+    }
+
+    void resetChecks() {
+        beginResetModel();
+        checked_.fill(true, items_ ? items_->size() : 0);
+        endResetModel();
     }
 
     bool isChecked(int row) const {
@@ -171,6 +178,12 @@ public:
             return;
         checked_.fill(checked);
         emit dataChanged(index(0, 0), index(rowCount() - 1, 0), {Qt::CheckStateRole});
+    }
+
+    void resetChecks() {
+        beginResetModel();
+        checked_.fill(true, items_ ? items_->size() : 0);
+        endResetModel();
     }
 
     bool isChecked(int row) const {
@@ -394,18 +407,30 @@ private:
 TeamSyncDialog::TeamSyncDialog(const QVector<quesail::ConnectionProfile> &localConnections,
                                const QVector<quesail::TeamSnippetSpec> &localSnippets,
                                QWidget *parent)
-    : QDialog(parent), localSnippets_(localSnippets) {
+    : TeamSyncDialog(localConnections, localSnippets, {}, {}, parent) {}
+
+TeamSyncDialog::TeamSyncDialog(const QVector<quesail::ConnectionProfile> &localConnections,
+                               const QVector<quesail::TeamSnippetSpec> &localSnippets,
+                               const QVector<quesail::ConnectionProject> &projects,
+                               const QString &activeProjectId,
+                               QWidget *parent)
+    : QDialog(parent), localProfiles_(localConnections), projects_(projects),
+      activeProjectId_(activeProjectId), localSnippets_(localSnippets) {
     setWindowTitle(QStringLiteral("团队配置同步"));
     setWindowFlag(Qt::WindowContextHelpButtonHint, false);
     resize(960, 680);
     setMinimumSize(760, 540);
 
-    localConnections_.reserve(localConnections.size());
-    for (const auto &profile : localConnections) {
-        if (quesail::isCommandDatabase(profile.driver) || quesail::isNonDatabaseConnection(profile.driver))
+    allLocalConnections_ = quesail::buildTeamConnectionSpecsWithProjects(localProfiles_, projects_);
+    QVector<quesail::TeamConnectionSpec> filteredAll;
+    filteredAll.reserve(allLocalConnections_.size());
+    for (const auto &spec : std::as_const(allLocalConnections_)) {
+        if (quesail::isCommandDatabase(spec.driver) || quesail::isNonDatabaseConnection(spec.driver))
             continue;
-        localConnections_.append(quesail::toTeamConnectionSpec(profile));
+        filteredAll.append(spec);
     }
+    allLocalConnections_ = std::move(filteredAll);
+    localConnections_ = allLocalConnections_;
 
     auto *rootLayout = new QVBoxLayout(this);
     rootLayout->setContentsMargins(14, 12, 14, 12);
@@ -567,6 +592,23 @@ TeamSyncDialog::TeamSyncDialog(const QVector<quesail::ConnectionProfile> &localC
 
     metaRow->addWidget(new QLabel(QStringLiteral("工作区名称"), exportTab));
     metaRow->addWidget(workspaceNameInput_, 1);
+
+    exportProjectFilter_ = new quesail::ui::Select(exportTab);
+    exportProjectFilter_->setObjectName(QStringLiteral("teamSyncExportProjectFilter"));
+    exportProjectFilter_->addItem(quesail::trText(QStringLiteral("全部项目")), QString{});
+    exportProjectFilter_->addItem(quesail::trText(QStringLiteral("仅全局连接")), QStringLiteral("__global__"));
+    for (int i = 0; i < int(projects_.size()); ++i) {
+        const auto &proj = projects_.at(i);
+        exportProjectFilter_->addItem(
+            quesail::trText(QStringLiteral("项目：%1")).arg(proj.name), proj.id);
+    }
+    if (!activeProjectId_.isEmpty()) {
+        const int idx = exportProjectFilter_->findData(activeProjectId_);
+        if (idx >= 0)
+            exportProjectFilter_->setCurrentIndex(idx);
+    }
+    metaRow->addWidget(new QLabel(quesail::trText(QStringLiteral("导出范围")), exportTab));
+    metaRow->addWidget(exportProjectFilter_);
     metaRow->addWidget(new QLabel(QStringLiteral("脱敏列规则"), exportTab));
     metaRow->addWidget(maskedPatternsInput_, 1);
     exportLayout->addLayout(metaRow);
@@ -681,6 +723,18 @@ TeamSyncDialog::TeamSyncDialog(const QVector<quesail::ConnectionProfile> &localC
     importBar->addWidget(remoteFileLabel_, 1);
     importBar->addWidget(new QLabel(QStringLiteral("冲突合并策略"), importTab));
     importBar->addWidget(strategySelect_);
+    importTargetProjectSelect_ = new quesail::ui::Select(importTab);
+    importTargetProjectSelect_->setObjectName(QStringLiteral("teamSyncImportTargetProject"));
+    importTargetProjectSelect_->addItem(quesail::trText(QStringLiteral("保留原作用域")), QStringLiteral("preserve"));
+    importTargetProjectSelect_->addItem(quesail::trText(QStringLiteral("导入为全局连接")), QStringLiteral("global"));
+    for (int i = 0; i < int(projects_.size()); ++i) {
+        const auto &proj = projects_.at(i);
+        importTargetProjectSelect_->addItem(
+            quesail::trText(QStringLiteral("导入到项目：%1")).arg(proj.name),
+            QStringLiteral("project:") + proj.id);
+    }
+    importBar->addWidget(new QLabel(quesail::trText(QStringLiteral("导入目标")), importTab));
+    importBar->addWidget(importTargetProjectSelect_);
     importBar->addWidget(diffSummaryBadge_);
     importLayout->addLayout(importBar);
 
@@ -738,6 +792,8 @@ TeamSyncDialog::TeamSyncDialog(const QVector<quesail::ConnectionProfile> &localC
     connect(workspaceNameInput_, &QLineEdit::textChanged, this, &TeamSyncDialog::refreshExportPreview);
     connect(maskedPatternsInput_, &QLineEdit::textChanged, this, &TeamSyncDialog::refreshExportPreview);
     connect(exportConnModel_, &QAbstractItemModel::dataChanged, this, &TeamSyncDialog::refreshExportPreview);
+    connect(exportProjectFilter_, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, [this](int) { applyExportProjectFilter(); });
     connect(exportSnippetModel_, &QAbstractItemModel::dataChanged, this, &TeamSyncDialog::refreshExportPreview);
     connect(selectAllConnsBtn_, &QToolButton::clicked, this, [this] { selectAllExportConnections(true); });
     connect(deselectAllConnsBtn_, &QToolButton::clicked, this, [this] { selectAllExportConnections(false); });
@@ -762,6 +818,7 @@ TeamSyncDialog::TeamSyncDialog(const QVector<quesail::ConnectionProfile> &localC
         scrubRemoteSecrets();
     });
 
+    applyExportProjectFilter();
     mergedBundle_ = buildFullLocalBundle();
     refreshExportPreview();
     updateBackendUi();
@@ -777,10 +834,55 @@ quesail::TeamWorkspaceBundle TeamSyncDialog::mergedBundle() const {
     return mergedBundle_;
 }
 
+QString TeamSyncDialog::importTargetMode() const {
+    if (!importTargetProjectSelect_)
+        return QStringLiteral("preserve");
+    const QString data = importTargetProjectSelect_->currentData().toString();
+    if (data.startsWith(QLatin1String("project:")))
+        return QStringLiteral("project");
+    return data.isEmpty() ? QStringLiteral("preserve") : data;
+}
+
+QString TeamSyncDialog::importTargetProjectId() const {
+    if (!importTargetProjectSelect_)
+        return {};
+    const QString data = importTargetProjectSelect_->currentData().toString();
+    return data.startsWith(QLatin1String("project:")) ? data.mid(8) : QString{};
+}
+
+void TeamSyncDialog::applyExportProjectFilter() {
+    const QString key = exportProjectFilter_ ? exportProjectFilter_->currentData().toString() : QString{};
+    if (key.isEmpty()) {
+        localConnections_ = allLocalConnections_;
+    } else {
+        const bool globalOnly = (key == QLatin1String("__global__"));
+        const QString projId = globalOnly ? QString{} : key;
+        const auto filtered = quesail::buildTeamConnectionSpecsWithProjects(
+            localProfiles_, projects_, projId, globalOnly);
+        QVector<quesail::TeamConnectionSpec> out;
+        out.reserve(filtered.size());
+        for (int i = 0; i < int(filtered.size()); ++i) {
+            const auto &spec = filtered.at(i);
+            if (quesail::isCommandDatabase(spec.driver) || quesail::isNonDatabaseConnection(spec.driver))
+                continue;
+            out.append(spec);
+        }
+        localConnections_ = std::move(out);
+    }
+    if (exportConnModel_)
+        exportConnModel_->resetChecks();
+    refreshExportPreview();
+}
+
 quesail::TeamWorkspaceBundle TeamSyncDialog::buildLocalExportBundle(bool selectedOnly) const {
     quesail::TeamWorkspaceBundle bundle;
     bundle.formatVersion = 1;
     bundle.workspaceName = workspaceNameInput_->text().trimmed();
+    if (exportProjectFilter_) {
+        const QString key = exportProjectFilter_->currentData().toString();
+        if (const auto *proj = quesail::findConnectionProject(projects_, key))
+            bundle.projectName = proj->name;
+    }
     bundle.exportedAtIso = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
 
     for (int i = 0; i < localConnections_.size(); ++i) {

@@ -1,3 +1,4 @@
+#include "project_scope_controller.hpp"
 #include "main_window_internal.hpp"
 #include "main_window_app_lock.hpp"
 #include "driver_error_action.hpp"
@@ -104,12 +105,9 @@ void MainWindow::handleConnectionSaved(const QString &id, bool edited, bool endp
                 }
         }
     }
-    if (edited)
-        connection_->setItemText(connection_->findData(id), name);
-    else {
-        connection_->addItem(name, id);
-        connection_->setCurrentIndex(connection_->count() - 1);
-    }
+    if (auto *pc = ProjectScopeController::findOn(this)) pc->populateConnectionCombo(connection_, id, true, false);
+    else if (edited) connection_->setItemText(connection_->findData(id), name);
+    else { connection_->addItem(name, id); connection_->setCurrentIndex(connection_->count() - 1); }
     syncConnections();
     lastConnectionsDigest_ = connectionsDigest(dataDirectory_);
     navigation_->rebuild();
@@ -618,9 +616,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
         try {
             workspaceCloseFlow_ = true;
             const auto resetCloseFlow = qScopeGuard([this] { workspaceCloseFlow_ = false; });
-            WorkspaceSessionStore(dataDirectory_)
-                .save(*this, *tabs_, !navigation_->isHidden(), runningInstanceCount() <= 1,
-                      navigation_->captureNavigationState(), dropUnsavedSqlDrafts);
+            WorkspaceSessionStore(dataDirectory_).save(*this, *tabs_, !navigation_->isHidden(), runningInstanceCount() <= 1, navigation_->captureNavigationState(), dropUnsavedSqlDrafts, ProjectScopeController::activeProjectIdFor(this));
         } catch (const std::exception &e) {
             status_->setText(quesail::trText(QStringLiteral("查询标签保存失败：%1")).arg(QString::fromUtf8(e.what())));
             event->ignore();
@@ -899,7 +895,7 @@ void MainWindow::restoreSession() {
     });
     std::optional<WorkspaceSession> session;
     try {
-        session = WorkspaceSessionStore(dataDirectory_).load();
+        session = WorkspaceSessionStore(dataDirectory_).load(ProjectScopeController::activeProjectIdFor(this));
     } catch (const std::exception &e) {
         status_->setText(QString::fromUtf8(e.what()));
         return;

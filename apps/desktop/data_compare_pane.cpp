@@ -1,4 +1,5 @@
 #include "data_compare_pane.hpp"
+#include "tool_pane_project_scope.hpp"
 #include "background_job.hpp"
 #include "task_tracker.hpp"
 #include "quesail/i18n.hpp"
@@ -513,27 +514,19 @@ DataComparePane::DataComparePane(
     caseInsensitiveCheck_ = new quesail::ui::CheckBox(QStringLiteral("忽略大小写"), topCard);
     nullEqualsEmptyCheck_ = new quesail::ui::CheckBox(QStringLiteral("NULL 等同空串"), topCard);
     trimStringsCheck_ = new quesail::ui::CheckBox(QStringLiteral("忽略前后空格"), topCard);
-
-    compareButton_ = new quesail::ui::Button(QStringLiteral("开始比对"), QStringLiteral("startDataCompare"),
-                                            quesail::ui::QuickActionIcon::Compare, topCard);
+    crossProjectCheck_ = createCrossProjectToggle(topCard, [this] { populateConnections(); });
+    crossProjectCheck_->setObjectName(QStringLiteral("dataCompareCrossProjectCheck"));
+    compareButton_ = new quesail::ui::Button(QStringLiteral("开始比对"), QStringLiteral("startDataCompare"), quesail::ui::QuickActionIcon::Compare, topCard);
     compareButton_->setProperty("primary", true);
-    stopButton_ = new quesail::ui::Button(QStringLiteral("停止"), QStringLiteral("stopDataCompare"),
-                                         quesail::ui::QuickActionIcon::Stop, topCard);
+    stopButton_ = new quesail::ui::Button(QStringLiteral("停止"), QStringLiteral("stopDataCompare"), quesail::ui::QuickActionIcon::Stop, topCard);
     stopButton_->setObjectName(QStringLiteral("stopQuery"));
-
-    optionsRow->addWidget(keyLabel_);
-    optionsRow->addWidget(keyColumnsInput_, 1);
-    optionsRow->addWidget(tableFilterLabel_);
-    optionsRow->addWidget(tableFilterInput_, 1);
-    optionsRow->addWidget(maxRowsLabel_);
-    optionsRow->addWidget(maxRowsSpin_);
-    optionsRow->addWidget(skipNoPkCheck_);
-    optionsRow->addWidget(caseInsensitiveCheck_);
-    optionsRow->addWidget(nullEqualsEmptyCheck_);
-    optionsRow->addWidget(trimStringsCheck_);
-    optionsRow->addStretch();
-    optionsRow->addWidget(compareButton_);
-    optionsRow->addWidget(stopButton_);
+    optionsRow->addWidget(keyLabel_); optionsRow->addWidget(keyColumnsInput_, 1);
+    optionsRow->addWidget(tableFilterLabel_); optionsRow->addWidget(tableFilterInput_, 1);
+    optionsRow->addWidget(maxRowsLabel_); optionsRow->addWidget(maxRowsSpin_);
+    optionsRow->addWidget(skipNoPkCheck_); optionsRow->addWidget(caseInsensitiveCheck_);
+    optionsRow->addWidget(nullEqualsEmptyCheck_); optionsRow->addWidget(trimStringsCheck_);
+    optionsRow->addWidget(crossProjectCheck_); optionsRow->addStretch();
+    optionsRow->addWidget(compareButton_); optionsRow->addWidget(stopButton_);
     topLayout->addLayout(optionsRow);
     root->addWidget(topCard);
 

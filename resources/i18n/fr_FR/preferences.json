@@ -250,6 +250,8 @@
     "切换下载源失败。": "Échec du changement de source de téléchargement.",
     "切换应用界面与编辑器配色主题，支持跟随系统或选择内置及自定义主题。": "Change le thème de couleurs de l'interface et de l'éditeur (système, intégré ou personnalisé).",
     "切换菜单、对话框与提示信息的界面语言，即时预览生效。": "Change la langue des menus, boîtes de dialogue et infobulles avec aperçu immédiat.",
+    "切换项目时按项目独立保存和恢复标签页": "Enregistrer et restaurer les onglets par projet lors du changement",
+    "切换项目时自动断开原项目的私有连接": "Déconnecter automatiquement les connexions privées du projet précédent",
     "初始堆（-Xms）": "Tas initial (-Xms)",
     "删除对象时要求输入名称确认": "Exiger la saisie du nom lors de la suppression d’un objet",
     "删除所选": "Supprimer la sélection",

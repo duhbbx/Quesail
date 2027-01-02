@@ -4,6 +4,7 @@
 #include "quesail/catalog.hpp"
 #include <QObject>
 #include <QPointer>
+#include <QSet>
 class NavigationPane;
 class EditorSqlTools;
 class QueryPane;
@@ -63,6 +64,7 @@ public:
     void open(const QString &id);
     void restorePane(const QJsonObject &);
     const quesail::QuerySnippetLibrary &library() const { return library_; }
+    QVector<quesail::QuerySnippet> visibleSnippets(const QSet<QString> &allowedProfileIds) const;
     void edit(const QString &profile, const QString &database, const QString &group = {},
               const QString &sql = {}, const QString &id = {});
     QString createGroup(const QString &profile, const QString &database, const QString &parent);

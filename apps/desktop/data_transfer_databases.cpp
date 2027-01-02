@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "data_transfer_internal.hpp"
+#include "tool_pane_project_scope.hpp"
 
 #include "catalog_node_context.hpp"
 #include "catalog_surface_spec.hpp"
@@ -52,6 +53,9 @@ QFrame *DataTransferPane::buildTransferEndpointCard(QWidget *parent) {
                                           QStringLiteral("swapTransferEndpoints"),
                                           quesail::ui::QuickActionIcon::Compare,
                                           endpointCard);
+
+    crossProjectCheck_ = createCrossProjectToggle(endpointCard, [this] { populateConnections(); });
+    crossProjectCheck_->setObjectName(QStringLiteral("transferCrossProjectCheck"));
 
     auto *dstConnLbl = new QLabel(QStringLiteral("目标连接"), endpointCard);
     dstConnLbl->setStyleSheet(QStringLiteral("font-weight:600;"));
@@ -113,6 +117,7 @@ QFrame *DataTransferPane::buildTransferEndpointCard(QWidget *parent) {
     dstRow->addWidget(newTargetSchemaButton_);
     dstRow->addWidget(targetStatusBadge_);
     dstRow->addWidget(swapButton_);
+    dstRow->addWidget(crossProjectCheck_);
     dstRow->addStretch(1);
     cardLayout->addLayout(dstRow);
 
@@ -333,7 +338,13 @@ void DataTransferPane::onDatabaseChanged(Side side) {
 void DataTransferPane::setSourceSelection(const QString &profileId,
                                           const QString &schema,
                                           const QString &database) {
-    const int idx = sourceConnSelect_->findData(profileId);
+    int idx = sourceConnSelect_->findData(profileId);
+    if (idx < 0 && !profileId.isEmpty() && crossProjectCheck_ && !crossProjectCheck_->isChecked()) {
+        QSignalBlocker cb(crossProjectCheck_);
+        crossProjectCheck_->setChecked(true);
+        populateConnections();
+        idx = sourceConnSelect_->findData(profileId);
+    }
     if (idx >= 0) {
         QSignalBlocker b(sourceConnSelect_);
         sourceConnSelect_->setCurrentIndex(idx);
@@ -364,7 +375,13 @@ void DataTransferPane::setSourceSelection(const QString &profileId,
 void DataTransferPane::setTargetSelection(const QString &profileId,
                                           const QString &schema,
                                           const QString &database) {
-    const int idx = targetConnSelect_->findData(profileId);
+    int idx = targetConnSelect_->findData(profileId);
+    if (idx < 0 && !profileId.isEmpty() && crossProjectCheck_ && !crossProjectCheck_->isChecked()) {
+        QSignalBlocker cb(crossProjectCheck_);
+        crossProjectCheck_->setChecked(true);
+        populateConnections();
+        idx = targetConnSelect_->findData(profileId);
+    }
     if (idx >= 0) {
         QSignalBlocker b(targetConnSelect_);
         targetConnSelect_->setCurrentIndex(idx);

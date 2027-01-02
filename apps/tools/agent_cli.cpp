@@ -10,6 +10,7 @@
 #include "quesail/automation_pipeline.hpp"
 #include "quesail/web_workbench.hpp"
 #include "quesail/profile_store.hpp"
+#include "quesail/project_scope.hpp"
 #include "quesail/credentials.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/version.hpp"
@@ -190,6 +191,8 @@ int runAgentCliMain(int argc, char **argv) {
     parser.addOption({"format", "Output format (json, csv for row results, or codex for configuration).", "format", "json"});
     parser.addOption({"data-dir", "Use this Quesail workspace directory.", "path"});
     parser.addOption({"connection", "ID from the connections command.", "id"});
+    parser.addOption({"project", "Filter connections by project ID or name.", "project"});
+    parser.addOption({"global-only", "List only global connections."});
     parser.addOption({"database", "Bind tools to the selected database name.", "name"});
     parser.addOption({"read-only", "Restrict this MCP invocation to read-only tools."});
     parser.addOption({"allow-review-request", "Allow one scoped SQL proposal for manual desktop review in read-only stdio MCP."});
@@ -207,7 +210,7 @@ int runAgentCliMain(int argc, char **argv) {
     parser.addOption({"node-name", "Catalog node name for catalog.", "name"});
     parser.addOption({"bind", "Bind address for web workbench server.", "addr", "127.0.0.1"});
     parser.addOption({"token", "Bearer authentication token for web workbench.", "token"});
-    parser.addPositionalArgument("command", "connections, server-info, catalog, schemas, objects, describe, ddl, dependencies, search, explain, sample, select, query, execute, command-read, command-execute, ask, doctor, capabilities, context, open, open-sql, pipeline, web, lint, profile, schema-diff, migration-preflight, impact, pii-scan, storage-audit, subset-extract, semantic-graph, mcp, serve, config, agent setup, agent status, or agent http-token.");
+    parser.addPositionalArgument("command", "connections, projects, server-info, catalog, schemas, objects, describe, ddl, dependencies, search, explain, sample, select, query, execute, command-read, command-execute, ask, doctor, capabilities, context, open, open-sql, pipeline, web, lint, profile, schema-diff, migration-preflight, impact, pii-scan, storage-audit, subset-extract, semantic-graph, mcp, serve, config, agent setup, agent status, or agent http-token.");
     QStringList args = app.arguments();
     if (args.size() > 1 && args.at(1) == QLatin1String("--quesail-cli"))
         args.removeAt(1);
@@ -249,8 +252,26 @@ int runAgentCliMain(int argc, char **argv) {
             writeAgentJson(stdout, {{"skill", path}, {"mcp", agentClientConfig(executable, directory)}});
             return 0;
         }
-        if (words.size() != 1 || !QStringList{"mcp", "config", "connections", "server-info", "catalog", "schemas", "objects", "describe", "ddl", "dependencies", "search", "explain", "sample", "select", "query", "execute", "command-read", "command-execute", "ask", "doctor", "capabilities", "context", "serve", "open", "open-sql", "pipeline", "web"}.contains(command))
+        if (words.size() != 1 || !QStringList{"mcp", "config", "connections", "projects", "server-info", "catalog", "schemas", "objects", "describe", "ddl", "dependencies", "search", "explain", "sample", "select", "query", "execute", "command-read", "command-execute", "ask", "doctor", "capabilities", "context", "serve", "open", "open-sql", "pipeline", "web"}.contains(command))
             return fail("INVALID_COMMAND", "Run quesail-cli --help for supported commands.");
+        if (command == "projects") {
+            const auto ws = ProfileStore(workspace).loadWorkspace();
+            QJsonArray items;
+            for (int i = 0; i < int(ws.projects.size()); ++i) {
+                const auto &proj = ws.projects.at(i);
+                QJsonObject obj = connectionProjectJson(proj);
+                obj.insert(QStringLiteral("connectionCount"), countConnectionsInProject(ws.connections, proj.id));
+                obj.insert(QStringLiteral("visibleConnectionCount"),
+                           int(visibleConnectionsForProject(ws.connections, ws.projects, proj.id, true).size()));
+                items.append(obj);
+            }
+            writeAgentJson(stdout, QJsonObject{
+                {QStringLiteral("activeProjectId"), ws.activeProjectId},
+                {QStringLiteral("globalConnectionCount"), countGlobalConnections(ws.connections)},
+                {QStringLiteral("projects"), items}
+            });
+            return 0;
+        }
         if (command == "pipeline") {
             const auto pipelinePath = parser.value("file");
             if (pipelinePath.trimmed().isEmpty())
@@ -454,9 +475,49 @@ int runAgentCliMain(int argc, char **argv) {
             writeAgentJson(result ? stdout : stderr, result.json());
             return result ? 0 : 1;
         }
+        if (command == "connections" && parser.isSet("project") && parser.isSet("global-only"))
+            return fail("INVALID_ARGUMENTS", "Cannot combine --project and --global-only.");
         auto toolName = command;
         toolName.replace('-', '_');
-        const auto result = runAgentTool(workspace, "quesail_" + toolName, arguments);
+        auto result = runAgentTool(workspace, "quesail_" + toolName, arguments);
+        if (result && command == "connections") {
+            const auto ws = ProfileStore(workspace).loadWorkspace();
+            QString filterProjectId;
+            const bool globalOnly = parser.isSet("global-only");
+            if (parser.isSet("project")) {
+                const auto *matched = findConnectionProjectByIdOrName(ws.projects, parser.value("project"));
+                if (!matched)
+                    return fail("PROJECT_NOT_FOUND", "No project matched --project.");
+                filterProjectId = matched->id;
+            }
+            QHash<QString, ConnectionProfile> byId;
+            for (int i = 0; i < int(ws.connections.size()); ++i)
+                byId.insert(ws.connections.at(i).id, ws.connections.at(i));
+            QJsonArray filtered;
+            const QJsonArray rawList = result.data.value(QStringLiteral("connections")).toArray();
+            for (int i = 0; i < int(rawList.size()); ++i) {
+                QJsonObject item = rawList.at(i).toObject();
+                const QString id = item.value(QStringLiteral("id")).toString();
+                const auto it = byId.constFind(id);
+                if (it != byId.constEnd()) {
+                    const auto &profile = it.value();
+                    if (globalOnly && profile.scope != ConnectionScope::Global)
+                        continue;
+                    if (!filterProjectId.isEmpty() &&
+                        !isConnectionVisibleInProject(profile, ws.projects, filterProjectId, true))
+                        continue;
+                    item.insert(QStringLiteral("scope"), connectionScopeKey(profile.scope));
+                    item.insert(QStringLiteral("projectId"), profile.projectId);
+                    item.insert(QStringLiteral("projectName"), connectionProjectDisplayName(profile, ws.projects));
+                } else if (globalOnly || !filterProjectId.isEmpty()) {
+                    continue;
+                }
+                filtered.append(item);
+            }
+            result.data.insert(QStringLiteral("connections"), filtered);
+            if (!filterProjectId.isEmpty())
+                result.data.insert(QStringLiteral("projectId"), filterProjectId);
+        }
         if (result && parser.value("format") == "csv") {
             if (!writeCsv(result.data))
                 return fail("CSV_UNAVAILABLE", "CSV output requires a row-producing tool.");

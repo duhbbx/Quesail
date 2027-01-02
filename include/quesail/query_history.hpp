@@ -33,6 +33,8 @@ struct QueryHistoryEntry {
 struct QueryHistoryFilter {
     QString searchText;
     QString profileId;
+    bool filterByProfileIds = false;
+    QStringList profileIds;
     std::optional<QueryHistoryStatus> status;
     qint64 sinceUtcMs = 0;
     int limit = 500;

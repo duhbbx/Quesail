@@ -251,6 +251,7 @@ private:
     quesail::ui::Button *deletePresetButton_ = nullptr;
 
     quesail::ui::TextInput *targetFilterInput_ = nullptr;
+    quesail::ui::CheckBox *crossProjectCheck_ = nullptr;
     quesail::ui::Select *envFilterSelect_ = nullptr;
     quesail::ui::Button *expandScopesButton_ = nullptr;
     quesail::ui::Button *selectNonProdButton_ = nullptr;

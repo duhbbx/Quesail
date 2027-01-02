@@ -283,20 +283,14 @@ QString makeUniqueCopyId(const QString &baseId, const QSet<QString> &usedIds) {
 
 QJsonObject connectionToJson(const TeamConnectionSpec &c) {
     QJsonObject obj;
-    obj.insert(QStringLiteral("database"), c.database);
-    obj.insert(QStringLiteral("driver"), databaseKindKey(c.driver));
-    obj.insert(QStringLiteral("environment"), connectionEnvironmentKey(c.environment));
-    obj.insert(QStringLiteral("group"), c.group);
-    obj.insert(QStringLiteral("host"), c.host);
-    obj.insert(QStringLiteral("id"), c.id);
-    obj.insert(QStringLiteral("name"), c.name);
-    obj.insert(QStringLiteral("port"), c.port);
-    obj.insert(QStringLiteral("readOnly"), c.readOnly);
-    obj.insert(QStringLiteral("schema"), c.schema);
-    obj.insert(QStringLiteral("sshHost"), c.sshHost);
-    obj.insert(QStringLiteral("sshPort"), c.sshPort);
-    obj.insert(QStringLiteral("sshUser"), c.sshUser);
-    obj.insert(QStringLiteral("username"), c.username);
+    obj.insert(QStringLiteral("database"), c.database); obj.insert(QStringLiteral("driver"), databaseKindKey(c.driver));
+    obj.insert(QStringLiteral("environment"), connectionEnvironmentKey(c.environment)); obj.insert(QStringLiteral("group"), c.group);
+    obj.insert(QStringLiteral("host"), c.host); obj.insert(QStringLiteral("id"), c.id);
+    obj.insert(QStringLiteral("name"), c.name); obj.insert(QStringLiteral("port"), c.port);
+    obj.insert(QStringLiteral("readOnly"), c.readOnly); obj.insert(QStringLiteral("schema"), c.schema);
+    obj.insert(QStringLiteral("sshHost"), c.sshHost); obj.insert(QStringLiteral("sshPort"), c.sshPort);
+    obj.insert(QStringLiteral("sshUser"), c.sshUser); obj.insert(QStringLiteral("username"), c.username);
+    serializeTeamConnectionScopeFields(c, obj);
     return obj;
 }
 
@@ -318,6 +312,7 @@ TeamConnectionSpec connectionFromJson(const QJsonObject &obj) {
     c.sshHost = obj.value(QStringLiteral("sshHost")).toString();
     c.sshPort = obj.value(QStringLiteral("sshPort")).toInt(22);
     c.sshUser = obj.value(QStringLiteral("sshUser")).toString();
+    deserializeTeamConnectionScopeFields(obj, c);
     return c;
 }
 
@@ -624,11 +619,8 @@ TeamSyncRemoteResult executeRemoteHttp(const QNetworkRequest &request,
 } // namespace
 
 bool TeamConnectionSpec::operator==(const TeamConnectionSpec &other) const {
-    return std::tie(id, name, group, driver, host, port, database, schema, username,
-                    environment, readOnly, sshHost, sshPort, sshUser) ==
-           std::tie(other.id, other.name, other.group, other.driver, other.host, other.port,
-                    other.database, other.schema, other.username, other.environment, other.readOnly,
-                    other.sshHost, other.sshPort, other.sshUser);
+    return std::tie(id, name, group, driver, host, port, database, schema, username, environment, readOnly, sshHost, sshPort, sshUser, scope, projectName) ==
+           std::tie(other.id, other.name, other.group, other.driver, other.host, other.port, other.database, other.schema, other.username, other.environment, other.readOnly, other.sshHost, other.sshPort, other.sshUser, other.scope, other.projectName);
 }
 
 bool TeamSnippetSpec::operator==(const TeamSnippetSpec &other) const {
@@ -637,9 +629,8 @@ bool TeamSnippetSpec::operator==(const TeamSnippetSpec &other) const {
 }
 
 bool TeamWorkspaceBundle::operator==(const TeamWorkspaceBundle &other) const {
-    return std::tie(formatVersion, workspaceName, exportedAtIso, connections, snippets, maskedColumnPatterns) ==
-           std::tie(other.formatVersion, other.workspaceName, other.exportedAtIso,
-                    other.connections, other.snippets, other.maskedColumnPatterns);
+    return std::tie(formatVersion, workspaceName, projectName, exportedAtIso, connections, snippets, maskedColumnPatterns) ==
+           std::tie(other.formatVersion, other.workspaceName, other.projectName, other.exportedAtIso, other.connections, other.snippets, other.maskedColumnPatterns);
 }
 
 TeamConnectionSpec toTeamConnectionSpec(const ConnectionProfile &profile) {
@@ -739,6 +730,7 @@ QByteArray exportTeamBundleJson(const TeamWorkspaceBundle &bundle) {
     root.insert(QStringLiteral("maskedColumnPatterns"), patternArr);
     root.insert(QStringLiteral("snippets"), snipArr);
     root.insert(QStringLiteral("workspaceName"), normalized.workspaceName);
+    if (!normalized.projectName.isEmpty()) root.insert(QStringLiteral("projectName"), normalized.projectName);
 
     QByteArray out;
     writeCanonicalJson(QJsonValue(root), out, 0);
@@ -765,6 +757,7 @@ TeamWorkspaceBundle importTeamBundleJson(const QByteArray &jsonBytes, QString *e
     TeamWorkspaceBundle bundle;
     bundle.formatVersion = version;
     bundle.workspaceName = root.value(QStringLiteral("workspaceName")).toString();
+    bundle.projectName = root.value(QStringLiteral("projectName")).toString();
     bundle.exportedAtIso = root.value(QStringLiteral("exportedAtIso")).toString();
 
     const QJsonArray connArr = root.value(QStringLiteral("connections")).toArray();

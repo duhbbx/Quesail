@@ -144,6 +144,7 @@ private:
     quesail::ui::CheckBox *ignoreTableOptionsCheck_ = nullptr;
     quesail::ui::CheckBox *caseInsensitiveCheck_ = nullptr;
     quesail::ui::CheckBox *detectRenamesCheck_ = nullptr;
+    quesail::ui::CheckBox *crossProjectCheck_ = nullptr;
     quesail::ui::PushButton *compareButton_ = nullptr;
     quesail::ui::Button *stopButton_ = nullptr;
 

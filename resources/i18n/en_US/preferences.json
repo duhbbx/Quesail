@@ -250,6 +250,8 @@
     "切换下载源失败。": "Failed to switch download source.",
     "切换应用界面与编辑器配色主题，支持跟随系统或选择内置及自定义主题。": "Switch the application and editor color theme (system, built-in, or custom theme packs).",
     "切换菜单、对话框与提示信息的界面语言，即时预览生效。": "Switch the language of menus, dialogs, and hints with instant live preview.",
+    "切换项目时按项目独立保存和恢复标签页": "Save and restore tabs per project when switching projects",
+    "切换项目时自动断开原项目的私有连接": "Automatically disconnect previous project's private connections on switch",
     "初始堆（-Xms）": "Initial Heap (-Xms)",
     "删除对象时要求输入名称确认": "Require Object Name Confirmation When Dropping",
     "删除所选": "Delete Selected",

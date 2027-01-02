@@ -1,4 +1,5 @@
 #include "batch_compile_pane.hpp"
+#include "tool_pane_project_scope.hpp"
 
 #include "background_job.hpp"
 #include "batch_compile_controls.hpp"
@@ -403,6 +404,9 @@ BatchCompilePane::BatchCompilePane(
     includeSystemCheck_ = new quesail::ui::CheckBox(QStringLiteral("包含系统对象"), topCard_);
     includeSystemCheck_->setObjectName(QStringLiteral("batchCompileIncludeSystem"));
 
+    crossProjectCheck_ = createCrossProjectToggle(topCard_, [this] { populateConnections(); });
+    crossProjectCheck_->setObjectName(QStringLiteral("batchCompileCrossProjectCheck"));
+
     loadButton_ = new quesail::ui::Button(QStringLiteral("加载对象"), QStringLiteral("batchCompileLoadObjects"),
                                           quesail::ui::QuickActionIcon::Search, topCard_);
 
@@ -414,6 +418,7 @@ BatchCompilePane::BatchCompilePane(
     scopeRow->addWidget(schemaLabel_);
     scopeRow->addWidget(schemaSelect_, 1);
     scopeRow->addWidget(includeSystemCheck_);
+    scopeRow->addWidget(crossProjectCheck_);
     scopeRow->addWidget(loadButton_);
     cardLayout->addLayout(scopeRow);
 
@@ -738,16 +743,13 @@ void BatchCompilePane::populateConnections() {
     QSignalBlocker blocker(connectionSelect_);
     connectionSelect_->clear();
 
-    if (profiles_) {
-        for (const auto &profile : *profiles_) {
-            if (quesail::isNonDatabaseConnection(profile.driver) ||
-                !quesail::supportsBatchCompile(profile.driver))
-                continue;
-            const QIcon icon = quesail::ui::connectionListIcon(profile.driver);
-            const QString label = profile.name.isEmpty() ? profile.database : profile.name;
-            connectionSelect_->addItem(icon, label, profile.id);
-        }
-    }
+    const bool includeOthers = crossProjectCheck_ && crossProjectCheck_->isChecked();
+    populateToolPaneConnectionCombo(
+        this, connectionSelect_, profiles_, includeOthers, prev,
+        [](const quesail::ConnectionProfile &profile) {
+            return !quesail::isNonDatabaseConnection(profile.driver) &&
+                   quesail::supportsBatchCompile(profile.driver);
+        });
 
     if (!prev.isEmpty()) {
         const int idx = connectionSelect_->findData(prev);

@@ -22,5 +22,6 @@ enum ItemRole {
     CatalogCacheUpdatedMsRole,
     CatalogSwrPendingRole,
     CatalogForceStandardOnceRole,
-    ServerSearchResultRole
+    ServerSearchResultRole,
+    GlobalSectionRole
 };

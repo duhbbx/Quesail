@@ -118,6 +118,7 @@ private:
     QLabel *schemaLabel_ = nullptr;
     quesail::ui::MultiSelectComboBox *schemaSelect_ = nullptr;
     quesail::ui::CheckBox *includeSystemCheck_ = nullptr;
+    quesail::ui::CheckBox *crossProjectCheck_ = nullptr;
     quesail::ui::Button *loadButton_ = nullptr;
 
     quesail::ui::Select *statusFilterSelect_ = nullptr;

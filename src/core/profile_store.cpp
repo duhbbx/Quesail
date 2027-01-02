@@ -1,6 +1,7 @@
 #include "quesail/profile_store.hpp"
 #include "quesail/credentials.hpp"
 #include "quesail/local_store.hpp"
+#include "quesail/project_scope.hpp"
 #include "quesail/secret_store.hpp"
 #include <QDir>
 #include <QFile>
@@ -131,6 +132,8 @@ void removeRetiredDemo(const QString& directory) {
 ConnectionProfile connectionProfileFromJson(const QJsonObject& o) {
     ConnectionProfile p;
     p.groupId = o["groupId"].toString();
+    p.scope = connectionScopeFromKey(o["scope"].toString());
+    p.projectId = p.scope == ConnectionScope::Project ? o["projectId"].toString().trimmed() : QString{};
     p.id = o["id"].toString();
     p.name = o["name"].toString();
     p.driver = databaseKindFromKey(o["driver"].toString());
@@ -164,8 +167,9 @@ ConnectionProfile connectionProfileFromJson(const QJsonObject& o) {
 }
 
 QJsonObject connectionProfileJson(const ConnectionProfile& p) {
-    return {
+    QJsonObject obj{
         {"groupId", p.groupId},
+        {"scope", connectionScopeKey(p.scope)},
         {"id", p.id},
         {"name", p.name},
         {"driver", databaseKindKey(p.driver)},
@@ -191,6 +195,9 @@ QJsonObject connectionProfileJson(const ConnectionProfile& p) {
         {"readOnly", p.readOnly},
         {"tls", p.tls},
         {"options", connectionOptionsJson(p)}};
+    if (p.scope == ConnectionScope::Project && !p.projectId.isEmpty())
+        obj.insert(QStringLiteral("projectId"), p.projectId);
+    return obj;
 }
 
 QVector<ConnectionProfile> ProfileStore::load() const {
@@ -226,8 +233,21 @@ WorkspaceProfiles ProfileStore::loadWorkspace() const {
         auto o = entry.toObject();
         auto id = o["id"].toString(), name = o["name"].toString();
         if (!id.isEmpty() && !name.isEmpty())
-            workspace.groups.push_back({id, name});
+            workspace.groups.push_back({id, name, o["projectId"].toString().trimmed()});
     }
+    if (sqlite) {
+        const auto reg = loadProjects();
+        workspace.projects = reg.projects;
+        workspace.activeProjectId = reg.activeProjectId;
+    } else if (doc.isObject()) {
+        for (const auto &entry : doc.object()["projects"].toArray()) {
+            const auto proj = connectionProjectFromJson(entry.toObject());
+            if (!proj.id.isEmpty() && !proj.name.isEmpty())
+                workspace.projects.push_back(proj);
+        }
+        workspace.activeProjectId = doc.object()["activeProjectId"].toString().trimmed();
+    }
+    workspace.hasProjectMetadata = true;
     for (auto entry : array) {
         auto o = entry.toObject();
         auto p = connectionProfileFromJson(o);
@@ -236,6 +256,7 @@ WorkspaceProfiles ProfileStore::loadWorkspace() const {
             (p.driver != DatabaseKind::SQLite || !p.database.isEmpty()))
             workspace.connections.push_back(p);
     }
+    normalizeWorkspaceProjectScopes(workspace);
     return workspace;
 }
 void ProfileStore::save(const QVector<ConnectionProfile> &profiles) const {
@@ -243,7 +264,137 @@ void ProfileStore::save(const QVector<ConnectionProfile> &profiles) const {
     workspace.connections = profiles;
     saveWorkspace(workspace);
 }
+ProfileStore::ProjectRegistry ProfileStore::loadProjects() const {
+    ProjectRegistry reg;
+    QByteArray bytes;
+    if (path_.endsWith(QLatin1String(".sqlite"))) {
+        if (!QFileInfo::exists(path_))
+            return reg;
+        LocalStore db(path_);
+        const auto doc = db.document(QStringLiteral("connection_projects"));
+        if (!doc)
+            return reg;
+        bytes = *doc;
+    } else {
+        QFile file(path_);
+        if (!file.exists() || !file.open(QIODevice::ReadOnly) || file.size() > 8 * 1024 * 1024)
+            return reg;
+        bytes = file.readAll();
+    }
+    const auto obj = QJsonDocument::fromJson(bytes).object();
+    for (const auto &entry : obj.value(QStringLiteral("projects")).toArray()) {
+        const auto proj = connectionProjectFromJson(entry.toObject());
+        if (!proj.id.isEmpty() && !proj.name.isEmpty())
+            reg.projects.push_back(proj);
+    }
+    reg.activeProjectId = obj.value(QStringLiteral("activeProjectId")).toString().trimmed();
+    if (!reg.activeProjectId.isEmpty() && !findConnectionProject(reg.projects, reg.activeProjectId))
+        reg.activeProjectId.clear();
+    return reg;
+}
+void ProfileStore::saveProjects(const ProjectRegistry &registry) const {
+    if (!QDir().mkpath(QFileInfo(path_).absolutePath()))
+        throw std::runtime_error("无法创建配置目录");
+    QJsonArray projectsArr;
+    for (const auto &p : registry.projects) {
+        if (!p.id.isEmpty() && !p.name.isEmpty())
+            projectsArr.append(connectionProjectJson(p));
+    }
+    const QJsonObject payload{
+        {QStringLiteral("version"), 1},
+        {QStringLiteral("projects"), projectsArr},
+        {QStringLiteral("activeProjectId"), registry.activeProjectId}
+    };
+    if (path_.endsWith(QLatin1String(".sqlite"))) {
+        LocalStore db(path_);
+        db.putDocument(QStringLiteral("connection_projects"), QJsonDocument(payload).toJson(QJsonDocument::Compact));
+        return;
+    }
+    auto workspace = loadWorkspace();
+    workspace.projects = registry.projects;
+    workspace.activeProjectId = registry.activeProjectId;
+    workspace.hasProjectMetadata = true;
+    saveWorkspace(workspace);
+}
+bool ProfileStore::copyProfileSecrets(const QString &sourceProfileId,
+                                      const QString &targetProfileId) const {
+    if (sourceProfileId.isEmpty() || targetProfileId.isEmpty() ||
+        sourceProfileId == targetProfileId || !path_.endsWith(QLatin1String(".sqlite"))) {
+        return false;
+    }
+    std::optional<ConnectionProfile> src, dst;
+    {
+        LocalStore readDb(path_);
+        const auto raw = readDb.document("connections");
+        if (!raw)
+            return false;
+        const auto doc = QJsonDocument::fromJson(*raw);
+        if (!doc.isObject() && !doc.isArray())
+            return false;
+        const QJsonArray arr = doc.isArray() ? doc.array() : doc.object()["connections"].toArray();
+        for (const auto &entry : arr) {
+            const auto o = entry.toObject();
+            const QString id = o["id"].toString();
+            if (id == sourceProfileId)
+                src = connectionProfileFromJson(o);
+            else if (id == targetProfileId)
+                dst = connectionProfileFromJson(o);
+        }
+    }
+    if (!src || !dst)
+        return false;
+    src->credentialStorePath = path_;
+    dst->credentialStorePath = path_;
+    loadConnectionSecrets(*src);
+    if (!src->secretsLoaded && !hasRememberedSecrets(*src))
+        return false;
+    dst->password = src->password;
+    dst->ssh.password = src->ssh.password;
+    dst->ssh.passphrase = src->ssh.passphrase;
+    dst->http.password = src->http.password;
+    dst->http.proxyPassword = src->http.proxyPassword;
+    dst->proxy.password = src->proxy.password;
+    dst->ssl.damengKeystorePassword = src->ssl.damengKeystorePassword;
+    dst->secretReference.vaultAuthSecret = src->secretReference.vaultAuthSecret;
+    dst->savePassword = src->savePassword;
+    dst->ssh.savePassword = src->ssh.savePassword;
+    dst->ssh.savePassphrase = src->ssh.savePassphrase;
+    dst->http.savePassword = src->http.savePassword;
+    dst->proxy.savePassword = src->proxy.savePassword;
+    dst->ssl.saveDamengKeystorePassword = src->ssl.saveDamengKeystorePassword;
+    dst->secretReference.saveVaultAuthSecret = src->secretReference.saveVaultAuthSecret;
+    dst->credentialSource = src->credentialSource;
+    dst->secretsLoaded = true;
+    useSessionCredentialsOnly(*dst);
+    LocalStore db(path_);
+    db.transaction([&] {
+        saveConnectionSecrets(*dst, &db);
+        const auto raw = db.document("connections");
+        if (!raw)
+            return;
+        const auto doc = QJsonDocument::fromJson(*raw);
+        if (!doc.isObject())
+            return;
+        QJsonObject root = doc.object();
+        QJsonArray arr = root["connections"].toArray();
+        for (int i = 0; i < arr.size(); ++i) {
+            if (arr.at(i).toObject()["id"].toString() == targetProfileId) {
+                arr[i] = connectionProfileJson(*dst);
+                root["connections"] = arr;
+                db.putDocument("connections", QJsonDocument(root).toJson());
+                break;
+            }
+        }
+    });
+    return true;
+}
 void ProfileStore::saveWorkspace(const WorkspaceProfiles &workspace) const {
+    ProjectRegistry preservedProjects;
+    if (!workspace.hasProjectMetadata)
+        preservedProjects = loadProjects();
+    const auto &effectiveProjects = workspace.hasProjectMetadata ? workspace.projects : preservedProjects.projects;
+    const auto &effectiveActiveProject = workspace.hasProjectMetadata ? workspace.activeProjectId : preservedProjects.activeProjectId;
+
     QJsonArray array;
     for (auto p : workspace.connections) {
         useSessionCredentialsOnly(p);
@@ -253,16 +404,37 @@ void ProfileStore::saveWorkspace(const WorkspaceProfiles &workspace) const {
         throw std::runtime_error("无法创建配置目录");
 
     QJsonArray groups;
-    for (const auto &group : workspace.groups)
-        groups.append(QJsonObject{{"id", group.id}, {"name", group.name}});
-    auto bytes = QJsonDocument(QJsonObject{{"version", 3},
-                                           {"connections", array},
-                                           {"groups", groups}})
-                     .toJson();
+    for (const auto &group : workspace.groups) {
+        QJsonObject gobj{{"id", group.id}, {"name", group.name}};
+        if (!group.projectId.isEmpty())
+            gobj.insert(QStringLiteral("projectId"), group.projectId);
+        groups.append(gobj);
+    }
+    QJsonObject root{{"version", 3}, {"connections", array}, {"groups", groups}};
+    QJsonArray projectsArr;
+    for (const auto &proj : effectiveProjects) {
+        if (!proj.id.isEmpty() && !proj.name.isEmpty())
+            projectsArr.append(connectionProjectJson(proj));
+    }
+    if (!path_.endsWith(".sqlite")) {
+        root.insert(QStringLiteral("projects"), projectsArr);
+        if (!effectiveActiveProject.isEmpty())
+            root.insert(QStringLiteral("activeProjectId"), effectiveActiveProject);
+    }
+    auto bytes = QJsonDocument(root).toJson();
     if (path_.endsWith(".sqlite")) {
         LocalStore db(path_);
         db.transaction([&] {
             db.putDocument("connections", bytes);
+            if (workspace.hasProjectMetadata) {
+                const QJsonObject projPayload{
+                    {QStringLiteral("version"), 1},
+                    {QStringLiteral("projects"), projectsArr},
+                    {QStringLiteral("activeProjectId"), effectiveActiveProject}
+                };
+                db.putDocument(QStringLiteral("connection_projects"),
+                               QJsonDocument(projPayload).toJson(QJsonDocument::Compact));
+            }
             QStringList ids;
             for (auto p : workspace.connections) {
                 p.credentialStorePath = path_;

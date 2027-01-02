@@ -66,6 +66,8 @@ public:
         std::function<bool()> closingTabs;
         std::function<bool(const QString &)> prepareEdit;
         std::function<void(quesail::DatabaseKind, std::function<void(QString)>, bool)> openDrivers;
+        std::function<QVector<quesail::ConnectionProject>()> projects;
+        std::function<QString()> activeProjectId;
     };
 
     ConnectionController(quesail::QueryService &, const quesail::ProfileStore &,

@@ -1,4 +1,5 @@
 #include "schema_compare_pane.hpp"
+#include "tool_pane_project_scope.hpp"
 #include "background_job.hpp"
 #include "task_tracker.hpp"
 #include "quesail/i18n.hpp"
@@ -532,21 +533,16 @@ SchemaComparePane::SchemaComparePane(
     detectRenamesCheck_ = new quesail::ui::CheckBox(QStringLiteral("识别重命名"), topCard_);
     detectRenamesCheck_->setObjectName(QStringLiteral("schemaDetectRenames"));
     detectRenamesCheck_->setChecked(true);
-
+    crossProjectCheck_ = createCrossProjectToggle(topCard_, [this] { populateConnections(); });
+    crossProjectCheck_->setObjectName(QStringLiteral("schemaCrossProjectCheck"));
     compareButton_ = new quesail::ui::PushButton(QStringLiteral("开始比对"), topCard_);
     compareButton_->setObjectName(QStringLiteral("startSchemaCompare"));
     compareButton_->setProperty("primary", true);
-
-    stopButton_ = new quesail::ui::Button(QStringLiteral("停止"), QStringLiteral("stopSchemaCompare"),
-                                          quesail::ui::QuickActionIcon::Stop, topCard_);
-
-    optionRow->addWidget(ignoreCommentsCheck_);
-    optionRow->addWidget(ignoreTableOptionsCheck_);
-    optionRow->addWidget(caseInsensitiveCheck_);
-    optionRow->addWidget(detectRenamesCheck_);
-    optionRow->addStretch();
-    optionRow->addWidget(compareButton_);
-    optionRow->addWidget(stopButton_);
+    stopButton_ = new quesail::ui::Button(QStringLiteral("停止"), QStringLiteral("stopSchemaCompare"), quesail::ui::QuickActionIcon::Stop, topCard_);
+    optionRow->addWidget(ignoreCommentsCheck_); optionRow->addWidget(ignoreTableOptionsCheck_);
+    optionRow->addWidget(caseInsensitiveCheck_); optionRow->addWidget(detectRenamesCheck_);
+    optionRow->addWidget(crossProjectCheck_); optionRow->addStretch();
+    optionRow->addWidget(compareButton_); optionRow->addWidget(stopButton_);
     cardLayout->addLayout(optionRow);
 
     root->addWidget(topCard_);

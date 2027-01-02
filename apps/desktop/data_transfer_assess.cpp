@@ -1,4 +1,5 @@
 #include "data_transfer_internal.hpp"
+#include "tool_pane_project_scope.hpp"
 
 using namespace quesail::desktop::data_transfer_detail;
 
@@ -11,16 +12,12 @@ void DataTransferPane::populateConnections() {
     sourceConnSelect_->clear();
     targetConnSelect_->clear();
 
-    if (profiles_) {
-        for (const auto &profile : *profiles_) {
-            if (quesail::isCommandDatabase(profile.driver) || quesail::isNonDatabaseConnection(profile.driver))
-                continue;
-            const QIcon icon = quesail::ui::connectionListIcon(profile.driver);
-            const QString label = profile.name.isEmpty() ? profile.database : profile.name;
-            sourceConnSelect_->addItem(icon, label, profile.id);
-            targetConnSelect_->addItem(icon, label, profile.id);
-        }
-    }
+    const bool includeOthers = crossProjectCheck_ && crossProjectCheck_->isChecked();
+    const auto pred = [](const quesail::ConnectionProfile &p) {
+        return !quesail::isCommandDatabase(p.driver) && !quesail::isNonDatabaseConnection(p.driver);
+    };
+    populateToolPaneConnectionCombo(this, sourceConnSelect_, profiles_, includeOthers, prevSrc, pred);
+    populateToolPaneConnectionCombo(this, targetConnSelect_, profiles_, includeOthers, prevDst, pred);
 
     if (!prevSrc.isEmpty()) {
         const int idx = sourceConnSelect_->findData(prevSrc);

@@ -3,6 +3,10 @@
 #include "catalog_node_context.hpp"
 #include "catalog_surface_spec.hpp"
 #include "scope_catalog_service.hpp"
+#include "fulltext_data_search_pane.hpp"
+#include "navigation_project_actions.hpp"
+#include "project_scope_controller.hpp"
+#include "tool_pane_project_scope.hpp"
 #include "main_window_internal.hpp"
 #include "main_window_app_lock.hpp"
 #include "app_lock_controller.hpp"
@@ -271,14 +275,11 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     connectionController_ = new ConnectionController(
         service_, store_, profiles_, quesail::localStorePath(dataDirectory_),
         {[this] { return navigation_->connectionGroups(); },
-         [this] {
-             return workspaceCloseFlow_ || !pendingCloseTabs_.isEmpty() ||
-                    !pendingEditAfterClose_.isEmpty();
-         },
+         [this] { return workspaceCloseFlow_ || !pendingCloseTabs_.isEmpty() || !pendingEditAfterClose_.isEmpty(); },
          [this](const QString &id) { return confirmConnectionTabClosure(id); },
-         [this](quesail::DatabaseKind driver, std::function<void(QString)> resume, bool autoDownload) {
-             openDriverManager(driver, std::move(resume), -1, autoDownload);
-         }},
+         [this](quesail::DatabaseKind driver, std::function<void(QString)> resume, bool autoDownload) { openDriverManager(driver, std::move(resume), -1, autoDownload); },
+         [this] { auto *pc = ProjectScopeController::findOn(this); return pc ? pc->projects() : QVector<quesail::ConnectionProject>{}; },
+         [this] { return ProjectScopeController::activeProjectIdFor(this); }},
         this);
     connectionController_->setSshDefaults(preferences_.sshDefaults); connectionController_->attachMetadataController(*metadata_); service_.setIdleSessionTimeoutMinutes(preferences_.idleSessionTimeoutMinutes); navigation_->setManuallyDisconnectedChecker([this](const QString &id) { return metadata_ && metadata_->isManuallyDisconnected(id); });
     connect(connectionController_, &ConnectionController::connectionSaved, this, &MainWindow::handleConnectionSaved);
@@ -287,12 +288,8 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
             [this](QVector<quesail::ConnectionGroup> groups) {
                 navigation_->setConnectionGroups(std::move(groups));
                 const auto current = connection_->currentData();
-                const QSignalBlocker blocker(connection_);
-                connection_->clear();
-                for (const auto& profile : std::as_const(profiles_))
-                    if (!quesail::isNonDatabaseConnection(profile.driver))
-                        connection_->addItem(profile.name, profile.id);
-                connection_->setCurrentIndex(connection_->findData(current));
+                if (auto *pc = ProjectScopeController::findOn(this)) pc->populateConnectionCombo(connection_, current.toString(), true, false);
+                else { const QSignalBlocker blocker(connection_); connection_->clear(); for (const auto& profile : std::as_const(profiles_)) if (!quesail::isNonDatabaseConnection(profile.driver)) connection_->addItem(profile.name, profile.id); connection_->setCurrentIndex(connection_->findData(current)); }
                 syncConnections();
                 lastConnectionsDigest_ = connectionsDigest(dataDirectory_);
                 navigation_->rebuild();
@@ -426,27 +423,21 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
             });
     mark("window_widgets_and_theme");
 
+    auto *projectCtrl = ProjectScopeController::install({this, dataDirectory_, &store_, &profiles_, [this] { return navigation_->connectionGroups(); }, [this](QVector<quesail::ConnectionGroup> g) { navigation_->setConnectionGroups(std::move(g)); }, [this] { return preferences_.switchProjectSessions; }, [this] { return preferences_.disconnectPrivateConnectionsOnProjectSwitch; }, [this](const QString &pid) { for (const auto &p : std::as_const(profiles_)) if ((pid.isEmpty() || (p.scope == quesail::ConnectionScope::Project && p.projectId == pid)) && querySessions_ && querySessions_->hasActiveTransaction(p.id)) return true; return false; }, [this](const QString &pid) { if (primaryInstance_) try { WorkspaceSessionStore(dataDirectory_).save(*this, *tabs_, !navigation_->isHidden(), false, navigation_->captureNavigationState(), false, pid); } catch (...) {} }, [this] { tabs_->setRestoring(true); const auto g = qScopeGuard([this] { tabs_->setRestoring(false); }); while (tabs_->count() > 0) { if (auto *w = tabs_->widget(0)) { if (auto *wp = dynamic_cast<WorkspacePane *>(w)) disposeWorkspacePane(wp); else { tabs_->removeTab(0); w->deleteLater(); } } } }, [this](const QString &) { restoreSession(); }, [this](const QString &pid) { for (const auto &p : std::as_const(profiles_)) if (p.scope == quesail::ConnectionScope::Project && p.projectId == pid) service_.disconnectProfile(p.id); }, [this](const QStringList &ids) { for (const auto &id : ids) eraseConnection(id); }, [this] { if (auto *pc = ProjectScopeController::findOn(this)) { NavigationProjectAccess::setProjectsAndActive(*navigation_, pc->projects(), pc->activeProjectId()); pc->populateConnectionCombo(connection_, connection_->currentData().toString(), true, false); } syncConnections(); navigation_->rebuild(); }, [this](const QString &m) { status_->setText(m); }, [this](const QString &t, const QString &d) { showError(t, d); }});
     // 加载之前的工作空间
     try {
         auto workspace = store_.loadWorkspace();
         profiles_ = workspace.connections;
         navigation_->setConnectionGroups(std::move(workspace.groups));
+        projectCtrl->initializeFromWorkspace(workspace);
+        NavigationProjectAccess::setProjectsAndActive(*navigation_, projectCtrl->projects(), projectCtrl->activeProjectId());
+        NavigationProjectAccess::setCallbacks(*navigation_, {[projectCtrl](const QString &pid) { projectCtrl->switchToProject(pid); }, [projectCtrl] { projectCtrl->quickCreateProject(); }, [projectCtrl] { projectCtrl->openProjectManager(); }, [projectCtrl](const QStringList &ids, quesail::ConnectionScope sc, const QString &pid, bool copy, bool prompt) { projectCtrl->transferConnectionsToScope(ids, sc, pid, copy, prompt); }, [projectCtrl](const QString &pid) { projectCtrl->openProjectInNewWindow(pid); }, [this](const QString &m) { status_->setText(m); }});
         bool migrated = false;
-        for (auto &p : profiles_)
-            if (p.credentialSource == quesail::CredentialSource::LocalDocker) {
-                p.credentialSource = quesail::CredentialSource::Prompt;
-                p.credentialContainer.clear();
-                p.credentialVariable.clear();
-                migrated = true;
-            }
-        for (auto &p : profiles_)
-            migrated = quesail::useSessionCredentialsOnly(p) || migrated;
-        if (migrated)
-            store_.saveWorkspace({profiles_, navigation_->connectionGroups()});
+        for (auto &p : profiles_) if (p.credentialSource == quesail::CredentialSource::LocalDocker) { p.credentialSource = quesail::CredentialSource::Prompt; p.credentialContainer.clear(); p.credentialVariable.clear(); migrated = true; }
+        for (auto &p : profiles_) migrated = quesail::useSessionCredentialsOnly(p) || migrated;
+        if (migrated) store_.saveWorkspace({profiles_, navigation_->connectionGroups(), projectCtrl->projects(), projectCtrl->activeProjectId(), true});
         lastConnectionsDigest_ = connectionsDigest(dataDirectory_);
-    } catch (const std::exception &e) {
-        status_->setText(QString::fromUtf8(e.what()));
-    }
+    } catch (const std::exception &e) { status_->setText(QString::fromUtf8(e.what())); }
 
     mark("profiles_and_groups");
     try {
@@ -464,9 +455,8 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
         status_->setText(QString::fromUtf8(e.what()));
     }
     mark("table_view_settings");
-    for (const auto &p : profiles_)
-        if (!quesail::isNonDatabaseConnection(p.driver))
-            connection_->addItem(p.name, p.id);
+    if (auto *pc = ProjectScopeController::findOn(this)) pc->populateConnectionCombo(connection_, {}, true, false);
+    else { for (const auto &p : profiles_) if (!quesail::isNonDatabaseConnection(p.driver)) connection_->addItem(p.name, p.id); }
     connect(navigation_, &NavigationPane::selectionChanged, this,
             &MainWindow::updateNodeActions);
     connect(navigation_, &NavigationPane::sshRequested, this, &MainWindow::openSshWorkspace);
@@ -685,10 +675,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     navigation_->setSilentCredentialLoader([this](quesail::ConnectionProfile &profile) {
         return connectionController_->prepareSilentCredentials(profile);
     });
-    QStringList startupIds;
-    for (const auto &p : profiles_)
-        if (autoConnectOnStartup_ && p.advanced.autoConnect && !quesail::isNonDatabaseConnection(p.driver))
-            startupIds << p.id;
+    const QStringList startupIds = ProjectScopeController::findOn(this) ? ProjectScopeController::findOn(this)->startupAutoConnectIds(autoConnectOnStartup_) : QStringList{};
     if (!startupIds.isEmpty())
         navigation_->startStartupAutoConnect(startupIds);
     setupMenus();
@@ -932,7 +919,8 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     pane->setContinueOnError(preferences_.queryContinueOnError);
     pane->profileId = id;
     pane->database = database;
-    pane->connection->setCurrentIndex(pane->connection->findData(id));
+    if (auto *pc = ProjectScopeController::findOn(this)) pc->populateConnectionCombo(pane->connection, id, true, true);
+    else pane->connection->setCurrentIndex(pane->connection->findData(id));
     pane->connection->setEnabled(kind == quesail::WorkspaceTabKind::Query);
     pane->schema = schema;
     configureQueryContext(pane);
@@ -1521,22 +1509,8 @@ void MainWindow::showError(const QString &title, const QString &detail) {
 }
 
 void MainWindow::syncConnections() {
-    queryDatabases_.clear();
-    querySchemas_.clear();
-    for (int i = 0; i < tabs_->count(); ++i) {
-        if (auto *pane = dynamic_cast<QueryPane *>(tabs_->widget(i))) {
-            QSignalBlocker blocker(pane->connection);
-            pane->connection->clear();
-            for (const auto &profile : profiles_)
-                if (!quesail::isNonDatabaseConnection(profile.driver))
-                    pane->connection->addItem(quesail::ui::connectionListIcon(profile.driver), profile.name, profile.id);
-            pane->connection->setCurrentIndex(pane->connection->findData(pane->profileId));
-        } else if (auto *compilePane = qobject_cast<BatchCompilePane *>(tabs_->widget(i))) {
-            compilePane->refreshConnections();
-        } else if (auto *multiPane = qobject_cast<MultiQueryPane *>(tabs_->widget(i))) {
-            multiPane->refreshConnections();
-        }
-    }
+    queryDatabases_.clear(); querySchemas_.clear();
+    refreshWorkspaceToolPanesForProjectScope(tabs_, profiles_, ProjectScopeController::findOn(this), aiAssistant_);
     refreshObjectsPanes();
 }
 TablePane *MainWindow::createTablePane(const quesail::ConnectionProfile &profile,

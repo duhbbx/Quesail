@@ -514,6 +514,12 @@ set(quesail_desktop_library_sources
     apps/desktop/navigation_file_drop.cpp
     apps/desktop/navigation_filter_actions.cpp
     apps/desktop/navigation_catalog_cache.cpp
+    apps/desktop/navigation_project_bar.cpp
+    apps/desktop/navigation_project_actions.cpp
+    apps/desktop/project_manager_dialog.cpp
+    apps/desktop/project_scope_controller.cpp
+    apps/desktop/tool_pane_project_scope.cpp
+    apps/desktop/connection_dialog_scope.cpp
     apps/desktop/navigation_locate.cpp
     apps/desktop/object_filter_dialog.cpp
     apps/desktop/save_result_as_table_dialog.cpp

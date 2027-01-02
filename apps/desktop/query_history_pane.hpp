@@ -70,6 +70,7 @@ private:
     quesail::ui::Select *connectionSelect_ = nullptr;
     quesail::ui::Select *statusSelect_ = nullptr;
     quesail::ui::CheckBox *recordingCheck_ = nullptr;
+    quesail::ui::CheckBox *crossProjectCheck_ = nullptr;
     quesail::ui::Button *refreshBtn_ = nullptr;
     quesail::ui::Button *clearBtn_ = nullptr;
     QLabel *summaryLabel_ = nullptr;

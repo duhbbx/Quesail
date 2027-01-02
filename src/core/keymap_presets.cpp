@@ -35,6 +35,7 @@ constexpr PresetActionSpec kCoreActions[] = {
     {"manualComplete", "触发代码补全", "SQL 编辑", "F6", "Ctrl+Space", "Ctrl+Space", "F6", "Alt+/", "Ctrl+Space"},
     {"openObject", "打开对象定义", "SQL 编辑", "F4", "F4", "F12", "F4", "Alt+.", "F4"},
     {"lockWorkspace", "锁定工作区", "工作区", "Ctrl+Alt+L", "Ctrl+Shift+Alt+L", "Ctrl+Alt+L", "Ctrl+Alt+L", "Ctrl+Alt+L", "Ctrl+Alt+L"},
+    {"switchProject", "切换连接项目", "导航", "Ctrl+Shift+P", "Ctrl+Shift+P", "Ctrl+Shift+P", "Ctrl+Shift+P", "Ctrl+Shift+P", "Ctrl+Shift+P"},
 };
 
 QString canonicalKeyToken(const QString &rawKey) {

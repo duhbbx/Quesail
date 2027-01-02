@@ -26,9 +26,16 @@ public:
     TeamSyncDialog(const QVector<quesail::ConnectionProfile> &localConnections,
                    const QVector<quesail::TeamSnippetSpec> &localSnippets,
                    QWidget *parent = nullptr);
+    TeamSyncDialog(const QVector<quesail::ConnectionProfile> &localConnections,
+                   const QVector<quesail::TeamSnippetSpec> &localSnippets,
+                   const QVector<quesail::ConnectionProject> &projects,
+                   const QString &activeProjectId,
+                   QWidget *parent = nullptr);
     ~TeamSyncDialog() override;
 
     quesail::TeamWorkspaceBundle mergedBundle() const;
+    QString importTargetMode() const;
+    QString importTargetProjectId() const;
 
 private:
     class ExportConnectionModel;
@@ -56,12 +63,17 @@ private:
 
     void recomputeDiffAndMerge();
     void applyMergeAndAccept();
+    void applyExportProjectFilter();
 
     quesail::TeamWorkspaceBundle buildLocalExportBundle(bool selectedOnly) const;
     quesail::TeamWorkspaceBundle buildFullLocalBundle() const;
     quesail::TeamMergeStrategy currentStrategy() const;
 
     QVector<quesail::TeamConnectionSpec> localConnections_;
+    QVector<quesail::TeamConnectionSpec> allLocalConnections_;
+    QVector<quesail::ConnectionProfile> localProfiles_;
+    QVector<quesail::ConnectionProject> projects_;
+    QString activeProjectId_;
     QVector<quesail::TeamSnippetSpec> localSnippets_;
 
     bool hasRemoteBundle_ = false;
@@ -97,6 +109,7 @@ private:
 
     // Export tab
     quesail::ui::TextInput *workspaceNameInput_ = nullptr;
+    quesail::ui::Select *exportProjectFilter_ = nullptr;
     quesail::ui::TextInput *maskedPatternsInput_ = nullptr;
     QTableView *exportConnTable_ = nullptr;
     ExportConnectionModel *exportConnModel_ = nullptr;
@@ -116,6 +129,7 @@ private:
     quesail::ui::PushButton *pullRemoteBtn_ = nullptr;
     QLabel *remoteFileLabel_ = nullptr;
     quesail::ui::Select *strategySelect_ = nullptr;
+    quesail::ui::Select *importTargetProjectSelect_ = nullptr;
     QLabel *diffSummaryBadge_ = nullptr;
     QTableView *diffTable_ = nullptr;
     DiffTableModel *diffModel_ = nullptr;

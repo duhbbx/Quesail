@@ -155,7 +155,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
             s.fileAssociations.associateParquet = assoc.value("parquet").toBool(s.fileAssociations.associateParquet);
         }
     }
-    s.restoreWorkspace = flag("restoreWorkspace", true);
+    s.restoreWorkspace = flag("restoreWorkspace", true); s.switchProjectSessions = flag("switchProjectSessions", true); s.disconnectPrivateConnectionsOnProjectSwitch = flag("disconnectPrivateConnectionsOnProjectSwitch", false);
     s.restoreNavigationState = normalizeRestoreNavigationState(
         root.value("restoreNavigationState").toString(QStringLiteral("groups")));
     auto &workspaceTabs = s.workspaceTabs;
@@ -512,7 +512,7 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"optimizerJoinAssociate", s.optimizerJoinAssociate},
                      {"optimizerHep", s.optimizerHep},
                      {"version", 1},
-                     {"restoreWorkspace", s.restoreWorkspace},
+                     {"restoreWorkspace", s.restoreWorkspace}, {"switchProjectSessions", s.switchProjectSessions}, {"disconnectPrivateConnectionsOnProjectSwitch", s.disconnectPrivateConnectionsOnProjectSwitch},
                      {"restoreNavigationState", normalizeRestoreNavigationState(s.restoreNavigationState)},
                      {"workspaceTabInsertion", int(s.workspaceTabs.insertion)},
                      {"workspaceNewTabButtonOnLeft", s.workspaceTabs.newButtonOnLeft},

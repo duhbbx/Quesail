@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "data_compare_pane.hpp"
+#include "tool_pane_project_scope.hpp"
 #include "background_job.hpp"
 #include "components.hpp"
 #include "quesail/catalog.hpp"
@@ -120,6 +121,10 @@ QString tableDisplayName(const quesail::CatalogNode &node, const quesail::Catalo
 
 } // namespace
 
+void DataComparePane::refreshConnections() {
+    populateConnections();
+}
+
 void DataComparePane::populateConnections() {
     const QString prevSrc = currentProfileId(Side::Source);
     const QString prevDst = currentProfileId(Side::Target);
@@ -132,16 +137,12 @@ void DataComparePane::populateConnections() {
         sourceConnection_->addItem(QStringLiteral("选择源连接"));
         targetConnection_->addItem(QStringLiteral("选择目标连接"));
 
-        if (profiles_) {
-            for (const auto &profile : *profiles_) {
-                if (quesail::isNonDatabaseConnection(profile.driver) || quesail::isCommandDatabase(profile.driver))
-                    continue;
-                const QIcon icon = quesail::ui::connectionListIcon(profile.driver);
-                const QString label = profile.name.isEmpty() ? profile.database : profile.name;
-                sourceConnection_->addItem(icon, label, profile.id);
-                targetConnection_->addItem(icon, label, profile.id);
-            }
-        }
+        const bool includeOthers = crossProjectCheck_ && crossProjectCheck_->isChecked();
+        const auto pred = [](const quesail::ConnectionProfile &p) {
+            return !quesail::isNonDatabaseConnection(p.driver) && !quesail::isCommandDatabase(p.driver);
+        };
+        populateToolPaneConnectionCombo(this, sourceConnection_, profiles_, includeOthers, prevSrc, pred);
+        populateToolPaneConnectionCombo(this, targetConnection_, profiles_, includeOthers, prevDst, pred);
 
         if (!prevSrc.isEmpty()) {
             const int idx = sourceConnection_->findData(prevSrc);
@@ -163,7 +164,13 @@ void DataComparePane::populateConnections() {
 void DataComparePane::setSourceSelection(const QString &profileId,
                                          const QString &database,
                                          const QString &schema) {
-    const int idx = sourceConnection_->findData(profileId);
+    int idx = sourceConnection_->findData(profileId);
+    if (idx < 0 && !profileId.isEmpty() && crossProjectCheck_ && !crossProjectCheck_->isChecked()) {
+        QSignalBlocker cb(crossProjectCheck_);
+        crossProjectCheck_->setChecked(true);
+        populateConnections();
+        idx = sourceConnection_->findData(profileId);
+    }
     if (idx >= 0)
         sourceConnection_->setCurrentIndex(idx);
     const auto profOpt = findProfile(profileId);
@@ -183,7 +190,13 @@ void DataComparePane::setSourceSelection(const QString &profileId,
 void DataComparePane::setTargetSelection(const QString &profileId,
                                          const QString &database,
                                          const QString &schema) {
-    const int idx = targetConnection_->findData(profileId);
+    int idx = targetConnection_->findData(profileId);
+    if (idx < 0 && !profileId.isEmpty() && crossProjectCheck_ && !crossProjectCheck_->isChecked()) {
+        QSignalBlocker cb(crossProjectCheck_);
+        crossProjectCheck_->setChecked(true);
+        populateConnections();
+        idx = targetConnection_->findData(profileId);
+    }
     if (idx >= 0)
         targetConnection_->setCurrentIndex(idx);
     const auto profOpt = findProfile(profileId);

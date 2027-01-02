@@ -236,6 +236,7 @@ int main(int argc, char **argv) {
     parser.addOption(
         {"verify-drivers", "Verify required drivers are available and exit", "list"});
     parser.addOption({"data-dir", "Local workspace directory", "path"});
+    parser.addOption({"project", "Open this window scoped to a specific project ID or name", "project"});
     parser.addOption({"no-auto-connect",
                       "Restore the workspace without opening database "
                       "connections at startup"});
@@ -401,6 +402,8 @@ int main(int argc, char **argv) {
     startup.mark("workspace_path_and_lock");
 
     const bool autoConnectOnStartup = !parser.isSet("no-auto-connect");
+    if (parser.isSet("project"))
+        app.setProperty("quesailLaunchProject", parser.value("project").trimmed());
     OperationMonitor operations(data);
 
     MainWindow window(data, nullptr, &startup, autoConnectOnStartup, primaryInstance,
