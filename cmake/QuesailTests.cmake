@@ -1231,6 +1231,20 @@ quesail_add_core_test(quesail-core-migration-batch-coverage-tests quesail-core-m
     SOURCES tests/core_migration_batch_coverage_test.cpp
     LIBS quesail_migration)
 
+quesail_add_core_test(quesail-migration-scale-tests quesail-migration-scale
+    SOURCES tests/migration_scale_phase1_2_test.cpp
+    INCLUDES src/core
+    LIBS quesail_migration SQLite::SQLite3
+    LABELS unit
+    TIMEOUT 60)
+
+quesail_add_core_test(quesail-migration-cdc-tests quesail-migration-cdc
+    SOURCES tests/migration_cdc_stage_test.cpp
+    INCLUDES src/core
+    LIBS quesail_migration SQLite::SQLite3
+    LABELS unit
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-navigation-actions-dispatch-tests quesail-navigation-actions-dispatch
     SOURCES tests/navigation_actions_dispatch_test.cpp
     PCH)

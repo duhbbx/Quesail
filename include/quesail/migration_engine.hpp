@@ -4,6 +4,7 @@
 
 #include "data_transfer.hpp"
 #include "migration_assessment.hpp"
+#include "migration_scale.hpp"
 #include "quesail/migration_ir.hpp"
 
 #include <QJsonArray>
@@ -191,6 +192,7 @@ struct MigrationExecutionOptions {
     bool enableAiAssist = false;
     bool emulateSequencesWithTable = false;
     PartitionMigrationPolicy partitionPolicy = PartitionMigrationPolicy::PreserveEquivalent;
+    ScaleMigrationOptions scale;
 
     /** Optional hook invoked right before S4 executes a ManualRequired object, allowing background AI conversion to run concurrently with Stages 1-5 and join just-in-time. */
     std::function<void(MigrationObjectPlan &)> prepareObjectBeforeExecute;

@@ -1370,7 +1370,7 @@ quesail::MigrationExecutionOptions DataTransferPane::buildExecutionOptionsFromUi
     opts.notifyOnComplete = notifyCompleteCheck_ && notifyCompleteCheck_->isChecked();
     opts.notifyOnFailure = notifyFailureCheck_ && notifyFailureCheck_->isChecked();
     opts.notifyOnPause = notifyPauseCheck_ && notifyPauseCheck_->isChecked();
-    opts.enableAiAssist = isAiAssistEnabled();
+    opts.enableAiAssist = isAiAssistEnabled(); if (scalePanel_) opts.scale = scalePanel_->options();
     return opts;
 }
 

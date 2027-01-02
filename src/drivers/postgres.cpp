@@ -3,6 +3,7 @@
 #ifdef QUESAIL_HAS_POSTGRES
 #include "../core/client_codec.hpp"
 #include "../core/database_bulk_ingest.hpp"
+#include "../core/database_scale_traits.hpp"
 #include "../core/database_collector.hpp"
 #include "../core/database_server_output.hpp"
 #include "../core/parameter_markers.hpp"
@@ -55,7 +56,7 @@ QString postgresResultType(Oid oid,int modifier) {
     default:return QString("OID %1").arg(oid);
     }
 }
-class PostgresDatabase final : public Database, private ITableDesigner, private IBulkIngest {
+class PostgresDatabase final : public Database, private ITableDesigner, private IBulkIngest, private IStreamReader, private ISnapshotCoordinator {
     const DatabaseKind driver_;
     const bool streamingReadOnly_;
     PGconn* db_ = nullptr;
@@ -74,7 +75,21 @@ class PostgresDatabase final : public Database, private ITableDesigner, private 
         if (auto* request = PQgetCancel(db_)) { char error[256]; PQcancel(request, error, sizeof error); PQfreeCancel(request); }
     }
 public:
-    void *queryTrait(DriverTraitId id) override { if (id == DriverTraitId::TableDesigner) return static_cast<ITableDesigner *>(this); if (id == DriverTraitId::BulkIngest) return static_cast<IBulkIngest *>(this); return nullptr; } BulkIngestFormat preferredBulkIngestFormat() const override { return BulkIngestFormat::Csv; } BulkIngestResult ingestCsvStream(const BulkIngestRequest &r, const BulkChunkProducer &p, const Cancellation &c) override { return detail::postgresCopyIn(db_, r, p, c); } bool supportsTransactionalDdl() const override { return true; } QString quoteIdentifier(const QString &name) const override { QString s = name; s.replace(QLatin1Char('"'), QStringLiteral("\"\"")); return QLatin1Char('"') + s + QLatin1Char('"'); }
+    void *queryTrait(DriverTraitId id) override {
+        if (id == DriverTraitId::TableDesigner) return static_cast<ITableDesigner *>(this);
+        if (id == DriverTraitId::BulkIngest) return static_cast<IBulkIngest *>(this);
+        if (id == DriverTraitId::StreamReader) return static_cast<IStreamReader *>(this);
+        if (id == DriverTraitId::SnapshotCoordinator) return static_cast<ISnapshotCoordinator *>(this);
+        return nullptr;
+    }
+    BulkIngestFormat preferredBulkIngestFormat() const override { return BulkIngestFormat::Csv; }
+    BulkIngestResult ingestCsvStream(const BulkIngestRequest &r, const BulkChunkProducer &p, const Cancellation &c) override { return detail::postgresCopyIn(db_, r, p, c); }
+    StreamReadResult streamQuery(const QString &s, int b, const StreamBatchConsumer &cb, const Cancellation &c) override { return detail::postgresStreamQuery(db_, s, b, cb, c); }
+    SnapshotToken acquireSnapshot(const Cancellation &c) override { return detail::postgresAcquireSnapshot(db_, c); }
+    bool attachSnapshot(const SnapshotToken &t, const Cancellation &, QString *e) override { return detail::postgresAttachSnapshot(db_, t, e); }
+    void releaseSnapshot(const SnapshotToken &) override { detail::postgresReleaseSnapshot(db_); }
+    bool supportsTransactionalDdl() const override { return true; }
+    QString quoteIdentifier(const QString &name) const override { QString s = name; s.replace(QLatin1Char('"'), QStringLiteral("\"\"")); return QLatin1Char('"') + s + QLatin1Char('"'); }
     explicit PostgresDatabase(const ConnectionProfile& p):driver_(p.driver),streamingReadOnly_(isStreamingSql(p.driver) && p.readOnly),codec_(connectionCharset(p).compare("LATIN1",Qt::CaseInsensitive)==0?"ISO-8859-1":connectionCharset(p)),readTimeout_(p.advanced.readTimeout),writeTimeout_(p.advanced.writeTimeout) {
         const auto hasControlChars = [](const QString &value) {
             for (const QChar ch : value) {

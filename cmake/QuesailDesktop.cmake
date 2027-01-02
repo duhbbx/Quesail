@@ -276,6 +276,8 @@ set(quesail_desktop_transfer_sources
     apps/desktop/data_transfer_databases.cpp
     apps/desktop/data_transfer_models.cpp
     apps/desktop/data_transfer_pages.cpp
+    apps/desktop/data_transfer_scale_panel.cpp
+    apps/desktop/data_transfer_scale_panel.hpp
     apps/desktop/data_transfer_pane.cpp
     apps/desktop/data_transfer_preview.cpp
     apps/desktop/data_transfer_rollback.cpp

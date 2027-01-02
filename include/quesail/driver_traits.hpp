@@ -8,6 +8,7 @@
 #include <QVariant>
 #include <QVector>
 #include <QtGlobal>
+#include <cstdint>
 #include <functional>
 
 namespace quesail {
@@ -23,6 +24,10 @@ enum class DriverTraitId : quint16 {
     RoutineDebugger = 4,
     SessionDiagnostics = 5,
     BulkIngest = 6,
+    StreamReader = 7,
+    SnapshotCoordinator = 8,
+    ChunkDigest = 9,
+    CdcSource = 10,
 };
 
 struct StorageInspectionRequest {
@@ -113,6 +118,125 @@ public:
         r.supported = false;
         return r;
     }
+};
+
+struct StreamReadResult {
+    bool supported = false;
+    bool cancelled = false;
+    qint64 rowsRead = 0;
+    QString engineLabel;
+    QString error;
+};
+
+using StreamBatchConsumer = std::function<bool(const QVector<QVector<QVariant>> &rows)>;
+
+class IStreamReader {
+public:
+    static constexpr DriverTraitId kTraitId = DriverTraitId::StreamReader;
+    virtual ~IStreamReader() = default;
+    virtual StreamReadResult streamQuery(const QString &sql,
+                                         int batchRows,
+                                         const StreamBatchConsumer &consumer,
+                                         const Cancellation &cancel) = 0;
+};
+
+struct SnapshotToken {
+    bool valid = false;
+    bool supported = false;
+    QString token;       // PG exported snapshot id, Oracle SCN, MySQL GTID/binlog JSON
+    QString cdcPosition; // Optional paired CDC start cursor
+    QString engineLabel;
+    QString error;
+};
+
+class ISnapshotCoordinator {
+public:
+    static constexpr DriverTraitId kTraitId = DriverTraitId::SnapshotCoordinator;
+    virtual ~ISnapshotCoordinator() = default;
+    virtual SnapshotToken acquireSnapshot(const Cancellation &cancel) = 0;
+    virtual bool attachSnapshot(const SnapshotToken &token,
+                                const Cancellation &cancel,
+                                QString *errorOut = nullptr) = 0;
+    virtual void releaseSnapshot(const SnapshotToken &token) = 0;
+};
+
+struct ChunkDigestRequest {
+    QString qualifiedTable;
+    QStringList quotedColumns;
+    QString wherePredicate;
+};
+
+struct ChunkDigestResult {
+    bool supported = false;
+    bool cancelled = false;
+    qint64 rowCount = 0;
+    std::uint64_t digest = 0;
+    QString engineLabel;
+    QString error;
+};
+
+class IChunkDigest {
+public:
+    static constexpr DriverTraitId kTraitId = DriverTraitId::ChunkDigest;
+    virtual ~IChunkDigest() = default;
+    virtual ChunkDigestResult computeChunkDigest(const ChunkDigestRequest &request,
+                                                 const Cancellation &cancel) = 0;
+};
+
+struct CdcCapabilities {
+    bool supported = false;
+    bool supportsDeletes = false;
+    bool supportsDdl = false;
+    QString engineLabel;
+    QString startPosition;
+    QString diagnostic;
+};
+
+enum class CdcOpKind : quint8 {
+    Insert = 0,
+    Update = 1,
+    Delete = 2,
+    Ddl = 3,
+    Heartbeat = 4,
+    Commit = 5,
+};
+
+struct CdcCursor {
+    QString engine;
+    QString position; // GTID/binlog-pos, PG LSN, Oracle SCN, SQL Server version, or watermark
+    QString tieBreakerPk;
+    qint64 sequence = 0;
+};
+
+struct CdcRawEvent {
+    CdcOpKind op = CdcOpKind::Insert;
+    QString schema;
+    QString table;
+    QStringList columns;
+    QVariantList beforeValues;
+    QVariantList afterValues;
+    QStringList pkColumns;
+    QString ddlSql;
+    qint64 commitTimeMs = 0;
+    CdcCursor cursor;
+};
+
+struct CdcBatchResult {
+    bool supported = false;
+    bool cancelled = false;
+    QVector<CdcRawEvent> events;
+    CdcCursor nextCursor;
+    QString error;
+};
+
+class ICdcSource {
+public:
+    static constexpr DriverTraitId kTraitId = DriverTraitId::CdcSource;
+    virtual ~ICdcSource() = default;
+    virtual CdcCapabilities probeCapabilities(const Cancellation &cancel) = 0;
+    virtual CdcBatchResult readEvents(const CdcCursor &from,
+                                      int maxEvents,
+                                      const Cancellation &cancel) = 0;
 };
 
 } // namespace quesail

@@ -1450,7 +1450,7 @@ void DataTransferPane::buildPageExecutionMonitor() {
     notifyChecksRow->addWidget(notifyPauseCheck_);
     notifyChecksRow->addStretch();
     optsGrid->addLayout(notifyChecksRow, 2, 5, 1, 3);
-    layout->addWidget(optsCard);
+    layout->addWidget(optsCard); scalePanel_ = new quesail::desktop::DataTransferScalePanel(page); layout->addWidget(scalePanel_);
 
     // 2. Progress & KPI Card
     auto *progCard = new QFrame(page);
@@ -2407,7 +2407,7 @@ void DataTransferPane::updateActionStates() {
     if (webhookUrlInput_) webhookUrlInput_->setEnabled(editable);
     if (notifyCompleteCheck_) notifyCompleteCheck_->setEnabled(editable);
     if (notifyFailureCheck_) notifyFailureCheck_->setEnabled(editable);
-    if (notifyPauseCheck_) notifyPauseCheck_->setEnabled(editable);
+    if (notifyPauseCheck_) notifyPauseCheck_->setEnabled(editable); if (scalePanel_) scalePanel_->setEditable(editable);
 
     const bool hasRemigrateTable = remigrateTableSelect_ && !remigrateTableSelect_->currentData().toString().isEmpty();
     if (remigrateTableSelect_) remigrateTableSelect_->setEnabled(editable && hasRemigrateTable);
@@ -3091,8 +3091,7 @@ void DataTransferPane::loadTaskRecordIntoUi(const quesail::MigrationTaskRecord &
         notifyCompleteCheck_->setChecked(record.options.notifyOnComplete);
     if (notifyFailureCheck_)
         notifyFailureCheck_->setChecked(record.options.notifyOnFailure);
-    if (notifyPauseCheck_)
-        notifyPauseCheck_->setChecked(record.options.notifyOnPause);
+    if (notifyPauseCheck_) notifyPauseCheck_->setChecked(record.options.notifyOnPause); if (scalePanel_) scalePanel_->setOptions(record.options.scale);
     if (enableAiAssistCheck_) {
         QSignalBlocker b(enableAiAssistCheck_);
         enableAiAssistCheck_->setChecked(record.options.enableAiAssist);

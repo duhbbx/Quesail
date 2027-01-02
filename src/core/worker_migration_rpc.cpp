@@ -1094,6 +1094,8 @@ QJsonObject handleMigrationExecute(const QJsonValue &id,
     execOpts.caseSensitiveMatching = plan.caseSensitiveMatching;
     execOpts.emulateSequencesWithTable = plan.emulateSequencesWithTable;
     execOpts.lengthPolicy = parseLengthPolicy(params.value(QStringLiteral("lengthPolicy")).toObject());
+    if (params.contains(QLatin1String("scale")) && params.value(QLatin1String("scale")).isObject())
+        execOpts.scale = scaleMigrationOptionsFromJson(params.value(QLatin1String("scale")).toObject());
 
     const MigrationTaskReport report = runMigrationTask(srcProf, tgtProf, plan, execOpts, nullptr, cancel);
     const MigrationReportAnalysis analysis = analyzeMigrationReport(report);

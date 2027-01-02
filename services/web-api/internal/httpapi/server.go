@@ -24,6 +24,7 @@ import (
 	"github.com/quesail/quesail/services/web-api/internal/crypto"
 	"github.com/quesail/quesail/services/web-api/internal/db"
 	"github.com/quesail/quesail/services/web-api/internal/edgeagent"
+	"github.com/quesail/quesail/services/web-api/internal/migrationcoord"
 	"github.com/quesail/quesail/services/web-api/internal/events"
 	"github.com/quesail/quesail/services/web-api/internal/guac"
 	"github.com/quesail/quesail/services/web-api/internal/inspection"
@@ -53,6 +54,7 @@ type Server struct {
 	audit             *audit.Service
 	spa               http.Handler
 	migHub            *migrationHub
+	migCoord          *migrationcoord.Coordinator
 	events            *events.Hub
 	redisBus          *events.RedisBus
 	wsTickets         *auth.WSTicketStore
@@ -137,6 +139,7 @@ func NewServer(d Deps) *Server {
 		audit:          d.Audit,
 		spa:            ui.NewSPAHandler(d.Config.WebDir, d.Config.EmbedUI),
 		migHub:         newMigrationHub(),
+		migCoord:       migrationcoord.NewCoordinator(),
 		events:         evHub,
 		wsTickets:      auth.NewWSTicketStore(),
 		onlineDDL:      onlineddl.NewManager(d.Store, d.Worker, evHub),
@@ -416,6 +419,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/migrations", s.rbac.Middleware("query:read", s.handleCreateMigration))
 	mux.HandleFunc("GET /api/v1/migrations/{jobId}", s.rbac.Middleware("query:read", s.handleGetMigration))
 	mux.HandleFunc("GET /api/v1/migrations/{jobId}/events", s.rbac.Middleware("query:read", s.handleMigrationEventsSSE))
+	mux.HandleFunc("POST /api/v1/migrations/distributed/jobs", s.rbac.Middleware("query:write", s.handleCreateDistributedMigrationJob))
+	mux.HandleFunc("GET /api/v1/migrations/distributed/jobs/{jobId}", s.rbac.Middleware("query:read", s.handleGetDistributedMigrationJob))
+	mux.HandleFunc("POST /api/v1/migrations/distributed/workers/claim", s.rbac.Middleware("query:write", s.handleClaimDistributedMigrationShard))
+	mux.HandleFunc("POST /api/v1/migrations/distributed/workers/report", s.rbac.Middleware("query:write", s.handleReportDistributedMigrationShard))
+	mux.HandleFunc("POST /api/v1/migrations/distributed/jobs/{jobId}/cutover", s.rbac.Middleware("query:write", s.handleTriggerDistributedMigrationCutover))
 	s.registerMigrationStudioRoutes(mux)
 
 	// Workflows & Tickets

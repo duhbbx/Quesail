@@ -1,5 +1,5 @@
 #include "migration_engine_internal.hpp"
-
+#include "quesail/migration_pipeline.hpp"
 namespace quesail {
 namespace migration_detail {
 
@@ -1519,14 +1519,14 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
             s5Slots.push_back(slot);
         }
 
-        if (!report.cancelled && !report.paused && !abortedFatal && !s5Slots.isEmpty()) {
-            {
-                QMutexLocker lock(&stateMutex);
-                prog.currentStep = migrationStageLabel(MigrationStage::TableData);
-                emitProgressLocked({}, quesail::trText(QStringLiteral("开始 %1（待迁移 %2 张表）"))
-                                           .arg(migrationStageLabel(MigrationStage::TableData))
-                                           .arg(s5Slots.size()));
-            }
+        bool scaleHandled = false;
+        if (options.scale.enableScalePipeline && options.maxRowsPerSecond == 0 && options.maxBytesPerSecond == 0 && !s5Slots.isEmpty()) {
+            QVector<int> planIdxs; planIdxs.reserve(slotConfigs.size()); for (const auto &sc : slotConfigs) planIdxs.push_back(sc.planIndex);
+            ScaleStageExecContext sctx{report.taskId, source, target, effTargetSchema, scopedDst, plan, options, s5Slots, planIdxs, slotEffectiveTargetNames, objectResults, dataResults, checkpoint, report, cancel, pauseFlag.get(), getSourceDb, [](Database &d, const ConnectionProfile &p, const CatalogNode &n, const Cancellation &c, bool load) { return readTableDefinition(d, p, n, c, load); }, [&](int slot, const QString &msg) { QMutexLocker lk(&stateMutex); emitObjectStatusLocked(dataResults[slot], msg); }, [&](int slot, bool ok, bool) { QMutexLocker lk(&stateMutex); if (ok) incrementKindCompletedLocked(MigrationObjectKind::TableData); ++prog.s5TablesDone; emitObjectStatusLocked(dataResults[slot], dataResults[slot].errorSummary); }};
+            scaleHandled = dispatchScaleStageIfEligible(sctx, abortedFatal);
+        }
+        if (!scaleHandled && !report.cancelled && !report.paused && !abortedFatal && !s5Slots.isEmpty()) {
+            { QMutexLocker lock(&stateMutex); prog.currentStep = migrationStageLabel(MigrationStage::TableData); emitProgressLocked({}, quesail::trText(QStringLiteral("开始 %1（待迁移 %2 张表）")).arg(migrationStageLabel(MigrationStage::TableData)).arg(s5Slots.size())); }
 
             const int desiredThreads = qBound(1, options.workerThreads, 16);
             const int effectiveThreads = (isSqliteFamily(target.driver) || target.driver == K::DuckDb)
@@ -1699,9 +1699,9 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
                 }
 
                 try {
-                    const qint64 exactSrcRows = queryTableRowCountSafe(srcDb, scopedSrc, srcTableNode, obj.whereFilter, cancel);
-                    objRes.sourceRows = exactSrcRows;
-                    tblRes.sourceRows = exactSrcRows;
+                    const EstimatedRowCount est = (options.scale.rowCountStrategy == MigrationRowCountStrategy::EstimatedFast) ? estimateTableRowCountFast(srcDb, scopedSrc, srcTableNode, obj.whereFilter, cancel) : EstimatedRowCount{};
+                    const qint64 exactSrcRows = (est.rows >= 0) ? est.rows : queryTableRowCountSafe(srcDb, scopedSrc, srcTableNode, obj.whereFilter, cancel);
+                    objRes.sourceRows = exactSrcRows; tblRes.sourceRows = exactSrcRows;
                 } catch (const std::exception &) {
                     if (isCancelled()) {
                         atomicCancelled.store(true);

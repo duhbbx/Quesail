@@ -47,6 +47,7 @@ class Select;
 class TextInput;
 } // namespace quesail::ui
 
+namespace quesail::desktop { class DataTransferScalePanel; }
 class DataTransferPane final : public WorkspacePane {
     Q_OBJECT
 
@@ -508,6 +509,7 @@ private:
     quesail::ui::CheckBox *notifyCompleteCheck_ = nullptr;
     quesail::ui::CheckBox *notifyFailureCheck_ = nullptr;
     quesail::ui::CheckBox *notifyPauseCheck_ = nullptr;
+    quesail::desktop::DataTransferScalePanel *scalePanel_ = nullptr;
     QLabel *currentStepLabel_ = nullptr;
     QLabel *kpiActiveThreadsLabel_ = nullptr;
     QLabel *kpiElapsedEtaLabel_ = nullptr;

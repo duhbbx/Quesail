@@ -22,6 +22,15 @@ set(quesail_migration_sources
     src/core/migration_report_html.cpp
     src/core/migration_ir.cpp
     src/core/migration_partition.cpp
+    src/core/migration_sharding.cpp
+    src/core/migration_checkpoint_store.cpp
+    src/core/migration_pipeline.cpp
+    src/core/migration_chunk_verify.cpp
+    src/core/migration_load_guard.cpp
+    src/core/migration_cdc_wal.cpp
+    src/core/migration_cdc_sources.cpp
+    src/core/migration_cdc_engine.cpp
+    src/core/migration_object_stage.cpp
     src/core/migration_memory.cpp
     src/core/migration_task.cpp
     src/core/migration_rollback.cpp
@@ -32,4 +41,4 @@ set(quesail_migration_sources
 add_library(quesail_migration STATIC ${quesail_migration_sources})
 quesail_apply_host_qt_tools(quesail_migration)
 target_include_directories(quesail_migration PUBLIC include PRIVATE src/core)
-target_link_libraries(quesail_migration PUBLIC quesail_core quesail_ai)
+target_link_libraries(quesail_migration PUBLIC quesail_core quesail_ai SQLite::SQLite3)

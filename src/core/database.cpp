@@ -27,6 +27,7 @@
 #include "quesail/sql.hpp"
 #include "client_codec.hpp"
 #include "database_bulk_ingest.hpp"
+#include "database_scale_traits.hpp"
 #include "database_server_output.hpp"
 #include "parameter_markers.hpp"
 #include "sqlite_runtime.hpp"
@@ -228,10 +229,9 @@ void validate(const QString& query, sql::Dialect dialect,bool definitionMode=fal
     if (definitionMode && sql::isCompoundDefinition(std::string_view(bytes.constData(),bytes.size()),dialect)) return;
     if (!sql::isSingleStatement(std::string_view(bytes.constData(), bytes.size()), dialect, error)) fail(QString::fromStdString(error));
 }
-class SQLiteDatabase final : public Database, private IStorageInspector, private ITableDesigner, private IBulkIngest {
+class SQLiteDatabase final : public Database, private IStorageInspector, private ITableDesigner, private IBulkIngest, private IStreamReader, private IChunkDigest {
     sqlite3* db_ = nullptr;
     bool agentRead_ = false;
-
     static int authorizeAgentRead(void*, int action, const char* object, const char* detail,
                                   const char* database, const char*) {
         switch (action) {
@@ -309,7 +309,7 @@ public:
         });
         return executeBound(query, parameters, limits, cancel);
     }
-    void *queryTrait(DriverTraitId id) override { if (id == DriverTraitId::StorageInspector) return static_cast<IStorageInspector *>(this); if (id == DriverTraitId::TableDesigner) return static_cast<ITableDesigner *>(this); if (id == DriverTraitId::BulkIngest) return static_cast<IBulkIngest *>(this); return nullptr; } BulkIngestFormat preferredBulkIngestFormat() const override { return BulkIngestFormat::TypedRows; } BulkIngestResult ingestRowBatches(const BulkIngestRequest &r, const BulkRowProducer &p, const Cancellation &c) override { return detail::sqliteTightRowIngest(db_, r, p, c); } bool supportsTransactionalDdl() const override { return true; } QString quoteIdentifier(const QString &name) const override { QString s = name; s.replace(QLatin1Char('"'), QStringLiteral("\"\"")); return QLatin1Char('"') + s + QLatin1Char('"'); }
+    void *queryTrait(DriverTraitId id) override { if (id == DriverTraitId::StorageInspector) return static_cast<IStorageInspector *>(this); if (id == DriverTraitId::TableDesigner) return static_cast<ITableDesigner *>(this); if (id == DriverTraitId::BulkIngest) return static_cast<IBulkIngest *>(this); if (id == DriverTraitId::StreamReader) return static_cast<IStreamReader *>(this); if (id == DriverTraitId::ChunkDigest) return static_cast<IChunkDigest *>(this); return nullptr; } BulkIngestFormat preferredBulkIngestFormat() const override { return BulkIngestFormat::TypedRows; } BulkIngestResult ingestRowBatches(const BulkIngestRequest &r, const BulkRowProducer &p, const Cancellation &c) override { return detail::sqliteTightRowIngest(db_, r, p, c); } StreamReadResult streamQuery(const QString &s, int b, const StreamBatchConsumer &cb, const Cancellation &c) override { return detail::sqliteStreamQuery(db_, s, b, cb, c); } ChunkDigestResult computeChunkDigest(const ChunkDigestRequest &r, const Cancellation &c) override { return detail::sqliteComputeChunkDigest(db_, r, c); } bool supportsTransactionalDdl() const override { return true; } QString quoteIdentifier(const QString &name) const override { QString s = name; s.replace(QLatin1Char('"'), QStringLiteral("\"\"")); return QLatin1Char('"') + s + QLatin1Char('"'); }
     bool inspectStorageUsage(const StorageInspectionRequest &req, const Cancellation &cancel, DatabaseStorageSnapshot &out) override { detail::collectFileDbStorageSnapshot(*this, req.profile, cancel, out); return true; }
     QueryResult executeBound(const QString& query,const QVector<QVariant>& parameters,QueryLimits limits,const Cancellation& cancel) override {
         validate(query, sql::Dialect::SQLite,definitionMode_); Collector c(limits); c.preview = &preview_;

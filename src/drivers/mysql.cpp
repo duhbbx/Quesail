@@ -3,6 +3,7 @@
 #ifdef QUESAIL_HAS_MYSQL
 #include "../core/client_codec.hpp"
 #include "../core/database_bulk_ingest.hpp"
+#include "../core/database_scale_traits.hpp"
 #include "../core/database_collector.hpp"
 #include "../core/database_server_output.hpp"
 #include "../core/mysql_server_error.hpp"
@@ -106,7 +107,7 @@ void ensureBuiltinMySqlNativePasswordPluginRegistered() noexcept {
 }
 #endif
 
-class MySqlDatabase final : public Database, private ITableDesigner, private IBulkIngest {
+class MySqlDatabase final : public Database, private ITableDesigner, private IBulkIngest, private IStreamReader, private ISnapshotCoordinator {
     MYSQL* db_ = nullptr;
     ClientCodec codec_;
     DatabaseKind kind_;
@@ -125,7 +126,21 @@ class MySqlDatabase final : public Database, private ITableDesigner, private IBu
     }
     void interrupted(){broken_=true;abortConnectionSocket();}
 public:
-    void *queryTrait(DriverTraitId id) override { if (id == DriverTraitId::TableDesigner) return static_cast<ITableDesigner *>(this); if (id == DriverTraitId::BulkIngest) return static_cast<IBulkIngest *>(this); return nullptr; } BulkIngestFormat preferredBulkIngestFormat() const override { return BulkIngestFormat::Csv; } BulkIngestResult ingestCsvStream(const BulkIngestRequest &r, const BulkChunkProducer &p, const Cancellation &c) override { return detail::mysqlLoadDataLocal(db_, r, p, c); } bool supportsTransactionalDdl() const override { return false; } QString quoteIdentifier(const QString &name) const override { QString s = name; s.replace(QLatin1Char('`'), QStringLiteral("``")); return QLatin1Char('`') + s + QLatin1Char('`'); }
+    void *queryTrait(DriverTraitId id) override {
+        if (id == DriverTraitId::TableDesigner) return static_cast<ITableDesigner *>(this);
+        if (id == DriverTraitId::BulkIngest) return static_cast<IBulkIngest *>(this);
+        if (id == DriverTraitId::StreamReader) return static_cast<IStreamReader *>(this);
+        if (id == DriverTraitId::SnapshotCoordinator) return static_cast<ISnapshotCoordinator *>(this);
+        return nullptr;
+    }
+    BulkIngestFormat preferredBulkIngestFormat() const override { return BulkIngestFormat::Csv; }
+    BulkIngestResult ingestCsvStream(const BulkIngestRequest &r, const BulkChunkProducer &p, const Cancellation &c) override { return detail::mysqlLoadDataLocal(db_, r, p, c); }
+    StreamReadResult streamQuery(const QString &s, int b, const StreamBatchConsumer &cb, const Cancellation &c) override { return detail::mysqlStreamQuery(db_, s, b, cb, c); }
+    SnapshotToken acquireSnapshot(const Cancellation &c) override { return detail::mysqlAcquireSnapshot(db_, c); }
+    bool attachSnapshot(const SnapshotToken &, const Cancellation &, QString *) override { return false; }
+    void releaseSnapshot(const SnapshotToken &) override { detail::mysqlReleaseSnapshot(db_); }
+    bool supportsTransactionalDdl() const override { return false; }
+    QString quoteIdentifier(const QString &name) const override { QString s = name; s.replace(QLatin1Char('`'), QStringLiteral("``")); return QLatin1Char('`') + s + QLatin1Char('`'); }
     explicit MySqlDatabase(const ConnectionProfile& p):codec_(effectiveMySqlTextCodecName(p)),kind_(p.driver),
         manticoreReadOnly_(p.driver==DatabaseKind::ManticoreSearch && p.readOnly),readTimeout_(p.advanced.readTimeout) {
         static std::once_flag init;

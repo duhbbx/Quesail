@@ -1,6 +1,7 @@
 #pragma once
 
 #include "data_transfer_pane.hpp"
+#include "data_transfer_scale_panel.hpp"
 #include "background_job.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
@@ -72,7 +73,6 @@
 #include <memory>
 #include <stdexcept>
 #include <utility>
-
 
 namespace quesail::desktop::data_transfer_detail {
 
