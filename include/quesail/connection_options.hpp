@@ -74,6 +74,21 @@ struct ConnectionProxyOptions {
                std::tie(p.type, p.host, p.port, p.user, p.password, p.savePassword);
     }
 };
+enum class CatalogLoadMode { Auto = 0, Standard = 1, Large = 2 };
+inline QString catalogLoadModeKey(CatalogLoadMode mode) {
+    switch (mode) {
+    case CatalogLoadMode::Standard: return QStringLiteral("standard");
+    case CatalogLoadMode::Large: return QStringLiteral("large");
+    case CatalogLoadMode::Auto: break;
+    }
+    return QStringLiteral("auto");
+}
+inline CatalogLoadMode catalogLoadModeFromKey(const QString &key) {
+    const QString k = key.trimmed().toLower();
+    if (k == QLatin1String("standard")) return CatalogLoadMode::Standard;
+    if (k == QLatin1String("large")) return CatalogLoadMode::Large;
+    return CatalogLoadMode::Auto;
+}
 struct AdvancedConnectionOptions {
     int connectTimeout=10,readTimeout=0,writeTimeout=30,keepAliveSeconds=60,maxSessions=0,idleSessionTimeoutMinutes=-1;
     bool keepAlive=true,compression=false,autoConnect=false;
@@ -86,7 +101,8 @@ struct AdvancedConnectionOptions {
     QString clientTextEncoding;
     bool restrictDdl = false;
     int catalogObjectLimit = 0;
-    bool operator==(const AdvancedConnectionOptions& p)const{return std::tie(connectTimeout,readTimeout,writeTimeout,keepAliveSeconds,maxSessions,idleSessionTimeoutMinutes,keepAlive,compression,autoConnect,charset,socketFile,initialSql,applicationName,extraOptions,sqlServerDriverMode,sqlServerOdbcDriver,sqlServerAuthMode,snowflakeAuthMode,snowflakePrivateKeyFile,clientTextEncoding,restrictDdl,catalogObjectLimit)==std::tie(p.connectTimeout,p.readTimeout,p.writeTimeout,p.keepAliveSeconds,p.maxSessions,p.idleSessionTimeoutMinutes,p.keepAlive,p.compression,p.autoConnect,p.charset,p.socketFile,p.initialSql,p.applicationName,p.extraOptions,p.sqlServerDriverMode,p.sqlServerOdbcDriver,p.sqlServerAuthMode,p.snowflakeAuthMode,p.snowflakePrivateKeyFile,p.clientTextEncoding,p.restrictDdl,p.catalogObjectLimit);}
+    CatalogLoadMode catalogLoadMode = CatalogLoadMode::Auto;
+    bool operator==(const AdvancedConnectionOptions& p)const{return std::tie(connectTimeout,readTimeout,writeTimeout,keepAliveSeconds,maxSessions,idleSessionTimeoutMinutes,keepAlive,compression,autoConnect,charset,socketFile,initialSql,applicationName,extraOptions,sqlServerDriverMode,sqlServerOdbcDriver,sqlServerAuthMode,snowflakeAuthMode,snowflakePrivateKeyFile,clientTextEncoding,restrictDdl,catalogObjectLimit,catalogLoadMode)==std::tie(p.connectTimeout,p.readTimeout,p.writeTimeout,p.keepAliveSeconds,p.maxSessions,p.idleSessionTimeoutMinutes,p.keepAlive,p.compression,p.autoConnect,p.charset,p.socketFile,p.initialSql,p.applicationName,p.extraOptions,p.sqlServerDriverMode,p.sqlServerOdbcDriver,p.sqlServerAuthMode,p.snowflakeAuthMode,p.snowflakePrivateKeyFile,p.clientTextEncoding,p.restrictDdl,p.catalogObjectLimit,p.catalogLoadMode);}
 };
 struct SslConnectionOptions {
     SslVerification verification=SslVerification::Encryption;

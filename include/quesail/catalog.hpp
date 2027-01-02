@@ -30,6 +30,10 @@ struct CatalogResult {
   bool truncated = false, cancelled = false;
   int filteredOutCount = 0;
   bool filterApplied = false;
+  qint64 elapsedMs = 0;
+  bool fromCache = false;
+  bool appendedPage = false;
+  QString nextCursor;
 };
 CatalogResult loadCatalog(Database &, const ConnectionProfile &,
                           const CatalogNode &, const Cancellation &);

@@ -18,6 +18,8 @@ set(quesail_core_sources
     src/core/background_tasks.cpp
     src/core/background_task_store.cpp
     src/core/catalog.cpp
+    src/core/catalog_fast_sql.cpp
+    src/core/catalog_tree_cache.cpp
     src/core/connection_archive.cpp
     src/core/connection_options.cpp
     src/core/connection_uri_format.cpp

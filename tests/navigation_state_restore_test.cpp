@@ -2,9 +2,11 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "application_settings.hpp"
 #include "metadata_controller.hpp"
+#include "navigation_catalog_cache.hpp"
 #include "navigation_inline_actions.hpp"
 #include "navigation_pane.hpp"
 #include "navigation_pane_roles.hpp"
+#include "quesail/catalog_tree_cache.hpp"
 #include "quesail/connection_options.hpp"
 #include "quesail/database.hpp"
 #include "quesail/local_store.hpp"
@@ -1105,6 +1107,176 @@ private slots:
         QVERIFY(item2->toolTip(0).contains(QStringLiteral("上次启动自动连接失败")));
         QVERIFY(!statusSpy.isEmpty());
         QVERIFY(statusSpy.last().first().toString().contains(QStringLiteral("2")));
+    }
+
+    void adaptiveCatalogCacheSwrPreemptionAndChunkedLoad() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString metaPath = dir.filePath(QStringLiteral("meta.sqlite"));
+
+        quesail::ConnectionProfile p;
+        p.id = QStringLiteral("large-db-prof");
+        p.name = QStringLiteral("Large PG");
+        p.driver = quesail::DatabaseKind::PostgreSQL;
+        p.advanced.catalogLoadMode = quesail::CatalogLoadMode::Large;
+        QVector<quesail::ConnectionProfile> profiles{p};
+        quesail::ProfileStore store(dir.filePath(QStringLiteral("profiles.sqlite")));
+        store.save(profiles);
+
+        quesail::CatalogNode viewsFolder;
+        viewsFolder.kind = QStringLiteral("views");
+        viewsFolder.database = QStringLiteral("app");
+        viewsFolder.schema = QStringLiteral("public");
+        viewsFolder.name = QStringLiteral("视图");
+        viewsFolder.expandable = true;
+
+        // Seed 1,200 cached view nodes with truncation + nextCursor.
+        quesail::CachedCatalogFolder cached;
+        cached.truncated = true;
+        cached.nextCursor = QStringLiteral("v_1199");
+        cached.elapsedMs = 4200;
+        cached.updatedMs = QDateTime::currentMSecsSinceEpoch();
+        for (int i = 0; i < 1200; ++i) {
+            quesail::CatalogNode v;
+            v.kind = QStringLiteral("view");
+            v.database = QStringLiteral("app");
+            v.schema = QStringLiteral("public");
+            v.name = QStringLiteral("v_%1").arg(i, 4, 10, QLatin1Char('0'));
+            v.object = v.name;
+            v.expandable = true;
+            cached.nodes.append(v);
+        }
+        quesail::CatalogTreeCache cache(metaPath);
+        QVERIFY(cache.saveFolder(p.id, quesail::catalogTreeScopeKey(viewsFolder), cached));
+
+        quesail::QueryService service;
+        QJsonObject tableSettings;
+        NavigationPane pane(service, profiles, store, metaPath,
+                            tableSettings, [](const QJsonObject &) { return true; },
+                            [](quesail::ConnectionProfile &) { return false; });
+        pane.rebuild();
+        auto *connItem = pane.connectionItem(p.id);
+        QVERIFY(connItem != nullptr);
+
+        // Attach cached folder node and serve via Large DB mode (no server hit required).
+        auto *folderItem = new QTreeWidgetItem(connItem);
+        folderItem->setData(0, ProfileRole, p.id);
+        folderItem->setData(0, CatalogRole, QVariant::fromValue(viewsFolder));
+        folderItem->setData(0, LoadedRole, false);
+
+        QSignalSpy statusSpy(&pane, &NavigationPane::statusChanged);
+        bool shouldRevalidate = true;
+        QVERIFY(NavigationCatalogCacheAccess::tryServeCachedCatalogFolder(pane, folderItem, &shouldRevalidate));
+        QCOMPARE(shouldRevalidate, false);
+        QVERIFY(folderItem->data(0, LoadedRole).toBool());
+        QVERIFY(!statusSpy.isEmpty());
+        QVERIFY(statusSpy.last().first().toString().contains(QStringLiteral("1200")));
+
+        // Verify chunked insertion finishes all 1,200 views + 1 trailing loadMore node.
+        QTRY_COMPARE_WITH_TIMEOUT(folderItem->childCount(), 1201, 5000);
+        const auto lastNode = folderItem->child(1200)->data(0, CatalogRole).value<quesail::CatalogNode>();
+        QCOMPARE(lastNode.kind, QStringLiteral("loadMore"));
+        QCOMPARE(lastNode.key, QStringLiteral("v_1199"));
+
+        // Verify prefetchCounts is automatically disabled for Large tier.
+        QCOMPARE(NavigationCatalogCacheAccess::prefetchCountsAllowedForItem(pane, folderItem), false);
+        // Verify explicit Standard mode keeps prefetchCounts enabled.
+        profiles[0].advanced.catalogLoadMode = quesail::CatalogLoadMode::Standard;
+        QCOMPARE(NavigationCatalogCacheAccess::prefetchCountsAllowedForItem(pane, folderItem), true);
+
+        // Verify degraded badge annotation + context menu actions appear only when degraded.
+        profiles[0].advanced.catalogLoadMode = quesail::CatalogLoadMode::Auto;
+        QString stdComment;
+        NavigationCatalogCacheAccess::applyDegradedFolderAnnotation(pane, folderItem, stdComment);
+        QVERIFY(stdComment.isEmpty());
+        {
+            QMenu stdMenu;
+            NavigationCatalogCacheAccess::appendNavigationCatalogCacheMenu(pane, stdMenu, folderItem);
+            QVERIFY(stdMenu.findChild<QAction *>(QStringLiteral("contextCatalogRefreshStandard")) == nullptr);
+        }
+
+        profiles[0].advanced.catalogLoadMode = quesail::CatalogLoadMode::Large;
+        QString largeComment;
+        NavigationCatalogCacheAccess::applyDegradedFolderAnnotation(pane, folderItem, largeComment);
+        QVERIFY(!largeComment.isEmpty());
+        {
+            QMenu largeMenu;
+            NavigationCatalogCacheAccess::appendNavigationCatalogCacheMenu(pane, largeMenu, folderItem);
+            QVERIFY(largeMenu.findChild<QAction *>(QStringLiteral("contextCatalogRefreshStandard")) != nullptr);
+            QVERIFY(largeMenu.findChild<QAction *>(QStringLiteral("contextCatalogClearCacheResetTier")) != nullptr);
+        }
+
+        // Verify SWR incremental diff preserves an already-expanded child item without collapsing it.
+        profiles[0].advanced.catalogLoadMode = quesail::CatalogLoadMode::Standard;
+        quesail::CatalogNode tblFolder;
+        tblFolder.kind = QStringLiteral("tables");
+        tblFolder.database = QStringLiteral("app");
+        tblFolder.schema = QStringLiteral("public");
+        tblFolder.name = QStringLiteral("表");
+        tblFolder.expandable = true;
+        auto *tblFolderItem = new QTreeWidgetItem(connItem);
+        tblFolderItem->setData(0, ProfileRole, p.id);
+        tblFolderItem->setData(0, CatalogRole, QVariant::fromValue(tblFolder));
+        quesail::CatalogNode t1;
+        t1.kind = QStringLiteral("table");
+        t1.database = QStringLiteral("app");
+        t1.schema = QStringLiteral("public");
+        t1.name = QStringLiteral("orders");
+        t1.object = QStringLiteral("orders");
+        t1.expandable = true;
+        quesail::CachedCatalogFolder tblCache;
+        tblCache.nodes.append(t1);
+        tblCache.updatedMs = QDateTime::currentMSecsSinceEpoch();
+        QVERIFY(cache.saveFolder(p.id, quesail::catalogTreeScopeKey(tblFolder), tblCache));
+
+        bool swrRevalidate = false;
+        QVERIFY(NavigationCatalogCacheAccess::tryServeCachedCatalogFolder(pane, tblFolderItem, &swrRevalidate));
+        QCOMPARE(swrRevalidate, true);
+        QCOMPARE(tblFolderItem->childCount(), 1);
+        QTreeWidgetItem *ordersItem = tblFolderItem->child(0);
+        ordersItem->setExpanded(true);
+        auto *colsChild = new QTreeWidgetItem(ordersItem, {QStringLiteral("列")});
+
+        quesail::CatalogResult liveSame;
+        liveSame.nodes.append(t1);
+        liveSame.elapsedMs = 40;
+        NavigationCatalogCacheAccess::applyCatalogFolderNodes(pane, tblFolderItem, tblFolder, liveSame);
+        QCOMPARE(tblFolderItem->child(0), ordersItem);
+        QVERIFY(ordersItem->isExpanded());
+        QCOMPARE(ordersItem->childCount(), 1);
+        QCOMPARE(ordersItem->child(0), colsChild);
+
+        // Verify server prefix search button visibility & activation inserts an unloaded table.
+        profiles[0].advanced.catalogLoadMode = quesail::CatalogLoadMode::Large;
+        auto *tree = pane.findChild<QTreeWidget *>(QStringLiteral("connectionTree"));
+        QVERIFY(tree != nullptr);
+        tree->setCurrentItem(tblFolderItem);
+        NavigationCatalogCacheAccess::updateServerPrefixSearchBar(pane, QStringLiteral("inv_"), 0);
+        auto *prefixBtn = pane.findChild<QToolButton *>(QStringLiteral("navServerPrefixSearchBtn"));
+        QVERIFY(prefixBtn != nullptr);
+        QVERIFY(!prefixBtn->isHidden());
+
+        auto *cachedTree = pane.findChild<QTreeWidget *>(QStringLiteral("cachedNavigationResults"));
+        QVERIFY(cachedTree != nullptr);
+        quesail::CatalogNode remoteTbl = t1;
+        remoteTbl.name = QStringLiteral("inv_2027");
+        remoteTbl.object = QStringLiteral("inv_2027");
+        auto *branch = new QTreeWidgetItem(cachedTree->invisibleRootItem(), {p.name});
+        auto *leaf = new QTreeWidgetItem(branch, {remoteTbl.name});
+        leaf->setData(0, ProfileRole, p.id);
+        leaf->setData(0, CatalogRole, QVariant::fromValue(remoteTbl));
+        leaf->setData(0, ServerSearchResultRole, true);
+        QVERIFY(NavigationCatalogCacheAccess::activateServerPrefixSearchItem(pane, leaf));
+        bool foundInserted = false;
+        for (int i = 0; i < tblFolderItem->childCount(); ++i) {
+            if (tblFolderItem->child(i)->data(0, CatalogRole).value<quesail::CatalogNode>().name ==
+                QStringLiteral("inv_2027")) {
+                foundInserted = true;
+                break;
+            }
+        }
+        QVERIFY(foundInserted);
+        NavigationCatalogCacheAccess::flushCacheForTest(pane);
     }
 };
 

@@ -1,6 +1,7 @@
 #include "catalog_node_context.hpp"
 #include "catalog_surface_spec.hpp"
 #include "navigation_pane.hpp"
+#include "navigation_catalog_cache.hpp"
 #include "duckdb_navigation_helpers.hpp"
 #include "navigation_file_drop.hpp"
 #include "navigation_filter_actions.hpp" // NOLINT
@@ -919,14 +920,14 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
             [this](const QString &profile, const QString &) { invalidatePrefetchedCounts(profile); });
     connect(&service_, &quesail::QueryService::catalogCompleted, this,
             [this](const QString &request, const quesail::CatalogResult &result) {
-                if (request == catalogRequest_ && !catalogRequest_.isEmpty())
-                    applyCatalogResult(request, result);
-                else
-                    scheduleRefresh();
+                if (NavigationCatalogCacheAccess::handleServerPrefixSearchResult(*this, request, result)) return;
+                if (request == catalogRequest_ && !catalogRequest_.isEmpty()) applyCatalogResult(request, result);
+                else scheduleRefresh();
             });
     connect(cachedTree_, &QTreeWidget::itemDoubleClicked, this,
             [this](QTreeWidgetItem *item) {
                 cachedTree_->afterDoubleClick(item, [this](QTreeWidgetItem *hit) {
+                    if (NavigationCatalogCacheAccess::activateServerPrefixSearchItem(*this, hit)) return;
                     locateCachedItem(hit);
                 });
             });
@@ -1177,6 +1178,7 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
     if (!data.isValid())
         return;
     const auto node = data.value<quesail::CatalogNode>();
+    if (node.kind == QLatin1String("loadMore")) { NavigationCatalogCacheAccess::handleLoadMoreNodeActivated(*this, item); return; }
     const auto id = item->data(0, ProfileRole).toString();
     cancelStartupAutoConnectForProfile(id);
     const auto p = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &entry) {
@@ -1285,7 +1287,7 @@ void NavigationPane::showContextMenu(QTreeWidgetItem *item,
         if (selected.size() > 1 && !id.isEmpty()) emit populateBatchContextMenu(&menu, id, selected);
     }
     if (menu.isEmpty()) emit populateContextMenu(&menu, item);
-    if (item && selected.size() <= 1) appendNavigationObjectFilterMenu(*this, menu, item);
+    if (item && selected.size() <= 1) { appendNavigationObjectFilterMenu(*this, menu, item); NavigationCatalogCacheAccess::appendNavigationCatalogCacheMenu(*this, menu, item); }
     if (item && selected.size() <= 1 && item->data(0, CatalogTruncatedRole).toBool()) {
         auto *targetItem = item;
         const auto itemNode = item->data(0, CatalogRole).value<quesail::CatalogNode>();
@@ -1793,7 +1795,7 @@ void NavigationPane::updateConnectionTooltip(
 }
 
 void NavigationPane::invalidateTable(const QString &id, const quesail::CatalogNode &table, bool refreshExpanded) {
-    bool queued = false;
+    NavigationCatalogCacheAccess::invalidateCatalogCache(*this, id, table.database, table.schema); bool queued = false;
     for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
         auto *item = *it; const auto node = item->data(0, CatalogRole).value<quesail::CatalogNode>();
         if (item->data(0, ProfileRole).toString() != id || node.database != table.database ||
@@ -1916,7 +1918,7 @@ void NavigationPane::rebuild() {
     emit treeRebuilt();
 }
 void NavigationPane::clearConnectionCatalog(QTreeWidgetItem *item) {
-    const auto id = item->data(0, ProfileRole).toString();
+    const auto id = item->data(0, ProfileRole).toString(); NavigationCatalogCacheAccess::invalidateCatalogCache(*this, id);
     onNavigationConnectionClearedDuringRestore(id);
     if (cachedLocation_ && cachedLocation_->profileId == id)
         cachedLocation_.reset();
@@ -2119,8 +2121,11 @@ void NavigationPane::expandCatalog(QTreeWidgetItem *item, bool refresh,
             expandCatalog(item->parent(), true, isolated);
         return;
     }
-    if (!node.expandable || (!refresh && item->data(0, LoadedRole).toBool()))
-        return;
+    if (!node.expandable) return;
+    NavigationCatalogCacheAccess::preemptCatalogCountPrefetch(*this);
+    bool swrRevalidate = false;
+    if (!refresh && !item->data(0, LoadedRole).toBool()) { bool revalidate = true; if (NavigationCatalogCacheAccess::tryServeCachedCatalogFolder(*this, item, &revalidate)) { if (!revalidate) return; swrRevalidate = true; } }
+    if (!refresh && !swrRevalidate && item->data(0, LoadedRole).toBool()) return;
     if (service_.operationBusy() || service_.catalogBusy()) {
         if (catalogRequest_ != item->data(0, RequestRole).toString())
             emit statusChanged("正在处理其他请求，请稍后重试");
@@ -2144,7 +2149,7 @@ void NavigationPane::expandCatalog(QTreeWidgetItem *item, bool refresh,
         return;
     }
     node.tableProperties[QStringLiteral("catalogObjectLimit")] = effectiveCatalogLimit(id, node);
-    attachNavigationCatalogFilter(*this, id, node);
+    NavigationCatalogCacheAccess::applyAdaptiveCatalogProperties(*this, id, item, node); attachNavigationCatalogFilter(*this, id, node);
     if (service_.catalog(*it, node, item->data(0, RequestRole).toString(),
                          isolated)) {
         catalogRequest_ = item->data(0, RequestRole).toString();
@@ -2175,7 +2180,7 @@ void NavigationPane::openDatabase(QTreeWidgetItem *item, bool openQuery) {
     item->setExpanded(true); requestLoad(item);
 }
 void NavigationPane::clearNamespace(QTreeWidgetItem *item) {
-    const auto n = item->data(0, CatalogRole).value<quesail::CatalogNode>();
+    const auto n = item->data(0, CatalogRole).value<quesail::CatalogNode>(); NavigationCatalogCacheAccess::invalidateCatalogCache(*this, item->data(0, ProfileRole).toString(), n.database, n.schema);
     const auto key = databaseKey(item);
     for (auto it = openedDatabases_.begin(); it != openedDatabases_.end();)
         if (*it == key ||
@@ -2388,7 +2393,7 @@ void NavigationPane::refreshNextItem() {
                 connection.database = "master";
         }
         node.tableProperties[QStringLiteral("catalogObjectLimit")] = effectiveCatalogLimit(id, node);
-    attachNavigationCatalogFilter(*this, id, node);
+    NavigationCatalogCacheAccess::applyAdaptiveCatalogProperties(*this, id, item, node); attachNavigationCatalogFilter(*this, id, node);
         if (service_.catalog(connection, node, request, true)) {
             refreshRequest_ = request;
             catalogRequest_ = request;
@@ -2406,9 +2411,7 @@ bool NavigationPane::prefetchCountsEnabled() const {
 }
 
 void NavigationPane::queueCountPrefetch(QTreeWidgetItem *parent) {
-    if (!prefetchCountsEnabled() || !expandedCatalogPath(parent) ||
-        !parent->data(0, LoadedRole).toBool())
-        return;
+    if (!prefetchCountsEnabled() || !expandedCatalogPath(parent) || !parent->data(0, LoadedRole).toBool() || !NavigationCatalogCacheAccess::prefetchCountsAllowedForItem(*this, parent)) return;
     const auto index = indexFor(parent);
     if (countParents_.contains(index) ||
         (countPrefetch_ && countPrefetch_->parent == index && !countPrefetch_->stop->load()))
@@ -2449,7 +2452,7 @@ void NavigationPane::prefetchNextCounts() {
                 !isCountableCatalogFolder(node.kind))
                 continue;
             node.tableProperties[QStringLiteral("catalogObjectLimit")] = effectiveCatalogLimit(id, node);
-    attachNavigationCatalogFilter(*this, id, node);
+            NavigationCatalogCacheAccess::applyAdaptiveCatalogProperties(*this, id, child, node); attachNavigationCatalogFilter(*this, id, node);
             folders << node;
             targets << indexFor(child);
         }
@@ -2858,13 +2861,10 @@ void NavigationPane::applyCatalogResult(const QString &request,
             item->setToolTip(0, loadedNode.detail);
         }
         const auto profileId = item->data(0, ProfileRole).toString();
-        if (loadedNode.kind == "tables")
-            renderTableFolder(item, result.nodes, result.truncated);
-        else
-            reconcileCatalogChildren(item, result.nodes, result.truncated);
+        NavigationCatalogCacheAccess::applyCatalogFolderNodes(*this, item, loadedNode, result);
         item->setData(0, CatalogFilteredOutRole, result.filteredOutCount);
         appendNavigationFilteredEmptyNote(*this, item, result);
-        if (result.truncated) {
+        if (result.truncated && result.nextCursor.isEmpty()) {
             auto *more =
                 new QTreeWidgetItem({quesail::trText(QStringLiteral("已达到对象读取上限，列表可能不完整"))});
             item->insertChild(catalogInsertionRow(item), more);
@@ -2875,7 +2875,7 @@ void NavigationPane::applyCatalogResult(const QString &request,
         if (!background && !restoring && !startupAuto)
             emit statusChanged(
                 quesail::trText(QString("已加载 %1 个对象")).arg(result.nodes.size()));
-        updateTreePresentation();
+        updateTreePresentation(item);
         queueCountPrefetch(item);
         emit catalogLoaded(profileId, loadedNode, result);
         const bool openQuery = newlyOpened && !background && !locating && !restoring && pendingOpenQueryKey_ == nsKey;
@@ -3078,7 +3078,7 @@ void NavigationPane::setObjectNavigationSettings(const ObjectNavigationSettings 
     scheduleCachedSearch();
 }
 
-void NavigationPane::updateTreePresentation() {
+void NavigationPane::updateTreePresentation(QTreeWidgetItem *subtreeRoot) {
     const QSignalBlocker block(tree_);
     const QStringList hiddenPrefixes =
         quesail::parseHiddenTablePrefixes(objectNavigation_.hiddenTablePrefixes);
@@ -3179,10 +3179,10 @@ void NavigationPane::updateTreePresentation() {
                 : ((node.kind == "partition" || node.kind == "subpartition") ? node.tableProperties.value(QStringLiteral("partitionSummary")).toString().trimmed() : QString{});
             if (!inlineTag.isEmpty()) comment = comment.isEmpty() ? inlineTag : inlineTag + QStringLiteral(" · ") + comment;
             applyNavigationFilterAnnotations(*this, item, countText, comment);
+            NavigationCatalogCacheAccess::applyDegradedFolderAnnotation(*this, item, comment);
             setNavigationAnnotations(item, countText, comment);
         };
-    for (int i = 0; i < tree_->topLevelItemCount(); ++i)
-        update(tree_->topLevelItem(i));
+    if (subtreeRoot) { update(subtreeRoot); if (auto *parent = subtreeRoot->parent(); parent && parent->data(0, CatalogRole).isValid()) update(parent); } else { for (int i = 0; i < tree_->topLevelItemCount(); ++i) update(tree_->topLevelItem(i)); }
     refreshGroupConnectionCounts();
 }
 
@@ -3268,8 +3268,7 @@ void NavigationPane::scheduleCachedSearch() {
     tree_->setVisible(term.isEmpty());
     cachedResults_->setVisible(!term.isEmpty());
     cachedSearchDelay_.stop();
-    if (term.isEmpty())
-        return;
+    if (term.isEmpty()) { NavigationCatalogCacheAccess::updateServerPrefixSearchBar(*this, {}, 0); return; }
     if (term.size() > 512) {
         cachedResultsTitle_->setText("搜索关键词最多 512 个字符");
         return;
@@ -4255,6 +4254,7 @@ void NavigationPane::searchCachedObjects() {
         }
         cachedResultsTitle_->setText(!count ? QString("缓存中没有匹配的对象")
             : quesail::trText(QString("元数据缓存 · %1%2 项")).arg(count).arg(more ? "+" : ""));
+        NavigationCatalogCacheAccess::updateServerPrefixSearchBar(*this, term, count);
     });
 }
 

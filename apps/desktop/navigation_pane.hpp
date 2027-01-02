@@ -330,7 +330,7 @@ class NavigationPane final : public QWidget {
                           TableGroupAction, QString name = {});
     void regroupTables(const QString &id, const quesail::CatalogNode &);
     void activate(QTreeWidgetItem *);
-    void updateTreePresentation();
+    void updateTreePresentation(QTreeWidgetItem *subtreeRoot = nullptr);
     void locateCachedItem(QTreeWidgetItem *);
     void advanceCachedLocation();
     void scheduleNavigationRestore(int delayMs = 0);
@@ -377,4 +377,5 @@ class NavigationPane final : public QWidget {
     friend void applyNavigationFilterAnnotations(const NavigationPane &, QTreeWidgetItem *, QString &, QString &);
     friend void appendNavigationFilteredEmptyNote(const NavigationPane &, QTreeWidgetItem *, const quesail::CatalogResult &);
     friend struct NavigationFilterAccess;
+    friend struct NavigationCatalogCacheAccess;
 };

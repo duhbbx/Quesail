@@ -17,5 +17,10 @@ enum ItemRole {
     NavigationCommentRole,
     PrefetchedCountRole,
     GroupOpenCountRole,
-    CatalogFilteredOutRole
+    CatalogFilteredOutRole,
+    ChunkGenRole,
+    CatalogCacheUpdatedMsRole,
+    CatalogSwrPendingRole,
+    CatalogForceStandardOnceRole,
+    ServerSearchResultRole
 };

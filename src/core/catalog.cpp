@@ -1,5 +1,7 @@
 #include "quesail/intersystems.hpp"
+#include "quesail/catalog_fast_sql.hpp"
 #include "quesail/catalog_filter.hpp"
+#include <QElapsedTimer>
 #include "quesail/partition_spec.hpp"
 #include "sqlite_catalog.hpp"
 #include "quesail/i18n.hpp"
@@ -1744,25 +1746,21 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     return loadJdbcCatalog(db, p, n, cancel);
   auto literal = [&p](QString s) { return sqlLiteral(s, p); };
   auto folder = [&](QString kind, QString name) { out.nodes.push_back(child(n, kind, name)); };
-  auto query = [&](QString sql, QString kind, bool expandable = true) {
-    QueryLimits limits;
-    limits.maxRows = objectLimit;
-    auto r = db.execute(sql, limits, cancel);
-    out.truncated |= r.truncated;
-    out.cancelled |= r.cancelled;
-    if (!r.error.isEmpty())
-      throw std::runtime_error(r.error.toStdString());
-    const auto commentColumn = std::find_if(r.columns.cbegin(), r.columns.cend(), [](const auto &column) {
-      return column.compare("quesail_comment", Qt::CaseInsensitive) == 0;
-    });
+  const bool fastLight = n.tableProperties.value(QStringLiteral("catalogLightweight")).toBool();
+  const bool fastStats = n.tableProperties.contains(QStringLiteral("catalogIncludeTableStats")) ? n.tableProperties.value(QStringLiteral("catalogIncludeTableStats")).toBool() : !fastLight;
+  const QString fastCursor = n.tableProperties.value(QStringLiteral("catalogCursor")).toString();
+  const QString fastPrefix = n.tableProperties.value(QStringLiteral("catalogPrefixFilter")).toString();
+  auto query = [&](QString sql, QString kind, bool expandable = true, bool paged = false) {
+    QueryLimits limits; limits.maxRows = paged ? (objectLimit + 1) : objectLimit;
+    auto r = db.execute(sql, limits, cancel); out.truncated |= r.truncated; out.cancelled |= r.cancelled;
+    if (!r.error.isEmpty()) throw std::runtime_error(r.error.toStdString());
+    const auto commentColumn = std::find_if(r.columns.cbegin(), r.columns.cend(), [](const auto &column) { return column.compare("quesail_comment", Qt::CaseInsensitive) == 0; });
     const auto commentIndex = int(commentColumn - r.columns.cbegin());
-    const auto statusColumn = std::find_if(r.columns.cbegin(), r.columns.cend(), [](const auto &column) {
-      return column.compare("quesail_status", Qt::CaseInsensitive) == 0;
-    });
+    const auto statusColumn = std::find_if(r.columns.cbegin(), r.columns.cend(), [](const auto &column) { return column.compare("quesail_status", Qt::CaseInsensitive) == 0; });
     const auto statusIndex = int(statusColumn - r.columns.cbegin());
-    for (const auto &row : r.rows) {
-      auto node = child(n, kind, row[0].toString(), expandable,
-                        row.size() > 1 ? row[1].toString() : QString{});
+    const bool hasMore = paged && int(r.rows.size()) > objectLimit; const int take = hasMore ? objectLimit : int(r.rows.size());
+    for (int ri = 0; ri < take; ++ri) {
+      const auto &row = r.rows.at(ri); auto node = child(n, kind, row[0].toString(), expandable, row.size() > 1 ? row[1].toString() : QString{});
       if (row.size() > 2)
         node.key = row[2].toString();
       if (commentColumn != r.columns.cend())
@@ -1776,6 +1774,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       }
       out.nodes.push_back(node);
     }
+    if (hasMore) { out.truncated = true; if (!out.nodes.isEmpty()) out.nextCursor = out.nodes.last().name; }
   };
   auto sch = literal(n.schema), obj = literal(n.object),
        database = literal(n.database);
@@ -1967,69 +1966,46 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   } else if (mysql(p)) {
     auto filter = " WHERE table_schema = " + database;
     if (n.kind == "tables") {
-      if (p.driver == DatabaseKind::PolarDbXStandard) filter += " AND COALESCE(engine, '') <> 'Sequence'";
-      if (p.driver == DatabaseKind::GreatSql && greatSqlMaterializedViewsAvailable(db,cancel))
-        filter += " AND NOT EXISTS (SELECT 1 FROM information_schema.MATERIALIZED_VIEWS mv WHERE mv.VIEW_SCHEMA=" +
-                  database + " AND BINARY mv.VIEW_NAME=BINARY information_schema.tables.table_name)";
-      if (p.driver == DatabaseKind::GoldenDb && goldenDbMaterializedViewsAvailable(db,cancel))
-        filter += " AND NOT EXISTS (SELECT 1 FROM all_mviews mv WHERE mv.owner=" +
-                  database + " AND BINARY mv.mview_name=BINARY information_schema.tables.table_name)";
-      // Compatible servers differ in which statistics columns they expose.
-      const auto rows = db.execute("SELECT * FROM information_schema.tables" + filter +
-          " AND table_type = 'BASE TABLE'" + catalogFilterSqlClause(p.driver, QStringLiteral("table_name"), n) + " ORDER BY table_name", {objectLimit, scaledBytes8M, 4096}, cancel);
-      out.truncated = rows.truncated || rows.cellTruncated;
-      out.cancelled = rows.cancelled;
+      CatalogFastSqlRequest req; req.driver = p.driver; req.kind = n.kind; req.databaseLiteral = database;
+      req.extraWhere = (p.driver == DatabaseKind::PolarDbXStandard ? QString(" AND COALESCE(engine, '') <> 'Sequence'") : QString{}) + (p.driver == DatabaseKind::GreatSql && greatSqlMaterializedViewsAvailable(db,cancel) ? QString(" AND NOT EXISTS (SELECT 1 FROM information_schema.MATERIALIZED_VIEWS mv WHERE mv.VIEW_SCHEMA=" + database + " AND BINARY mv.VIEW_NAME=BINARY information_schema.tables.table_name)") : QString{}) + (p.driver == DatabaseKind::GoldenDb && goldenDbMaterializedViewsAvailable(db,cancel) ? QString(" AND NOT EXISTS (SELECT 1 FROM all_mviews mv WHERE mv.owner=" + database + " AND BINARY mv.mview_name=BINARY information_schema.tables.table_name)") : QString{}) + catalogFilterSqlClause(p.driver, QStringLiteral("table_name"), n);
+      req.cursorName = fastCursor; req.prefixFilter = fastPrefix; req.limit = objectLimit; req.lightweight = fastLight; req.includeTableStats = fastStats;
+      const auto rows = db.execute(buildFastMySqlTablesSql(req), {objectLimit + 1, scaledBytes8M, 4096}, cancel);
+      const bool hasMore = int(rows.rows.size()) > objectLimit;
+      out.truncated = hasMore || rows.truncated || rows.cellTruncated; out.cancelled = rows.cancelled;
       if (!rows.error.isEmpty()) throw std::runtime_error(rows.error.toStdString());
-      auto columns = rows.columns;
-      for (auto& column : columns) column = column.toUpper();
+      auto columns = rows.columns; for (auto& column : columns) column = column.toUpper();
       const auto name = columns.indexOf("TABLE_NAME");
       if (name < 0 && !rows.rows.isEmpty()) throw std::runtime_error("目录结果缺少表名");
       QVector<QPair<int, QString>> fields;
-      for (const auto& field : catalogTableFields()) {
-        const auto index = columns.indexOf(field.key);
-        if (index >= 0) fields.append(qMakePair(int(index), QString::fromLatin1(field.key)));
-      }
+      for (const auto& field : catalogTableFields()) { const auto index = columns.indexOf(field.key); if (index >= 0) fields.append(qMakePair(int(index), QString::fromLatin1(field.key))); }
       QSet<QString> materialized;
       if (p.driver == DatabaseKind::PolarDbX) {
         const auto relations = readPolarDbXRelations(db,n.database,cancel);
         if (relations.cancelled || cancel->load()) { out.cancelled=true; return out; }
         if (!relations.error.isEmpty()) { out.error=relations.error; return out; }
         out.truncated |= relations.truncated || relations.cellTruncated;
-        for (const auto& item : relations.rows)
-          if (item.value(1).toString()=="materializedView") materialized.insert(item.value(0).toString());
+        for (const auto& item : relations.rows) if (item.value(1).toString()=="materializedView") materialized.insert(item.value(0).toString());
       }
-      const auto containers = p.driver==DatabaseKind::OceanBase
-          ? oceanBaseMaterializedContainers(db, n.database, cancel) : QHash<QString, QString>{};
-      const auto dependents = p.driver==DatabaseKind::OceanBase
-          ? oceanBaseMaterializedDependents(db, n.database, cancel) : QHash<QString, QStringList>{};
-      QHash<QString,int> logicalTables;
-      for (const auto& row : rows.rows) {
-        const auto tableName = row.value(name).toString();
+      const auto containers = p.driver==DatabaseKind::OceanBase ? oceanBaseMaterializedContainers(db, n.database, cancel) : QHash<QString, QString>{};
+      const auto dependents = p.driver==DatabaseKind::OceanBase ? oceanBaseMaterializedDependents(db, n.database, cancel) : QHash<QString, QStringList>{};
+      QHash<QString,int> logicalTables; const int takeRows = hasMore ? objectLimit : int(rows.rows.size());
+      for (int ri = 0; ri < takeRows; ++ri) {
+        const auto& row = rows.rows.at(ri); const auto tableName = row.value(name).toString();
+        if (hasMore && ri == takeRows - 1) out.nextCursor = tableName;
         if (materialized.contains(tableName)) continue;
         if (p.driver == DatabaseKind::TdSql) {
-          // Some proxies return one record per partition. Never infer a
-          // partition from a name suffix or present shard statistics as totals.
           const auto found = logicalTables.constFind(tableName);
           if (found != logicalTables.cend()) {
             auto& props = out.nodes[found.value()].tableProperties;
-            for (const auto& field : fields) {
-              const auto& key = field.second;
-              const bool structural = key == "ENGINE" || key == "TABLE_COLLATION" ||
-                  key == "TABLE_COMMENT" || key == "ROW_FORMAT" || key == "CREATE_OPTIONS";
-              if (!structural || props.value(key) != row.value(field.first)) props.remove(key);
-            }
+            for (const auto& field : fields) { const auto& key = field.second; const bool structural = key == "ENGINE" || key == "TABLE_COLLATION" || key == "TABLE_COMMENT" || key == "ROW_FORMAT" || key == "CREATE_OPTIONS"; if (!structural || props.value(key) != row.value(field.first)) props.remove(key); }
             continue;
           }
           logicalTables.insert(tableName, int(out.nodes.size()));
         }
         auto table = child(n, "table", tableName, true, "BASE TABLE");
-        for (const auto& field : fields) {
-          const auto value = row.value(field.first);
-          if (value.isValid() && !value.isNull()) table.tableProperties.insert(field.second, value);
-        }
+        for (const auto& field : fields) { const auto value = row.value(field.first); if (value.isValid() && !value.isNull()) table.tableProperties.insert(field.second, value); }
         if (containers.contains(table.name)) table.tableProperties["oceanbaseContainerView"] = containers.value(table.name);
-        if (dependents.contains(table.name))
-          table.tableProperties["oceanbaseReferencingMViews"] = dependents.value(table.name);
+        if (dependents.contains(table.name)) table.tableProperties["oceanbaseReferencingMViews"] = dependents.value(table.name);
         out.nodes.push_back(std::move(table));
       }
     } else if (p.driver == DatabaseKind::PolarDbX &&
@@ -2189,18 +2165,12 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
             "JOIN pg_class c ON c.relnamespace=s.oid AND c.relname=v.matviewname "
             "WHERE v.schemaname=" + sch + catalogFilterSqlClause(p.driver, QStringLiteral("v.matviewname"), n) + " ORDER BY matviewname", "materializedView");
     else if (n.kind == "tables" || n.kind == "views") {
-      const bool extension=p.driver==DatabaseKind::TimescaleDb &&
-                           !timescaleExtensionSchema(db,cancel,false).isEmpty();
-      const auto hypertable = extension && n.kind=="tables"
-            ? "EXISTS (SELECT 1 FROM timescaledb_information.hypertables h WHERE h.hypertable_schema=t.table_schema "
-              "AND h.hypertable_name=t.table_name)::int" : "NULL";
-      const auto excludeAggregates = extension && n.kind=="views"
-            ? " AND NOT EXISTS (SELECT 1 FROM timescaledb_information.continuous_aggregates a "
-              "WHERE a.view_schema=t.table_schema AND a.view_name=t.table_name)" : "";
-      // HighGo's information_schema.tables can return one row per column comment.
-      const QString select = p.driver == DatabaseKind::HighGo ? "SELECT DISTINCT " : "SELECT ";
-      const QString pgChildFilter = (n.kind == "tables" && !n.tableProperties.value("showPgPartitionChildren").toBool() && (p.driver == DatabaseKind::PostgreSQL || p.driver == DatabaseKind::CustomPostgres || p.driver == DatabaseKind::PolarDbPostgres || p.driver == DatabaseKind::IvorySql)) ? " AND NOT COALESCE((pg_catalog.to_jsonb(c)->>'relispartition')::bool, false)" : "";
-      query(select + "t.table_name, CASE WHEN c.relkind='p' THEN 'PARTITIONED TABLE' ELSE t.table_type END, " + hypertable + ", obj_description(c.oid, 'pg_class') AS quesail_comment FROM information_schema.tables t JOIN pg_namespace s ON s.nspname=t.table_schema JOIN pg_class c ON c.relnamespace=s.oid AND c.relname=t.table_name WHERE t.table_schema = " + sch + " AND table_type = " + literal(n.kind == "tables" ? "BASE TABLE" : "VIEW") + pgChildFilter + excludeAggregates + catalogFilterSqlClause(p.driver, QStringLiteral("t.table_name"), n) + " ORDER BY table_name", n.kind == "tables" ? "table" : "view");
+      const bool extension=p.driver==DatabaseKind::TimescaleDb && !timescaleExtensionSchema(db,cancel,false).isEmpty();
+      CatalogFastSqlRequest req; req.driver = p.driver; req.kind = n.kind; req.schemaLiteral = sch; req.cursorName = fastCursor; req.prefixFilter = fastPrefix; req.limit = objectLimit; req.lightweight = fastLight;
+      req.pgTimescaleHypertable = extension && n.kind=="tables"; req.pgDistinctHighGo = (p.driver == DatabaseKind::HighGo);
+      req.pgExcludeChildPartitions = (n.kind == "tables" && !n.tableProperties.value("showPgPartitionChildren").toBool() && (p.driver == DatabaseKind::PostgreSQL || p.driver == DatabaseKind::CustomPostgres || p.driver == DatabaseKind::PolarDbPostgres || p.driver == DatabaseKind::IvorySql));
+      req.extraWhere = (extension && n.kind=="views" ? QString(" AND NOT EXISTS (SELECT 1 FROM timescaledb_information.continuous_aggregates a WHERE a.view_schema=s.nspname AND a.view_name=c.relname)") : QString{}) + catalogFilterSqlClause(p.driver, QStringLiteral("c.relname"), n);
+      query(buildFastPostgresRelationsSql(req), n.kind == "tables" ? "table" : "view", true, true);
       if (n.kind == "tables") for (auto& table : out.nodes) { if (table.detail == "PARTITIONED TABLE") table.tableProperties["partitionedTable"] = true; if (extension && table.key == "1") table.tableProperties["timescaleHypertable"] = true; table.key.clear(); }
     } else if (n.kind == "columns")
       query("SELECT a.attname, format_type(a.atttypid,a.atttypmod) || "
@@ -2255,10 +2225,10 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
         view.tableProperties["sqlServerIndexed"] = view.detail == "索引视图";
         view.tableProperties["sqlServerSchemaBound"] = view.detail == "架构绑定视图" || view.detail == "索引视图";
       }
-    } else if (n.kind == "tables")
-      query(
-          objectComment +
-              sch + ") AND o.type='U'" + catalogFilterSqlClause(p.driver, QStringLiteral("o.name"), n) + " ORDER BY o.name", "table");
+    } else if (n.kind == "tables") {
+      CatalogFastSqlRequest req; req.driver = p.driver; req.kind = n.kind; req.schemaLiteral = sch; req.extraWhere = catalogFilterSqlClause(p.driver, QStringLiteral("o.name"), n); req.cursorName = fastCursor; req.prefixFilter = fastPrefix; req.limit = objectLimit; req.lightweight = fastLight;
+      query(buildFastSqlServerTablesSql(req), "table", true, true);
+    }
     else if (n.kind == "columns")
       query("SELECT c.name, TYPE_NAME(c.user_type_id) AS type_desc, NULL AS object_key, CONVERT(nvarchar(4000), ep.value) AS quesail_comment "
             "FROM sys.columns c LEFT JOIN sys.extended_properties ep ON "
@@ -2329,26 +2299,13 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       query("SELECT m.mview_name, m.staleness, NULL, cm.comments AS quesail_comment FROM all_mviews m "
             "LEFT JOIN all_mview_comments cm ON cm.owner=m.owner AND cm.mview_name=m.mview_name "
             "WHERE m.owner=" + sch + catalogFilterSqlClause(p.driver, QStringLiteral("m.mview_name"), n) + " ORDER BY m.mview_name", "materializedView");
-    else if (n.kind == "tables" || n.kind == "views")
-      query("SELECT o.object_name, o.object_type, " +
-            QString(p.driver == DatabaseKind::OceanBaseOracle && n.kind == "views" ? "o.object_id" : "NULL") +
-            ", cm.comments AS quesail_comment" +
-            QString(n.kind == "views" ? ", o.status AS quesail_status" : "") +
-            " FROM all_objects o "
-            "LEFT JOIN all_tab_comments cm ON cm.owner=o.owner AND cm.table_name=o.object_name "
-            "WHERE o.owner=" + sch + " AND o.object_type=" +
-                literal(n.kind == "tables" ? "TABLE" : "VIEW") +
-                (p.driver == DatabaseKind::YashanDb ? " AND o.subobject_name IS NULL" : "") +
-                (n.kind != "tables" ? (p.driver == DatabaseKind::Dameng ?
-                    " AND NOT EXISTS (SELECT 1 FROM sys.vsysobjects mv WHERE mv.id=o.object_id AND BITAND(mv.info1,512)>0)" : "") :
-                    p.driver == DatabaseKind::Dameng ?
-                    " AND SUBSTR(o.object_name,1,6) NOT IN ('MTAB$_','MLOG$_')" :
-                    p.driver == DatabaseKind::OceanBaseOracle || p.driver == DatabaseKind::YashanDb ?
-                    " AND NOT EXISTS (SELECT 1 FROM sys.all_objects m WHERE m.owner=o.owner AND m.object_name=o.object_name AND m.object_type='MATERIALIZED VIEW')" :
-                    supportsSourceDesign(p.driver,"materializedView") ?
-                    " AND NOT EXISTS (SELECT 1 FROM all_mviews m WHERE m.owner=o.owner AND m.mview_name=o.object_name)" : "") +
-                catalogFilterSqlClause(p.driver, QStringLiteral("o.object_name"), n) + " ORDER BY object_name",
-            n.kind == "tables" ? "table" : "view");
+    else if (n.kind == "tables" || n.kind == "views") {
+      CatalogFastSqlRequest req; req.driver = p.driver; req.kind = n.kind; req.schemaLiteral = sch; req.cursorName = fastCursor; req.prefixFilter = fastPrefix; req.limit = objectLimit; req.lightweight = fastLight;
+      req.oracleIncludeObjectId = (p.driver == DatabaseKind::OceanBaseOracle && n.kind == "views"); req.oracleIncludeStatus = (n.kind == "views");
+      req.oracleExtraWhere = (p.driver == DatabaseKind::YashanDb ? QString(" AND o.subobject_name IS NULL") : QString{}) + (n.kind != "tables" ? (p.driver == DatabaseKind::Dameng ? QString(" AND NOT EXISTS (SELECT 1 FROM sys.vsysobjects mv WHERE mv.id=o.object_id AND BITAND(mv.info1,512)>0)") : QString{}) : (p.driver == DatabaseKind::Dameng ? QString(" AND SUBSTR(o.object_name,1,6) NOT IN ('MTAB$_','MLOG$_')") : (p.driver == DatabaseKind::OceanBaseOracle || p.driver == DatabaseKind::YashanDb ? QString(" AND NOT EXISTS (SELECT 1 FROM sys.all_objects m WHERE m.owner=o.owner AND m.object_name=o.object_name AND m.object_type='MATERIALIZED VIEW')") : (supportsSourceDesign(p.driver,"materializedView") ? QString(" AND NOT EXISTS (SELECT 1 FROM all_mviews m WHERE m.owner=o.owner AND m.mview_name=o.object_name)") : QString{}))));
+      req.extraWhere = catalogFilterSqlClause(p.driver, QStringLiteral("o.object_name"), n);
+      query(buildFastOracleRelationsSql(req), n.kind == "tables" ? "table" : "view", true, true);
+    }
     else if (n.kind == "columns" && p.driver == DatabaseKind::Dameng)
       query("SELECT c.column_name,c.data_type,NULL,cm.COMMENT$ AS quesail_comment FROM SYS.ALL_TAB_COLUMNS c "
             "LEFT JOIN SYS.VSYSCOLUMNCOMMENTS cm ON cm.SCHNAME=c.owner AND cm.TVNAME=c.table_name "
@@ -2568,8 +2525,8 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
 
 CatalogResult loadCatalog(Database &db, const ConnectionProfile &profile,
                           const CatalogNode &node, const Cancellation &cancel) {
-  std::optional<TableDefinition> definition; auto result = loadCatalogNodes(db, profile, node, cancel, definition);
-  applyCatalogObjectFilterToResult(node, result); return result;
+  QElapsedTimer timer; timer.start(); std::optional<TableDefinition> definition; auto result = loadCatalogNodes(db, profile, node, cancel, definition);
+  result.elapsedMs = timer.elapsed(); result.appendedPage = !node.tableProperties.value(QStringLiteral("catalogCursor")).toString().isEmpty(); applyCatalogObjectFilterToResult(node, result); return result;
 }
 
 QVector<CatalogChildCount> countCatalogChildren(Database &db, const ConnectionProfile &profile,

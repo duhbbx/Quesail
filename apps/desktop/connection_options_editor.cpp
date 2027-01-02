@@ -219,6 +219,12 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     auto* catalogLimit = number(advancedForm, "catalogObjectLimit", "单目录对象读取上限", 0, 50000);
     catalogLimit->setSpecialValueText("跟随全局");
     catalogLimit->setToolTip("0 表示使用首选项中导航树全局上限；否则设为 100 至 50,000 条。");
+    auto* catalogLoadModePicker = select(advancedForm, "catalogLoadMode", "对象加载模式",
+        {"自动感知（推荐）", "标准模式（全量实时）", "大库模式（轻量与缓存）"});
+    catalogLoadModePicker->setItemData(0, QStringLiteral("auto"), Qt::UserRole);
+    catalogLoadModePicker->setItemData(1, QStringLiteral("standard"), Qt::UserRole);
+    catalogLoadModePicker->setItemData(2, QStringLiteral("large"), Qt::UserRole);
+    catalogLoadModePicker->setToolTip("自动感知会在正常库保留全量信息，仅对实测较慢或对象极多的库自动启用轻量加载与缓存。");
     file(advancedForm, "jdbcDriverJar", "JDBC 驱动 JAR")->setPlaceholderText("选择数据库官方 JDBC JAR");
     file(advancedForm, "oracleClient", "Oracle 客户端", true);
     file(advancedForm, "oracleConfig", "TNS 配置目录", true);
@@ -718,6 +724,10 @@ void ConnectionOptionsEditor::setProfile(const quesail::ConnectionProfile& p){
     }
     check_["restrictDdl"]->setChecked(a.restrictDdl);
     number_["catalogObjectLimit"]->setValue(a.catalogObjectLimit <= 0 ? 0 : qBound(100, a.catalogObjectLimit, 50000));
+    if (auto* modePicker = select_.value("catalogLoadMode")) {
+        const int idx = modePicker->findData(quesail::catalogLoadModeKey(a.catalogLoadMode), Qt::UserRole);
+        modePicker->setCurrentIndex(idx >= 0 ? idx : 0);
+    }
     text_["databendWarehouse"]->setText(p.databendWarehouse);
     text_["bigQueryLocation"]->setText(p.bigQueryLocation);
     text_["bigQueryMaxBilled"]->setText(p.bigQueryMaxBilled);
@@ -817,6 +827,8 @@ void ConnectionOptionsEditor::apply(quesail::ConnectionProfile& p)const {
         const int lim = number_["catalogObjectLimit"]->value();
         a.catalogObjectLimit = lim <= 0 ? 0 : qBound(100, lim, 50000);
     }
+    if (auto* modePicker = select_.value("catalogLoadMode"))
+        a.catalogLoadMode = quesail::catalogLoadModeFromKey(modePicker->currentData(Qt::UserRole).toString());
     a.socketFile=check_["useSocket"]->isChecked()?text_["socket"]->text().trimmed():QString{};a.applicationName=text_["applicationName"]->text();a.initialSql=initialSql_->toPlainText();
     if (supportsJdbc && jdbcPropsTable_ && jdbcPropsTable_->rowCount() > 0) {
         QVector<QPair<QString, QString>> entries;
@@ -953,6 +965,7 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     showRow(advancedForm, select_["clientTextEncoding"], mysql);
     showRow(advancedForm, check_["restrictDdl"], kind != K::Ssh);
     showRow(advancedForm, number_["catalogObjectLimit"], kind != K::Ssh);
+    showRow(advancedForm, select_["catalogLoadMode"], !quesail::isNonDatabaseConnection(kind));
     showRow(sessionForm, text_["applicationName"], pg || kind == K::SQLServer);
     showRow(advancedForm,text_["databendWarehouse"],kind==K::Databend);
     showRow(advancedForm,text_["cnosTenant"],kind==K::CnosDb);
