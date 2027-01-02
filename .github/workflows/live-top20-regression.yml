@@ -2,7 +2,7 @@ name: Top-20 Live-DB Regression Matrix
 
 on:
   schedule:
-    - cron: '0 4 * * 0'
+    - cron: '0 20 * * *'
   workflow_dispatch:
     inputs:
       tier:
@@ -181,7 +181,7 @@ jobs:
       - name: Configure and build quesail-top10-golden-live-tests
         run: |
           cmake -S . -B build-golden -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
-          cmake --build build-golden --target quesail-top10-golden-live-tests quesail-jdbc --parallel "$(nproc)"
+          cmake --build build-golden --target quesail-top10-golden-live-tests quesail-live-rbac-ops-tests quesail-live-storage-xmig-tests quesail-oracle-plsql-migration-live-tests quesail-jdbc --parallel "$(nproc)"
 
       - name: Run Top-10 golden journeys matrix
         run: |
@@ -195,11 +195,23 @@ jobs:
             --compose-up \
             --ci-gate
 
+      - name: Run RBAC and Storage/Memory live suites against Compose stack
+        run: |
+          python3 scripts/run-local-live-suite.py \
+            --build-dir build-golden \
+            --compose-tier "$QUESAIL_GOLDEN_TIER" \
+            --suites rbac-ops,storage-xmig \
+            --report-md "build-golden/extra-live-${QUESAIL_GOLDEN_TIER}.md" \
+            --ci-gate
+
       - name: Publish 10x6 scorecard to step summary
         if: always()
         run: |
           if [[ -f "$QUESAIL_GOLDEN_MD" && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
             cat "$QUESAIL_GOLDEN_MD" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ -f "build-golden/extra-live-${QUESAIL_GOLDEN_TIER}.md" && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            cat "build-golden/extra-live-${QUESAIL_GOLDEN_TIER}.md" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Upload Top-10 golden scorecard artifacts
@@ -210,6 +222,7 @@ jobs:
           path: |
             build-golden/top10-golden-${{ matrix.tier }}.json
             build-golden/top10-golden-${{ matrix.tier }}.md
+            build-golden/extra-live-${{ matrix.tier }}.md
           if-no-files-found: warn
 
       - name: Tear down Docker Compose stack
