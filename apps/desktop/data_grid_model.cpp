@@ -1,4 +1,5 @@
 #include "data_pane.hpp"
+#include "result_grid_appearance.hpp"
 
 #include <algorithm>
 
@@ -10,9 +11,11 @@ void DataGridModel::rebuildColumnFormatCache() {
     const int cols = schema.columns.size();
     indexedColumnFormats_.resize(cols);
     columnTypeIsTemporal_.resize(cols);
+    columnTypeIsNumeric_.resize(cols);
     for (int c = 0; c < cols; ++c) {
         indexedColumnFormats_[c] = columnFormats_.value(schema.columns.at(c).name, ResultModel::ColumnDisplayFormat::Default);
         columnTypeIsTemporal_[c] = ResultModel::isTemporalColumnType(schema.columns.at(c).type);
+        columnTypeIsNumeric_[c] = quesail::ui::isNumericSqlColumnType(schema.columns.at(c).type);
     }
 }
 
@@ -89,6 +92,14 @@ void DataGridModel::setTypeColorCodingEnabled(bool enabled) {
     if (rowCount() > 0 && columnCount() > 0)
         emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1), {Qt::ForegroundRole});
     emit typeColorCodingChanged(enabled);
+}
+
+void DataGridModel::setNumericRightAligned(bool rightAligned) {
+    if (numericRightAligned_ == rightAligned)
+        return;
+    numericRightAligned_ = rightAligned;
+    if (rowCount() > 0 && columnCount() > 0)
+        emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1), {Qt::TextAlignmentRole});
 }
 
 void DataPane::setTypeColorCodingEnabled(bool enabled) {

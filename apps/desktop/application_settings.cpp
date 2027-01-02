@@ -1,4 +1,5 @@
 #include "application_settings.hpp"
+#include "result_grid_appearance.hpp"
 #include "quesail/app_lock.hpp"
 #include "application_settings_editor_prefs.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
@@ -277,13 +278,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     }
     s.defaultTablePageSize = number("defaultTablePageSize", 100, 10, 10000);
     s.maxGridColumnWidth = number("maxGridColumnWidth", 360, 120, 1200);
-    {
-        const auto gf = root.value(QStringLiteral("gridFontFamily"));
-        if (!gf.isUndefined() && (!gf.isString() || !validFontFamily(gf.toString())))
-            throw std::runtime_error("结果网格字体设置无效");
-        s.gridFontFamily = gf.toString().trimmed();
-    }
-    s.gridFontSize = number("gridFontSize", 12, 8, 24);
+    quesail::ui::loadGridAppearanceSettings(root, s);
     {
         const QString fmt = root.value(QStringLiteral("lastExportFormat")).toString(QStringLiteral("csv")).trimmed().toLower();
         if (fmt == QLatin1String("csv") || fmt == QLatin1String("tsv") ||
@@ -655,6 +650,9 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"maxGridColumnWidth", qBound(120, s.maxGridColumnWidth, 1200)},
                      {"gridFontFamily", s.gridFontFamily.trimmed()},
                      {"gridFontSize", s.gridFontSize},
+                     {"gridFontPreset", s.gridFontPreset}, {"gridTabularNumbers", s.gridTabularNumbers},
+                     {"gridNumericAlign", s.gridNumericAlign}, {"gridRowDensity", s.gridRowDensity},
+                     {"gridHighlightMatchingValues", s.gridHighlightMatchingValues}, {"gridShowInvisibleChars", s.gridShowInvisibleChars},
                      {"lastExportFormat", s.lastExportFormat},
                      {"appLockEnabled", s.appLockEnabled},
                      {"appLockOnColdStart", s.appLockOnColdStart},
@@ -937,8 +935,7 @@ QByteArray exportSanitizedSettingsBundle(const ApplicationSettings &settings) {
     obj.insert(QStringLiteral("maxGridColumnWidth"), qBound(120, settings.maxGridColumnWidth, 1200));
     obj.insert(QStringLiteral("uiFontFamily"), settings.uiFontFamily.trimmed());
     obj.insert(QStringLiteral("uiFontSize"), qBound(10, settings.uiFontSize, 20));
-    obj.insert(QStringLiteral("gridFontFamily"), settings.gridFontFamily.trimmed());
-    obj.insert(QStringLiteral("gridFontSize"), qBound(8, settings.gridFontSize, 24));
+    quesail::ui::writeGridAppearanceSettings(obj, settings);
     obj.insert(QStringLiteral("lastExportFormat"), settings.lastExportFormat);
     obj.insert(QStringLiteral("appLockEnabled"), settings.appLockEnabled);
     obj.insert(QStringLiteral("appLockOnColdStart"), settings.appLockOnColdStart);
@@ -1276,13 +1273,7 @@ bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
         target.defaultTablePageSize = qBound(10, obj.value(QStringLiteral("defaultTablePageSize")).toInt(target.defaultTablePageSize), 10000);
     if (obj.contains(QStringLiteral("maxGridColumnWidth")))
         target.maxGridColumnWidth = qBound(120, obj.value(QStringLiteral("maxGridColumnWidth")).toInt(target.maxGridColumnWidth), 1200);
-    if (obj.contains(QStringLiteral("gridFontFamily"))) {
-        const QString gf = obj.value(QStringLiteral("gridFontFamily")).toString().trimmed();
-        if (validFontFamily(gf))
-            target.gridFontFamily = gf;
-    }
-    if (obj.contains(QStringLiteral("gridFontSize")))
-        target.gridFontSize = qBound(8, obj.value(QStringLiteral("gridFontSize")).toInt(target.gridFontSize), 24);
+    quesail::ui::importGridAppearanceJson(obj, target);
     if (obj.contains(QStringLiteral("lastExportFormat"))) {
         const QString fmt = obj.value(QStringLiteral("lastExportFormat")).toString().trimmed().toLower();
         if (fmt == QLatin1String("csv") || fmt == QLatin1String("tsv") ||

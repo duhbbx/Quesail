@@ -1,4 +1,5 @@
 #include "result_model.hpp"
+#include "result_grid_appearance.hpp"
 #include "search_highlights.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
@@ -305,9 +306,11 @@ void ResultModel::rebuildColumnCache() {
     const int cols = result_.columns.size();
     indexedColumnFormats_.resize(cols);
     columnTypeIsTemporal_.resize(cols);
+    columnTypeIsNumeric_.resize(cols);
     for (int c = 0; c < cols; ++c) {
         indexedColumnFormats_[c] = columnFormats_.value(result_.columns.at(c), ColumnDisplayFormat::Default);
         columnTypeIsTemporal_[c] = isTemporalColumnType(result_.columnTypes.value(c));
+        columnTypeIsNumeric_[c] = quesail::ui::isNumericSqlColumnType(result_.columnTypes.value(c));
     }
 }
 
@@ -362,17 +365,13 @@ QVariant ResultModel::data(const QModelIndex& index, int role) const {
     }
     const auto fmt = indexedColumnFormats_.value(col, ColumnDisplayFormat::Default);
     if (role == Qt::TextAlignmentRole) {
-        if (null)
-            return int(Qt::AlignLeft | Qt::AlignVCenter);
-        const auto type = value.userType();
-        const bool baseNumeric = (type == QMetaType::LongLong || type == QMetaType::Int || type == QMetaType::Double ||
-                                  type == QMetaType::UInt || type == QMetaType::ULongLong);
-        const bool numeric = baseNumeric &&
-            (fmt == ColumnDisplayFormat::Default ||
-             (!formatUnixTimestamp(value, fmt) &&
-              !(fmt == ColumnDisplayFormat::Uuid && formatUuidValue(value)) &&
-              !formatDateDmyValue(value, fmt)));
-        return int((numeric ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter);
+        const bool formattedNonNumeric =
+            fmt != ColumnDisplayFormat::Default &&
+            (formatUnixTimestamp(value, fmt).has_value() ||
+             (fmt == ColumnDisplayFormat::Uuid && formatUuidValue(value).has_value()) ||
+             formatDateDmyValue(value, fmt).has_value());
+        return quesail::ui::computeResultCellAlignment(
+            value, columnTypeIsNumeric_.value(col, false), formattedNonNumeric, numericRightAligned_);
     }
     if (null) return QStringLiteral("NULL");
     if (fmt != ColumnDisplayFormat::Default) {
@@ -606,6 +605,14 @@ void ResultModel::setTypeColorCodingEnabled(bool enabled) {
     typeColorCoding_ = enabled;
     if (rowCount() > 0 && columnCount() > 0)
         emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1), {Qt::ForegroundRole});
+}
+
+void ResultModel::setNumericRightAligned(bool rightAligned) {
+    if (numericRightAligned_ == rightAligned)
+        return;
+    numericRightAligned_ = rightAligned;
+    if (rowCount() > 0 && columnCount() > 0)
+        emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1), {Qt::TextAlignmentRole});
 }
 
 void ResultModel::setShowInvisibleChars(bool show) {

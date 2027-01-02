@@ -934,6 +934,10 @@ quesail_add_desktop_test(quesail-project-scope-desktop-tests quesail-project-sco
     SOURCES tests/project_scope_desktop_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-result-grid-appearance-tests quesail-result-grid-appearance
+    SOURCES tests/result_grid_appearance_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-drop-impact-tests quesail-drop-impact
     SOURCES tests/drop_impact_test.cpp
     TIMEOUT 60)

@@ -603,6 +603,8 @@ set(quesail_desktop_library_sources
     apps/desktop/redis_workspace_tools.cpp
     apps/desktop/result_diff_dialog.cpp
     apps/desktop/result_grid.cpp
+    apps/desktop/result_grid_appearance.cpp
+    apps/desktop/result_view_options_popover.cpp
     apps/desktop/result_header.cpp
     apps/desktop/search_dialogs.cpp
     apps/desktop/search_index_mapping_builder.cpp

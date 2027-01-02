@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 #include "quesail/metadata_cache.hpp"
 #include "query_pane.hpp"
+#include "result_view_options_popover.hpp"
 #include "saved_sql_target_store.hpp"
 #include "grid_column_freeze.hpp"
 #include "query_result_surface.hpp"
@@ -565,12 +566,9 @@ void QueryPane::wireResultPage(QueryResultPage *page) {
         }
         showResultSortMenu(*page->grid, column, position);
     });
-    connect(page->columnsBtn, &QToolButton::clicked, page, [page] {
-        quesail::ui::editResultColumns(*page->grid);
-    });
-    connect(page->columnJumpBtn, &QToolButton::clicked, page, [page] {
-        quesail::ui::jumpToResultColumn(*page->grid);
-    });
+    connect(page->columnsBtn, &QToolButton::clicked, page, [page] { quesail::ui::editResultColumns(*page->grid); });
+    connect(page->columnJumpBtn, &QToolButton::clicked, page, [page] { quesail::ui::jumpToResultColumn(*page->grid); });
+    quesail::ui::attachResultViewOptionsButton(page->columnJumpBtn);
     if (page->inspectorBtn) {
         connect(page->inspectorBtn, &QToolButton::toggled, page, [this, page](bool checked) {
             if (checked && page->bodySplitter && !page->transposedGrid) {

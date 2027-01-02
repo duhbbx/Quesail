@@ -78,6 +78,8 @@ public:
     bool showInvisibleChars() const { return showInvisibleChars_; }
     void setTypeColorCodingEnabled(bool enabled);
     bool typeColorCodingEnabled() const { return typeColorCoding_; }
+    void setNumericRightAligned(bool rightAligned);
+    bool numericRightAligned() const { return numericRightAligned_; }
     void setSearchHighlight(const QString& query, bool caseSensitive = false);
     const QString& searchHighlightQuery() const { return searchHighlightQuery_; }
     const QVector<ResultModel::SearchMatch>& searchMatches() const { return searchMatches_; }
@@ -93,12 +95,14 @@ private:
     QHash<QString, ResultModel::ColumnDisplayFormat> columnFormats_;
     QVector<ResultModel::ColumnDisplayFormat> indexedColumnFormats_;
     QVector<bool> columnTypeIsTemporal_;
+    QVector<bool> columnTypeIsNumeric_;
     QVector<QString> fkColumnLabels_;
     bool highlightMatchingValues_ = false;
     std::optional<QVariant> highlightedMatchValue_;
     bool showColumnComments_ = true;
     bool showInvisibleChars_ = false;
     bool typeColorCoding_ = false;
+    bool numericRightAligned_ = true;
     QString searchHighlightQuery_;
     bool searchCaseSensitive_ = false;
     QVector<ResultModel::SearchMatch> searchMatches_;

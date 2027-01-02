@@ -179,6 +179,12 @@ struct ApplicationSettings {
     QString appLockHashHex;
     QString gridFontFamily;
     int gridFontSize = 12;
+    QString gridFontPreset = QStringLiteral("tabular");
+    bool gridTabularNumbers = true;
+    QString gridNumericAlign = QStringLiteral("right");
+    QString gridRowDensity = QStringLiteral("standard");
+    bool gridHighlightMatchingValues = false;
+    bool gridShowInvisibleChars = false;
     QString lastExportFormat = QStringLiteral("csv");
     int defaultTablePageSize = 100;
     int maxGridColumnWidth = 360;

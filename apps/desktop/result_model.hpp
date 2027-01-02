@@ -75,6 +75,8 @@ public:
     ColumnDisplayFormat columnFormat(int column) const;
     void setTypeColorCodingEnabled(bool enabled);
     bool typeColorCodingEnabled() const { return typeColorCoding_; }
+    void setNumericRightAligned(bool rightAligned);
+    bool numericRightAligned() const { return numericRightAligned_; }
     void setHighlightMatchingValues(bool enabled);
     bool highlightMatchingValuesEnabled() const { return highlightMatchingValues_; }
     void setHighlightedMatchValue(std::optional<QVariant> value, int firstVisibleRow = -1, int lastVisibleRow = -1);
@@ -157,9 +159,11 @@ private:
     QHash<QString, ColumnDisplayFormat> columnFormats_;
     QVector<ColumnDisplayFormat> indexedColumnFormats_;
     QVector<bool> columnTypeIsTemporal_;
+    QVector<bool> columnTypeIsNumeric_;
     mutable qint64 cachedPaletteKey_ = -1;
     mutable bool cachedDark_ = false;
     bool typeColorCoding_ = false;
+    bool numericRightAligned_ = true;
     bool highlightMatchingValues_ = false;
     std::optional<QVariant> highlightedMatchValue_;
     QStringList columnComments_;

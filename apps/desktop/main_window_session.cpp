@@ -1,4 +1,5 @@
 #include "project_scope_controller.hpp"
+#include "result_grid_appearance.hpp"
 #include "main_window_internal.hpp"
 #include "main_window_app_lock.hpp"
 #include "perf_status_badge.hpp"
@@ -326,14 +327,14 @@ void MainWindow::showSettings(int category, const QString &mcpConnection, const 
             prev.allowExplicitColumnQueryEditing != preferences_.allowExplicitColumnQueryEditing ||
             prev.queryContinueOnError != preferences_.queryContinueOnError ||
             prev.maxGridColumnWidth != preferences_.maxGridColumnWidth ||
+            prev.gridFontPreset != preferences_.gridFontPreset || prev.gridFontFamily != preferences_.gridFontFamily || prev.gridFontSize != preferences_.gridFontSize || prev.gridTabularNumbers != preferences_.gridTabularNumbers || prev.gridNumericAlign != preferences_.gridNumericAlign || prev.gridRowDensity != preferences_.gridRowDensity || prev.gridHighlightMatchingValues != preferences_.gridHighlightMatchingValues || prev.gridShowInvisibleChars != preferences_.gridShowInvisibleChars ||
             prev.resultsBeside != preferences_.resultsBeside ||
             prev.minimalSqlIdentifierQuoting != preferences_.minimalSqlIdentifierQuoting;
         if (gridChanged) {
+            quesail::ui::ResultGridAppearanceBus::instance().setFromSettings(quesail::ui::extractGridAppearance(preferences_));
             for (int i = 0; i < tabs_->count(); ++i) {
-                if (auto *query = dynamic_cast<QueryPane *>(tabs_->widget(i)))
-                    applyGridPreferences(query);
-                else if (auto *data = dynamic_cast<DataPane *>(tabs_->widget(i)))
-                    applyGridPreferences(data);
+                if (auto *query = dynamic_cast<QueryPane *>(tabs_->widget(i))) applyGridPreferences(query);
+                else if (auto *data = dynamic_cast<DataPane *>(tabs_->widget(i))) applyGridPreferences(data);
             }
         }
         if (showedSystemObjects != preferences_.objectNavigation.showSystemObjects) {
@@ -1202,9 +1203,7 @@ void MainWindow::openMemoryMonitor() {
     }
     memoryMonitor_->setDataDirectory(dataDirectory_);
     memoryMonitor_->setPerfConfigHandlers([this](bool on, qint64 ms) { preferences_.perfLogEnabled = on; preferences_.perfLogThresholdMs = int(ms); saveApplicationSettings(quesail::localStorePath(dataDirectory_), preferences_); }, [this](bool vis) { preferences_.showStatusBarPerfBadge = vis; if (auto *b = findChild<quesail::ui::PerfStatusBadge *>(QStringLiteral("perfStatusBadge"))) b->setBadgeVisiblePreference(vis); saveApplicationSettings(quesail::localStorePath(dataDirectory_), preferences_); }, preferences_.showStatusBarPerfBadge);
-    memoryMonitor_->show();
-    memoryMonitor_->raise();
-    memoryMonitor_->activateWindow();
+    memoryMonitor_->show(); memoryMonitor_->raise(); memoryMonitor_->activateWindow();
     memoryMonitor_->refreshOverview();
 }
 
@@ -1279,14 +1278,21 @@ void MainWindow::reloadSharedConnectionsIfChanged() {
 }
 
 void MainWindow::applyGridPreferences(QueryPane *pane) {
-    if (!pane)
-        return;
-    pane->setMinimalIdentifierQuoting(preferences_.minimalSqlIdentifierQuoting);
-    pane->setShowColumnComments(preferences_.showGridColumnComments);
-    pane->setTypeColorCodingEnabled(preferences_.gridTypeColorCoding);
-    pane->setFreezeTransposedFieldColumns(preferences_.freezeTransposedFieldColumns);
-    pane->setMaxGridColumnWidth(preferences_.maxGridColumnWidth);
-    pane->setDefaultQueryRunCurrent(preferences_.defaultQueryRunCurrent);
+    if (!pane) return;
+    auto &bus = quesail::ui::ResultGridAppearanceBus::instance();
+    bus.setFromSettings(quesail::ui::extractGridAppearance(preferences_));
+    bus.setPersistCallback([guard = QPointer<MainWindow>(this)](const quesail::ui::ResultGridAppearance &a) {
+        if (!guard) return;
+        quesail::ui::applyGridAppearanceToSettings(guard->preferences_, a);
+        try { saveApplicationSettings(quesail::localStorePath(guard->dataDirectory_), guard->preferences_); } catch (...) {}
+        for (int i = 0; i < guard->tabs_->count(); ++i) {
+            if (auto *q = dynamic_cast<QueryPane *>(guard->tabs_->widget(i))) { q->setShowColumnComments(a.showColumnComments); q->setTypeColorCodingEnabled(a.typeColorCoding); q->setFreezeTransposedFieldColumns(a.freezeTransposedFieldColumns); q->setMaxGridColumnWidth(a.maxGridColumnWidth); }
+            else if (auto *d = dynamic_cast<DataPane *>(guard->tabs_->widget(i))) { d->setShowColumnComments(a.showColumnComments); d->setTypeColorCodingEnabled(a.typeColorCoding); d->setFreezeTransposedFieldColumns(a.freezeTransposedFieldColumns); d->setMaxGridColumnWidth(a.maxGridColumnWidth); }
+        }
+    });
+    pane->setMinimalIdentifierQuoting(preferences_.minimalSqlIdentifierQuoting); pane->setShowColumnComments(preferences_.showGridColumnComments);
+    pane->setTypeColorCodingEnabled(preferences_.gridTypeColorCoding); pane->setFreezeTransposedFieldColumns(preferences_.freezeTransposedFieldColumns);
+    pane->setMaxGridColumnWidth(preferences_.maxGridColumnWidth); pane->setDefaultQueryRunCurrent(preferences_.defaultQueryRunCurrent);
     registerQueryPaneSaveHooks(
         pane,
         [this, pane](const QString &targetPath) {

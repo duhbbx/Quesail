@@ -6,6 +6,8 @@
 #include "quesail/analytical_jdbc.hpp"
 #include "quesail/olap_workbench.hpp"
 #include "data_pane.hpp"
+#include "result_grid_appearance.hpp"
+#include "result_view_options_popover.hpp"
 #include "data_pane_enhancements.hpp"
 #include "data_pane_partition_bar.hpp"
 #include "partition_ops_dialog.hpp"
@@ -931,8 +933,9 @@ QVariant DataGridModel::data(const QModelIndex& i,int role)const {
     if(role==quesail::ui::searchHighlightQueryRole)return searchHighlightQuery_.isEmpty()?QVariant{}:QVariant(searchHighlightQuery_);
     if(role==quesail::ui::searchHighlightCaseRole)return searchCaseSensitive_;
     if(role==quesail::ui::searchHighlightFocusedRole)return !searchHighlightQuery_.isEmpty() && currentSearchMatchIndex_>=0 && currentSearchMatchIndex_<searchMatches_.size() && searchMatches_.at(currentSearchMatchIndex_).row==i.row() && searchMatches_.at(currentSearchMatchIndex_).column==i.column();
-    if(role!=Qt::DisplayRole && role!=Qt::ToolTipRole && role!=Qt::EditRole && role!=Qt::BackgroundRole && role!=Qt::ForegroundRole && role!=Qt::FontRole && role!=Qt::UserRole)return {};
+    if(role!=Qt::DisplayRole && role!=Qt::ToolTipRole && role!=Qt::EditRole && role!=Qt::BackgroundRole && role!=Qt::ForegroundRole && role!=Qt::FontRole && role!=Qt::TextAlignmentRole && role!=Qt::UserRole)return {};
     if(!i.isValid() || i.row()>=rows.size() || i.column()>=schema.columns.size())return {};const auto& row=rows[i.row()];const auto& value=row.values[i.column()];bool defaultValue=row.defaulted.contains(i.column()) || (row.state==quesail::DataRowState::Inserted && !row.touched.contains(i.column()));
+    if(role==Qt::TextAlignmentRole){const auto fmt=indexedColumnFormats_.value(i.column(),ResultModel::ColumnDisplayFormat::Default);const bool fmtNonNum=fmt!=ResultModel::ColumnDisplayFormat::Default&&(ResultModel::formatUnixTimestamp(value,fmt).has_value()||(fmt==ResultModel::ColumnDisplayFormat::Uuid&&ResultModel::formatUuidValue(value).has_value())||ResultModel::formatDateDmyValue(value,fmt).has_value());return quesail::ui::computeResultCellAlignment(defaultValue?QVariant{}:value,columnTypeIsNumeric_.value(i.column(),false),fmtNonNum,numericRightAligned_);}
     if(role==Qt::UserRole)return defaultValue ? QVariant(QStringLiteral("DEFAULT")) : value;
     if(role==Qt::EditRole)return value.userType()==QMetaType::QByteArray?QString::fromLatin1(value.toByteArray().toHex()):value;
     if(role==Qt::DisplayRole || role==Qt::ToolTipRole) {
@@ -1703,9 +1706,7 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     fkJumpButton_->setProperty("overflowExcluded", true);
     fkJumpButton_->setToolTip("打开外键关联的目标表并按引用键值过滤定位");
     fkJumpButton_->hide();
-    inspectorBtn_ = button("行转列检视", "dataResultInspector", Icon::Transpose);
-    inspectorBtn_->setCheckable(true);
-    inspectorBtn_->setToolTip("将整个结果表行和列转置，并同步右侧单元格检视面板");
+    inspectorBtn_ = button("行转列检视", "dataResultInspector", Icon::Transpose); inspectorBtn_->setCheckable(true); inspectorBtn_->setToolTip("将整个结果表行和列转置，并同步右侧单元格检视面板"); quesail::ui::attachResultViewOptionsButton(inspectorBtn_);
     const auto surfaceSpec = quesail::dataSurfaceSpec(driver_, node, p.readOnly, p.http.enabled);
     if (surfaceSpec.resultViewMode == quesail::DataResultViewMode::TableOrJson) {
         jsonViewToggle_ = button("JSON 视图", "dataJsonViewToggle", Icon::Document);
